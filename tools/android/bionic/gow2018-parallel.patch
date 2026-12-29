@@ -1,0 +1,2736 @@
+diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.cpp b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+--- a/gpu/shadps4/video_core/amdgpu/liverpool.cpp
++++ b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+@@ -113,11 +113,12 @@
+ }
+ 
+ void Liverpool::ProcessCommands() {
+-    if (num_commands && rasterizer) {
+-        rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands); // gow3: commands touch the caches
+-    }
+-    // Process incoming commands with high priority
++    // Check inside the loop. A command arriving between two separate
++    // queue checks must not touch the caches while draws are in flight.
+     while (num_commands) {
++        if (rasterizer && !rasterizer->DrawPipeIdle()) {
++            rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands);
++        }
+         Common::UniqueFunction<void> callback{};
+         {
+             std::scoped_lock lk{submit_mutex};
+@@ -299,6 +300,53 @@
+ } // namespace
+ 
+ namespace {
++// Retain the pipe ID and payload across ring reuse. Only immediate
++// stores are known before execution. Counters and GDS stay synchronous.
++struct ComputeLabel {
++    VAddr address;
++    u64 value;
++    u32 bytes;
++    u32 pipe;
++    bool signal;
++};
++
++bool CanQueueLabel(const PM4CmdReleaseMem& packet) {
++    const auto sel = packet.data_sel.Value();
++    const auto irq = packet.int_sel.Value();
++    if (sel != DataSelect::Data32Low && sel != DataSelect::Data64) {
++        GowGraphicsLog::otherData.fetch_add(1, std::memory_order_relaxed);
++        return false;
++    }
++    if (irq != InterruptSelect::None && irq != InterruptSelect::IrqWhenWriteConfirm &&
++        irq != InterruptSelect::IrqUndocumented) {
++        GowGraphicsLog::otherIrq.fetch_add(1, std::memory_order_relaxed);
++        return false;
++    }
++    const auto addr = packet.Address<VAddr>();
++    if (!addr || (addr & (sel == DataSelect::Data64 ? 7u : 3u))) {
++        GowGraphicsLog::badAddress.fetch_add(1, std::memory_order_relaxed);
++        return false;
++    }
++    return true;
++}
++
++void WriteComputeLabel(Vulkan::Rasterizer& rasterizer, const u8* data) {
++    ComputeLabel label{};
++    std::memcpy(&label, data, sizeof(label));
++    rasterizer.WaitHostCopies();
++    rasterizer.WaitDeferredSignals();
++    rasterizer.ProcessDownloadImages();
++    auto* dst = reinterpret_cast<void*>(label.address);
++    Gow3WriteLog::Note(label.address, &label.value, label.bytes, Gow3WriteLog::Fence);
++    if (!Core::Memory::Instance()->TryWriteBacking(dst, &label.value, label.bytes)) {
++        std::memcpy(dst, &label.value, label.bytes);
++    }
++    if (label.signal) {
++        Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(label.pipe));
++        GowGraphicsLog::irqDone.fetch_add(1, std::memory_order_relaxed);
++    }
++}
++
+ void SignalEop(const PM4CmdEventWriteEop& eop) {
+     eop.SignalFence(
+         [](void* address, u64 data, u32 num_bytes) {
+@@ -329,11 +377,14 @@
+     } else if (Vulkan::DrawPipe::OnStageB() && !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences)) {
+         // The draw recording thread does not wait: the Vulkan recording thread signals the
+         // fence after the copies queued before it.
++        // Stage B owns the caches while executing this ordered task.
++        rasterizer.GetBufferCache().SubmitUrgentReadback();
+         rasterizer.SignalAfterHostCopies([eop] { SignalEop(eop); });
+     } else {
+         // Labels are written in order: not before the ones deferred to the recording thread.
+         rasterizer.WaitHostCopies();
+         rasterizer.WaitDeferredSignals();
++        rasterizer.GetBufferCache().SubmitUrgentReadback();
+         SignalEop(eop);
+     }
+ }
+@@ -554,6 +605,7 @@
+                 YIELD_CE();
+                 RESUME_CE(task);
+             }
++            task.handle.destroy();
+             break;
+         }
+         default:
+@@ -837,6 +889,18 @@
+ 
+         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
+         const u32 type = header->type;
++        // Do not interpret payload words as fresh headers or scan for an arbitrary
++        // restart point. End only this list through normal CE and draw retirement.
++        if (type < 2 || (type == 3 && u64(header->type3.NumWords()) + 1 > dcb.size())) {
++            static std::atomic<unsigned> bad_lists{};
++            const auto n = bad_lists.fetch_add(1, std::memory_order_relaxed);
++            if (n < 12 || (n & 255u) == 0)
++                std::fprintf(stderr, "GOW2018 PM4: rejected list=%u seq=%llu depth=%d offsetDW=%zu remaining=%zu word=%08x type=%u\n",
++                    n + 1, (unsigned long long)seq, dcb_depth,
++                    size_t((reinterpret_cast<uintptr_t>(header) - base_addr) / sizeof(u32)),
++                    dcb.size(), unsigned(dcb.front()), unsigned(type));
++            break;
++        }
+ 
+         switch (type) {
+         default:
+@@ -1389,8 +1453,28 @@
+             }
+             case PM4ItOpcode::IndirectBuffer: {
+                 const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
+-                auto task = ProcessGraphics(
+-                    {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, {});
++                if ((u64(count) + 1) * sizeof(u32) < sizeof(PM4CmdIndirectBuffer) || dcb_depth >= 32) {
++                    std::fprintf(stderr, "GOW2018 PM4: short or recursive IB depth=%d count=%u\n", dcb_depth, count);
++                    break;
++                }
++                const auto* data = indirect_buffer->Address<const u32>();
++                const size_t words = indirect_buffer->ib_size.Value();
++                if (!words) break;
++                if (!data) {
++                    std::fprintf(stderr, "GOW2018 PM4: null IB words=%zu\n", words);
++                    break;
++                }
++                // Snapshot at execution, after pending writes, not at top-level submit.
++                const auto addr = reinterpret_cast<VAddr>(data);
++                if (rasterizer && !rasterizer->DrawPipeIdle() &&
++                    !rasterizer->CanReadCommands(addr, words * sizeof(u32))) {
++                    rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
++                    rasterizer->WaitDeferredSignals();
++                }
++                std::unique_ptr<u32[]> snapshot(new u32[words]);
++                std::memcpy(snapshot.get(), data, words * sizeof(u32));
++                auto task = ProcessGraphics({snapshot.get(), words}, {});
++                task.handle.promise().gfx_words = std::move(snapshot);
+                 // Tasks start suspended: the nested body (and its scan) runs on this resume.
+                 g_dcb_depth = dcb_depth + 1;
+                 RESUME_GFX(task);
+@@ -1400,6 +1484,7 @@
+                     YIELD_GFX();
+                     RESUME_GFX(task);
+                 }
++                task.handle.destroy();
+                 break;
+             }
+             case PM4ItOpcode::IncrementDeCounter: {
+@@ -1438,7 +1523,7 @@
+                 const auto* cond_exec = reinterpret_cast<const PM4CmdCondExec*>(header);
+                 if (ShouldSkipCondExec(*cond_exec)) {
+                     dcb = NextPacket(dcb,
+-                                     header->type3.NumWords() + 1 + cond_exec->exec_count.Value());
++                                     count + 1 + cond_exec->exec_count.Value());
+                     continue;
+                 }
+                 break;
+@@ -1447,7 +1532,7 @@
+                 UNREACHABLE_MSG("Unknown PM4 type 3 opcode {:#x} with count {}",
+                                 static_cast<u32>(opcode), count);
+             }
+-            dcb = NextPacket(dcb, header->type3.NumWords() + 1);
++            dcb = NextPacket(dcb, count + 1);
+             break;
+         }
+     }
+@@ -1498,9 +1583,6 @@
+     size_t acb_size = acb.size_bytes();
+     while (!acb.empty()) {
+         ProcessCommands();
+-        if (rasterizer) {
+-            rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute); // gow3: compute work uses the caches
+-        }
+ 
+         auto* header = reinterpret_cast<const PM4Header*>(acb.data());
+         u32 next_dw_off = header->type3.NumWords() + 1;
+@@ -1543,6 +1625,61 @@
+ 
+         const PM4ItOpcode opcode = header->type3.opcode;
+ 
++        // Decide after reconstructing a packet split at the ring boundary.
++        // The recorder consumes register snapshots. Direct and indirect
++        // dispatches enqueue snapshots or drain themselves on the serial path.
++        // Own the label bytes before the guest can reuse the command ring.
++        // All other memory operations retain the original synchronization.
++        static const bool labels = EmulatorSettingsImpl::Flag("GOW2018_LABELS", false);
++        static const bool indirect = EmulatorSettingsImpl::Flag("GOW2018_IB", false);
++        // No consumer cursor read for packets whose pre-switch is a no-op.
++        // WaitRegMem still performs its own ordered read below.
++        const bool inspect = opcode != PM4ItOpcode::Nop && opcode != PM4ItOpcode::AcquireMem &&
++            opcode != PM4ItOpcode::EventWrite && opcode != PM4ItOpcode::SetQueueReg &&
++            opcode != PM4ItOpcode::DispatchDirect && opcode != PM4ItOpcode::DispatchIndirect &&
++            opcode != PM4ItOpcode::WaitRegMem;
++        const bool busy = inspect && rasterizer && !rasterizer->DrawPipeIdle();
++        bool queued_label = false;
++        if (opcode == PM4ItOpcode::ReleaseMem && labels) {
++            if (!busy) GowGraphicsLog::labelIdle.fetch_add(1, std::memory_order_relaxed);
++            else if ((header->type3.NumWords() + 1) * sizeof(u32) < sizeof(PM4CmdReleaseMem))
++                GowGraphicsLog::shortLabel.fetch_add(1, std::memory_order_relaxed);
++            else queued_label = CanQueueLabel(*reinterpret_cast<const PM4CmdReleaseMem*>(header));
++        }
++        if (busy && !queued_label) {
++            switch (opcode) {
++            case PM4ItOpcode::IndirectBuffer: {
++                // Only bypass the outer drain for CPU-owned command words.
++                // Nested packets still pass through all normal hazard checks.
++                if (indirect && (header->type3.NumWords()+1)*sizeof(u32) >= sizeof(PM4CmdIndirectBuffer)) {
++                    const auto* ib = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
++                    const auto addr = reinterpret_cast<VAddr>(ib->Address<const u32>());
++                    const u64 bytes = u64(ib->ib_size.Value()) * sizeof(u32);
++                    if (!is_indirect && rasterizer->CanReadCommands(addr, bytes)) {
++                        GowGraphicsLog::ibSkipped.fetch_add(1, std::memory_order_relaxed);
++                        break;
++                    }
++                    GowGraphicsLog::ibHazard.fetch_add(1, std::memory_order_relaxed);
++                }
++                rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
++                break;
++            }
++            case PM4ItOpcode::Nop:
++            case PM4ItOpcode::AcquireMem:
++            case PM4ItOpcode::EventWrite:
++            case PM4ItOpcode::SetQueueReg:
++            case PM4ItOpcode::DispatchDirect:
++            case PM4ItOpcode::DispatchIndirect:
++            case PM4ItOpcode::WaitRegMem:
++                break;
++            case PM4ItOpcode::SetShReg: {
++                const auto* data = reinterpret_cast<const PM4CmdSetData*>(header);
++                const u32 start = data->reg_offset;
++                const u32 words = header->type3.NumWords() - 1;
++                if (start >= 0x200 && words <= sizeof(ComputeProgram) / 4 &&
++                    start - 0x200 <= sizeof(ComputeProgram) / 4 - words) break;
++                [[fallthrough]];
++            }
++            default:
++                rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
++                break;
++            }
++        }
++
+         // Draw predication belongs to the graphics queue; compute queue packets execute as-is.
+         packet_predicated = false;
+ 
+@@ -1562,6 +1699,7 @@
+                 YIELD_ASC(vqid);
+                 RESUME_ASC(task, vqid);
+             }
++            task.handle.destroy();
+             break;
+         }
+         case PM4ItOpcode::DmaData: {
+@@ -1731,12 +1869,45 @@
+         case PM4ItOpcode::WaitRegMem: {
+             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
++            // Do not accept a stale value still in memory while an ordered
++            // label targeting the same address is waiting on the recorder.
++            if (rasterizer && !rasterizer->DrawPipeIdle() &&
++                wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory) {
++                u32 pending{};
++                if (PendingFenceValue(wait_reg_mem->Address<VAddr>(), pending)) {
++                    rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
++                }
++            }
+             while (!wait_reg_mem->Test(regs.reg_array)) {
++                if (rasterizer && !rasterizer->DrawPipeIdle()) {
++                    rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
++                    continue;
++                }
+                 YIELD_ASC(vqid);
+             }
+             break;
+         }
+         case PM4ItOpcode::ReleaseMem: {
++            if (queued_label) {
++                const auto& packet = *reinterpret_cast<const PM4CmdReleaseMem*>(header);
++                const bool wide = packet.data_sel.Value() == DataSelect::Data64;
++                const ComputeLabel label{packet.Address<VAddr>(),
++                    wide ? packet.DataQWord() : u64(packet.DataDWord()), wide ? 8u : 4u,
++                    queue.pipe_id, packet.int_sel.Value() != InterruptSelect::None};
++                if (rasterizer->RunInOrder(&WriteComputeLabel, &label, sizeof(label),
++                                           Gow3Toggle::PipelinedMemoryWrites)) {
++                    while (!pending_fences.empty() &&
++                           rasterizer->DrawPipeReached(pending_fences.front().position)) {
++                        pending_fences.pop_front();
++                    }
++                    pending_fences.push_back({label.address, label.value, label.bytes,
++                                              rasterizer->DrawPipeHead()});
++                    rasterizer->NotePendingGpuWrite(label.address, label.bytes);
++                    GowGraphicsLog::queuedLabels.fetch_add(1, std::memory_order_relaxed);
++                }
++                break;
++            }
++            GowGraphicsLog::serialLabels.fetch_add(1, std::memory_order_relaxed);
+             // gow3: copies deferred to the recording thread precede writes the guest sees, and
+             // so do graphics fences deferred to it (the pipe was drained before this packet).
+             if (rasterizer) {
+@@ -1824,8 +1995,14 @@
+ void Liverpool::SubmitGfx(std::span<const u32> dcb, std::span<const u32> ccb) {
+     auto& queue = mapped_queues[GfxQueueId];
+ 
+-    if (EmulatorSettings.IsCopyGpuBuffers()) {
+-        std::tie(dcb, ccb) = CopyCmdBuffers(dcb, ccb);
++    std::unique_ptr<u32[]> owned;
++    if (EmulatorSettings.IsCopyGpuBuffers() && (!dcb.empty() || !ccb.empty())) {
++        const size_t words = dcb.size() + ccb.size();
++        owned.reset(new u32[words]);
++        if (!dcb.empty()) std::memcpy(owned.get(), dcb.data(), dcb.size_bytes());
++        if (!ccb.empty()) std::memcpy(owned.get() + dcb.size(), ccb.data(), ccb.size_bytes());
++        dcb = std::span<const u32>{owned.get(), dcb.size()};
++        ccb = std::span<const u32>{owned.get() + dcb.size(), ccb.size()};
+     }
+ 
+     // The copy for the draw preparation workers is made before taking the queue lock, which
+@@ -1841,6 +2018,7 @@
+             draw_prep->Enqueue(seq, std::move(prep_submission));
+         }
+         auto task = ProcessGraphics(dcb, ccb, seq);
++        task.handle.promise().gfx_words = std::move(owned);
+         queue.submits.emplace(task.handle);
+     }
+ 
+diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.h b/gpu/shadps4/video_core/amdgpu/liverpool.h
+--- a/gpu/shadps4/video_core/amdgpu/liverpool.h
++++ b/gpu/shadps4/video_core/amdgpu/liverpool.h
+@@ -15,6 +15,7 @@
+ #include <span>
+ #include <thread>
+ #include <vector>
++#include <memory>
+ #include <queue>
+ 
+ #include "common/assert.h"
+@@ -202,6 +203,8 @@
+ private:
+     struct Task {
+         struct promise_type {
++            // Submission data must survive queue offset resets and coroutine suspension.
++            std::unique_ptr<u32[]> gfx_words;
+             auto get_return_object() {
+                 Task task{};
+                 task.handle = std::coroutine_handle<promise_type>::from_promise(*this);
+diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+--- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
++++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+@@ -21,6 +21,7 @@
+ #include "video_core/buffer_cache/buffer.h"
+ #include "video_core/buffer_cache/buffer_cache.h"
+ #include "video_core/buffer_cache/memory_tracker.h"
++#include "video_core/renderer_vulkan/vk_draw_pipe.h"
+ #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+@@ -55,8 +56,9 @@
+     return std::nullopt;
+ }
+ 
+-// Only the GPU command thread touches tickets. Mapping notifications can
+-// arrive on a guest thread and invalidate them through the atomic map epoch.
++// The recorder invalidates tickets when it writes a buffer. Stage A only
++// submits speculative copies after the recorder has drained. Guest mapping
++// notifications invalidate tickets through the atomic map epoch.
+ struct BufferCache::Early {
+     static constexpr u64 Window = 512_KB;
+     static constexpr unsigned Count = 12;
+@@ -71,6 +73,7 @@
+         VAddr base{};
+         u64 demand{};
+         bool queued{};
++        u64 blocked{};
+     };
+     std::array<Hot, 2048> hot{};
+     std::array<Ticket, Count> tickets{};
+@@ -78,6 +81,43 @@
+     std::atomic<u64> epoch{1};
+     unsigned cursor{}, issued{}, used{};
+     u64 cooldown{};
++    bool split{}, speculative{}, async_fault{};
++    // Balanced is lossy. A CPU store near the start of a dense page is
++    // evidence of reuse, not proof that the rest of the page is disposable.
++    struct RecentPage {
++        VAddr page{};
++        u64 mapping{}, frame{};
++        unsigned skips{};
++    };
++    static constexpr u64 Page = TRACKER_BYTES_PER_PAGE;
++    static constexpr unsigned History = 32768;
++    std::unique_ptr<RecentPage[]> recent;
++    RecentPage& HistoryFor(VAddr page) {
++        return recent[((page / Page) ^ (page >> 27)) % History];
++    }
++    void Remember(VAddr start, u64 bytes, u64 mapping) {
++        if (!recent || bytes < Page) return;
++        const u64 frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
++        for (VAddr page = Common::AlignUp<VAddr>(start, Page); page + Page <= start + bytes; page += Page)
++            HistoryFor(page) = {page, mapping, frame, 0};
++    }
++    bool CanReuse(VAddr page) {
++        auto& h = HistoryFor(page);
++        const u64 frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
++        if (!h.frame || h.page != page || h.mapping != epoch.load(std::memory_order_acquire) ||
++            frame - h.frame > 4 || h.skips >= 2) return false;
++        ++h.skips;
++        return true;
++    }
++    unsigned trials{}, successes{};
++    u64 pause_until{};
++    u64 split_tick{};
++    // Only the confirmed HDR-A output can use one update of latency.
++    // Its dedicated staging slot is never shared with speculative tickets.
++    bool hdr_enabled{}, hdr_tagged{};
++    VAddr hdr_addr{}, previous_addr{};
++    u64 previous_tick{}, previous_epoch{}, previous_frame{}, hdr_offset{};
++    const Buffer* previous_arena{};
+     Buffer storage;
+ 
+     explicit Early(const Vulkan::Instance& instance)
+@@ -87,7 +127,7 @@
+     Hot& Entry(VAddr base) { return hot[(base / Window) % hot.size()]; }
+     void Demand(VAddr base, u64 tick) {
+         auto& h = Entry(base);
+-        h = {base, tick, false};
++        h = {base, tick, false, h.base == base ? h.blocked : 0};
+     }
+     void Changed(VAddr addr, u64 size, u64 tick, bool written) {
+         if (!size) return;
+@@ -98,7 +138,7 @@
+                 GowGraphicsLog::earlyInvalid.fetch_add(1, std::memory_order_relaxed);
+             }
+         }
+-        if (!written || tick < cooldown || size > 8_MB) return;
++        if (!speculative || !written || tick < cooldown || size > 8_MB) return;
+         for (VAddr base = Common::AlignDown(addr, Window); base < end; base += Window) {
+             auto& h = Entry(base);
+             if (h.base != base || !h.demand || tick - h.demand > 512 || h.queued) continue;
+@@ -116,29 +156,72 @@
+     }
+ };
+ 
+-void BufferCache::RecordEarlyReadbacks() {
+-    if (!early || early->pending.empty() ||
+-        std::this_thread::get_id() != liverpool->GetGpuCommandProcessorThread()) return;
++void BufferCache::ResetReadbackBudget() {
++    if (early) early->split = false;
++}
++
++// Submit once at an existing end-of-pipe boundary for recently blocking
++// windows. Never split an open render pass or wait for a staging slot.
++void BufferCache::SubmitUrgentReadback() {
++    // Only the parallel recorder may split, and only for the FIFO head.
++    static const bool urgent = EmulatorSettingsImpl::Flag("GOW2018_URGENT", false);
++    if (!urgent || !early || !Vulkan::DrawPipe::OnStageB() || early->split || early->pending.empty() ||
++        scheduler.InRenderingScope()) return;
+     auto& e = *early;
+     const u64 tick = scheduler.CurrentTick();
+-    if (tick < e.cooldown) return;
++    if (tick < e.pause_until || tick < e.cooldown) return;
++    const auto base = e.pending.front();
++    const auto& h = e.Entry(base);
++    if (h.base != base || !h.queued || !h.blocked || tick - h.blocked > 128) return;
++    if (e.trials >= 32) {
++        if (e.successes < 16) e.pause_until = tick + 512;
++        e.trials = e.successes = 0;
++        if (tick < e.pause_until) return;
++    }
++    const auto before = e.cursor;
++    RecordEarlyReadbacks();
++    if (before == e.cursor) return;
++    e.split = true;
++    ++e.trials;
++    e.split_tick = tick;
++    GowGraphicsLog::earlySplits.fetch_add(1, std::memory_order_relaxed);
++    scheduler.Flush();
++}
++
++bool BufferCache::OwnsReadbackQueue() const {
++    // Never inspect Stage A's non-atomic producer cursor on the recorder.
++    if (Vulkan::DrawPipe::OnStageB()) return true;
++    return std::this_thread::get_id() == liverpool->GetGpuCommandProcessorThread() &&
++           rasterizer.DrawPipeIdle();
++}
++
++void BufferCache::RecordEarlyReadbacks(VAddr demand) {
++    const bool fault = demand != ~VAddr{0};
++    if (!early || !OwnsReadbackQueue() || (!fault && early->pending.empty())) return;
++    auto& e = *early;
++    const u64 tick = scheduler.CurrentTick();
++    if (!fault && tick < e.cooldown) return;
+     // Back off when the workload stops reusing completed snapshots.
+-    if (e.issued >= 64) {
++    if (!fault && e.issued >= 64) {
+         if (e.used < 8) e.cooldown = tick + 256;
+         e.used = e.issued = 0;
+         if (tick < e.cooldown) return;
+     }
++    static const unsigned budget = EmulatorSettingsImpl::Flag("GOW2018_BATCH4", false) ? 4 : 2;
+     unsigned recorded = 0;
+     const auto done = scheduler.GetWorkSemaphore()->KnownGpuTick();
+-    for (unsigned probe = 0; probe < 8 && !e.pending.empty() && recorded < 2; ++probe) {
++    for (unsigned probe = 0; probe < (fault ? 1u : 8u) && (fault || !e.pending.empty()) && recorded < budget; ++probe) {
+         auto& t = e.tickets[e.cursor];
+         if (t.tick > done) break; // never wait for a staging slot
+-        const VAddr base = e.pending.front();
+-        e.pending.pop_front();
+-        auto& h = e.Entry(base);
+-        if (h.base != base || !h.queued) continue;
+-        h.queued = false;
+-        if (tick - h.demand > 512 || base >= (1ULL << ADDRESS_SPACE_BITS)) continue;
++        const VAddr base = fault ? demand : e.pending.front();
++        if (!fault) {
++            e.pending.pop_front();
++            auto& h = e.Entry(base);
++            if (h.base != base || !h.queued) continue;
++            h.queued = false;
++            if (tick - h.demand > 512) continue;
++        }
++        if (base >= (1ULL << ADDRESS_SPACE_BITS)) continue;
+         const auto* arena = address_space[base >> arena_page_bits];
+         if (!arena || !arena->IsInBounds(base, Early::Window)) continue;
+         const u64 epoch = e.epoch.load(std::memory_order_acquire);
+@@ -163,8 +246,13 @@
+         t.copies = std::move(copies);
+         runtime.CopyBuffer(arena, &e.storage, t.copies);
+         e.cursor = (e.cursor + 1) % Early::Count;
++        if (fault) {
++            ++recorded;
++            GowGraphicsLog::faultBytes.fetch_add(bytes, std::memory_order_relaxed);
++            break;
++        }
+         ++e.issued;
+-        ++recorded;
++        if (++recorded > 2) GowGraphicsLog::extraPrefetch.fetch_add(1, std::memory_order_relaxed);
+         GowGraphicsLog::earlyBytes.fetch_add(bytes, std::memory_order_relaxed);
+         GowGraphicsLog::earlyIssued.fetch_add(1, std::memory_order_relaxed);
+     }
+@@ -234,13 +322,25 @@
+     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
+     auto* faults = GetFaultBuffer();
+     runtime.FillBuffer(faults, 0u, faults->SizeBytes(), 0u);
+-    if (EmulatorSettingsImpl::Flag("GOW2018_PREFETCH", false) &&
+-        !EmulatorSettingsImpl::Flag("GOW3_DRAW_PIPE", false) &&
+-        EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed) {
++    if (EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Disabled)
++        lighting_mask = static_cast<u32>(EmulatorSettingsImpl::Number("GOW2018_LIGHT_MASK", 0)) & 15u;
++    const bool speculative = EmulatorSettingsImpl::Flag("GOW2018_PREFETCH", false) &&
++        EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed;
++    const bool async_fault = EmulatorSettingsImpl::Flag("GOW2018_ASYNC_FAULT", false) &&
++        EmulatorSettings.GetReadbacksMode() != GpuReadbacksMode::Disabled;
++    const bool balanced = EmulatorSettingsImpl::Flag("GOW2018_BALANCED", false) &&
++        EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed;
++    const bool hdr_enabled = lighting_mask == 1 &&
++        EmulatorSettingsImpl::Flag("GOW2018_HDR_PIPELINE", false);
++    if (hdr_enabled || speculative || async_fault || balanced) {
+         early = std::make_unique<Early>(instance);
+         if (early->storage.mapped_data.empty()) {
+             early.reset();
+         } else {
++            early->hdr_enabled = hdr_enabled;
++            early->speculative = speculative;
++            early->async_fault = async_fault;
++            if (balanced) early->recent = std::make_unique<Early::RecentPage[]>(Early::History);
+             // Also catch fills and image transfers outside ObtainBuffer.
+             runtime.SetArenaWriteHook([](void* ctx, VAddr addr, u64 size) {
+                 static_cast<Early*>(ctx)->Changed(addr, size, 0, false);
+@@ -253,7 +353,50 @@
+     if (early) runtime.SetArenaWriteHook(nullptr, nullptr);
+ }
+ 
++// Hashes from the captured 01.35 HDR chain. These are candidates, not
++// fixed guest addresses. Track only small bound buffers with live GPU data.
++unsigned BufferCache::LightingGroup(u64 shader) {
++    switch (shader) {
++    case 0x1c223321: case 0xfeaeedc6: return 1;
++    case 0x38c7b95b: case 0xcbfa423f: case 0xc78d8517: case 0xa94de91b: return 2;
++    case 0x7605787f: case 0xa78f6982: return 4;
++    case 0xafdbc1fc: case 0x6aa2ce6d: case 0xdea34fc8: case 0x0bbbebd2:
++    case 0x5aaf6262: case 0xf1e44039: case 0xd60a9bd8: case 0x127e63d9: return 8;
++    default: return 0;
++    }
++}
++
++void BufferCache::TagLighting(u64 shader, VAddr addr, u64 size) {
++    const unsigned group = LightingGroup(shader);
++    if (!(lighting_mask & group) || !size || addr >= (1ULL << ADDRESS_SPACE_BITS) ||
++        size > (1ULL << ADDRESS_SPACE_BITS) - addr) return;
++    const auto index = std::countr_zero(group);
++    GowGraphicsLog::lightBindings[index].fetch_add(1, std::memory_order_relaxed);
++    if (size > TRACKER_BYTES_PER_PAGE) {
++        GowGraphicsLog::lightLarge[index].fetch_add(1, std::memory_order_relaxed);
++    }
++    bool tagged = false;
++    gpu_modified_ranges.ForEachInRange(addr, size, [&](VAddr lo, VAddr hi) {
++        if (hi > lo) tagged |= memory_tracker->TagLighting(lo, hi - lo);
++    });
++    if (tagged && early && early->hdr_enabled && shader == 0x1c223321 && size == 16) {
++        early->hdr_addr = addr;
++        early->hdr_tagged = true;
++    }
++    if (tagged)
++        GowGraphicsLog::lightTagged[index].fetch_add(1, std::memory_order_relaxed);
++}
++
+ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks, bool fault) {
++    const bool lighting = lighting_mask && fault && size && size <= TRACKER_BYTES_PER_PAGE;
++    if (lighting) {
++        const auto left = TRACKER_BYTES_PER_PAGE - device_addr % TRACKER_BYTES_PER_PAGE;
++        if (size > left) {
++            InvalidateMemory(device_addr, left, assume_locks, true);
++            InvalidateMemory(device_addr + left, size - left, assume_locks, true);
++            return;
++        }
++    }
+     if (early && !fault) early->epoch.fetch_add(1, std::memory_order_release);
+     static const u64 window = [] {
+         const char* env = std::getenv("GOW3_FAULT_WINDOW");
+@@ -268,8 +411,16 @@
+     bool flushed = false;
+     memory_tracker->InvalidateRegion(device_addr, size, [&,this] {
+         flushed = true;
+-        ReadMemory(device_addr, size, true, assume_locks);
+-    }, fuse ? window : 0);
++        if (lighting) {
++            const auto begin = std::chrono::steady_clock::now();
++            ReadMemory(device_addr, size, true, assume_locks, fault);
++            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
++                std::chrono::steady_clock::now() - begin).count();
++            GowGraphicsLog::lightUs.fetch_add(elapsed, std::memory_order_relaxed);
++        } else {
++            ReadMemory(device_addr, size, true, assume_locks, fault);
++        }
++    }, fuse ? window : 0, lighting);
+     if (extend && (!fuse || flushed)) {
+         memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, window), window);
+     } else if (fuse) {
+@@ -296,24 +447,43 @@
+ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
+     // Tiny read-only stream constants have their own reserved slice. Copy
+     // immediately to avoid queuing a recorder callback and waiting at a fence.
+-    // Keep staging uploads and larger copies on the original path.
++    // Medium staging copies go to the existing host copy pool below.
+     static const bool direct = EmulatorSettingsImpl::Flag("GOW2018_INLINE_CONSTANTS", false);
+-    if (direct && item.size <= 256 &&
++    static const bool extend = EmulatorSettingsImpl::Flag("GOW2018_CONST1K", false);
++    static const bool workers = EmulatorSettingsImpl::Flag("GOW2018_UPLOAD", false);
++    if (((direct && item.size <= 256) || (extend && item.size > 256 && item.size <= 1024)) &&
+         item.extra == reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer))) {
+         static thread_local u32 sample_count = 0;
+         const bool sample = Gow3Stats::enabled && ((++sample_count & 255u) == 0);
+         const auto start = sample ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
+         item.run(item);
+         Gow3Stats::inline_copy_calls.fetch_add(1, std::memory_order_relaxed);
+         if (sample) {
+             const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                 std::chrono::steady_clock::now() - start).count();
+             Gow3Stats::inline_copy_sampled_ns.fetch_add(static_cast<u64>(elapsed) * 256,
+                                                          std::memory_order_relaxed);
+             Gow3Stats::inline_copy_sampled_bytes.fetch_add(item.size * 256,
+                                                             std::memory_order_relaxed);
+             Gow3Stats::inline_copy_samples.fetch_add(1, std::memory_order_relaxed);
+         }
++        if (item.size > 256) GowGraphicsLog::extendedCopies.fetch_add(1, std::memory_order_relaxed);
+         GowGraphicsLog::inlineCopies.fetch_add(1, std::memory_order_relaxed);
++        return;
++    }
++    // A large staging memcpy on the Vulkan recorder stalls every command
++    // behind it. Submit independently, keeping WaitHostCopies/WaitAsync
++    // at the same fence and submission points. Never defer into a TLS batch.
++    if (workers && item.size >= 128_KB && Gow3Copy::Enabled() &&
++        item.extra != reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer))) {
++        Gow3Copy::Async([item] { item.run(item); });
++        GowGraphicsLog::workerBytes.fetch_add(item.size, std::memory_order_relaxed);
+         return;
+     }
+@@ -311,8 +474,13 @@
+     Gow3Copy::QueueCopy(item);
+ }
+ 
+-void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks) {
+-    const auto flush_request = [this, device_addr, size, is_write] {
++void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks, bool fault) {
++    // A guest fault can wait on the submitted timeline outside Liverpool.
++    // Never retain an arena, ticket pointer or tracker lock across the wait.
++    u64 wait_tick = 0;
++    const bool can_wait = !assume_locks && early && early->async_fault;
++    const bool selective = fault && is_write && !assume_locks && early && early->recent;
++    const auto flush_request = [this, device_addr, size, is_write, can_wait, selective, fault, &wait_tick] {
+         // Another queued fault may already have downloaded this page.
+         // Recheck on the serialized GPU command path before touching the arena.
+         if (is_write && !memory_tracker->IsRegionGpuModified(device_addr, size)) {
+@@ -324,6 +492,18 @@
+         const u32 last_block = (device_addr + size - 1) >> block_shift;
+         const auto* arena = GetArena(first_block, last_block);
+ 
++        if (lighting_mask && fault && is_write) {
++            const auto [base, length] = memory_tracker->LightSpan(
++                device_addr, arena->cpu_addr, arena->cpu_addr + arena->size_bytes);
++            if (length) {
++                GowGraphicsLog::lightPages.fetch_add(length / TRACKER_BYTES_PER_PAGE,
++                                                     std::memory_order_relaxed);
++                GowGraphicsLog::writeRequests.fetch_add(1, std::memory_order_relaxed);
++                DownloadMemory(arena, base, length);
++            }
++            memory_tracker->MarkRegionAsCpuModified(device_addr, size);
++            return;
++        }
+         // GPU-modified ranges come as many small scattered islands,
+         // so the download is widened to a window around the request
+         constexpr u64 WindowSize = 512_KB;
+@@ -341,8 +521,63 @@
+         }();
+         const bool eligible = early && window_end-window_start == WindowSize &&
+                               device_addr + size <= window_end;
+-        if (eligible) early->Demand(window_start, scheduler.CurrentTick());
+-        const bool predicted = eligible && early->Find(arena, window_start, scheduler.CurrentTick());
++        if (eligible && early->speculative) early->Demand(window_start, scheduler.CurrentTick());
++        auto* snapshot = eligible ? early->Find(arena, window_start, scheduler.CurrentTick()) : nullptr;
++        // Decide only on the first callback, on the command thread. Keep
++        // completed prefetches, sparse pages, explicit reads and retries exact.
++        if (selective && !wait_tick && eligible && OwnsReadbackQueue()) {
++            const VAddr page = Common::AlignDown(device_addr, Early::Page);
++            const u64 offset = device_addr - page;
++            if (snapshot && scheduler.IsFree(snapshot->tick)) {
++                GowGraphicsLog::balancedReady.fetch_add(1, std::memory_order_relaxed);
++            } else if (offset >= 64 || !size || size > Early::Page - offset) {
++                GowGraphicsLog::balancedOffset.fetch_add(1, std::memory_order_relaxed);
++            } else {
++                bool dense = false;
++                gpu_modified_ranges.ForEachInRange(page, Early::Page, [&](VAddr lo, VAddr hi) {
++                    if (lo == page && hi == page + Early::Page) dense = true;
++                });
++                if (!dense) {
++                    GowGraphicsLog::balancedSparse.fetch_add(1, std::memory_order_relaxed);
++                } else if (!early->CanReuse(page)) {
++                    GowGraphicsLog::balancedRefresh.fetch_add(1, std::memory_order_relaxed);
++                } else {
++                    // Retire only this page. Overlapping snapshots cannot
++                    // subsequently publish pre-store data into this page.
++                    early->Changed(page, Early::Page, scheduler.CurrentTick(), false);
++                    gpu_modified_ranges.Subtract(page, Early::Page);
++                    memory_tracker->MarkRegionAsCpuModified(device_addr, size);
++                    memory_tracker->UnmarkRegionAsGpuModified(page, Early::Page);
++                    GowGraphicsLog::TraceRange("reuse", page, Early::Page);
++                    GowGraphicsLog::balancedReuse.fetch_add(1, std::memory_order_relaxed);
++                    return;
++                }
++            }
++        }
++        if (can_wait && !wait_tick && eligible && OwnsReadbackQueue() &&
++            memory_tracker->IsRegionGpuModified(device_addr, size)) {
++            if (!snapshot) {
++                const auto slot = early->cursor;
++                const auto tick = scheduler.CurrentTick();
++                RecordEarlyReadbacks(window_start);
++                if (early->cursor != slot) {
++                    scheduler.Flush();
++                    wait_tick = tick;
++                    GowGraphicsLog::faultIssued.fetch_add(1, std::memory_order_relaxed);
++                    return;
++                }
++                GowGraphicsLog::faultFallback.fetch_add(1, std::memory_order_relaxed);
++            } else if (!scheduler.IsFree(snapshot->tick)) {
++                wait_tick = snapshot->tick;
++                GowGraphicsLog::faultJoined.fetch_add(1, std::memory_order_relaxed);
++                return;
++            }
++        }
++        // Recheck the arena, mapping epoch and exact dirty spans after waking.
++        // A replacement or invalidated ticket goes through the normal path once.
++        if (wait_tick && (!snapshot || snapshot->tick != wait_tick))
++            GowGraphicsLog::faultRetry.fetch_add(1, std::memory_order_relaxed);
++        const bool predicted = snapshot != nullptr;
+         if (!predicted && batch && size<=WindowSize && memory_tracker->IsRegionGpuModified(device_addr,size)) {
+             // Take the widest affordable cluster. Fall back to a smaller
+             // one if the larger cluster contains an unrelated dense buffer.
+@@ -375,7 +610,16 @@
+     if (assume_locks) {
+         flush_request();
+     } else {
+-        liverpool->SendCommand<true>(std::move(flush_request));
++        liverpool->SendCommand<true>(flush_request);
++        if (wait_tick) {
++            const auto start = std::chrono::steady_clock::now();
++            scheduler.GetWorkSemaphore()->Wait(wait_tick);
++            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
++                std::chrono::steady_clock::now() - start).count();
++            GowGraphicsLog::faultWaitUs.fetch_add(elapsed, std::memory_order_relaxed);
++            liverpool->SendCommand<true>(flush_request);
++            GowGraphicsLog::faultCompleted.fetch_add(1, std::memory_order_relaxed);
++        }
+     }
+ }
+ 
+@@ -383,6 +627,7 @@
+     boost::container::small_vector<vk::BufferCopy, 1> copies;
+     u64 total_size_bytes = 0;
+     const VAddr arena_base = arena->cpu_addr;
++    const u64 mapping = early && early->recent ? early->epoch.load(std::memory_order_acquire) : 0;
+     memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
+         const auto add_download = [&](VAddr start, VAddr end) {
+             const u64 new_offset = start - arena_base;
+@@ -403,6 +648,73 @@
+     if (total_size_bytes == 0) {
+         return;
+     }
++    if (early && early->hdr_enabled && early->hdr_tagged && copies.size() == 1 &&
++        copies.front().size == 16 && arena_base + copies.front().srcOffset == early->hdr_addr &&
++        OwnsReadbackQueue()) {
++        auto& h = *early;
++        h.hdr_tagged = false;
++        const auto addr = h.hdr_addr;
++        const auto frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
++        const auto epoch = h.epoch.load(std::memory_order_acquire);
++        const auto ticket = h.previous_tick;
++        // Alternate two disjoint, cache-line-separated slots. Submit the
++        // current copy before waiting on the previous one. Both slots are in
++        // HDR-only storage; no speculative/async tickets in this mode.
++        const u64 old_offset = h.hdr_offset;
++        const u64 next_offset = old_offset ^ Early::Window;
++        const auto* old_arena = h.previous_arena;
++        const u64 old_frame = h.previous_frame, old_epoch = h.previous_epoch;
++        const auto old_addr = h.previous_addr;
++        auto* dst = std::bit_cast<u8*>(addr);
++        copies.front().dstOffset = next_offset;
++        runtime.CopyBuffer(arena, &h.storage, copies);
++        scheduler.Record([](vk::CommandBuffer cmd) {
++            const vk::MemoryBarrier2 barrier{
++                .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
++                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
++                .dstStageMask = vk::PipelineStageFlagBits2::eHost,
++                .dstAccessMask = vk::AccessFlagBits2::eHostRead,
++            };
++            cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
++        });
++        h.previous_tick = scheduler.CurrentTick();
++        h.previous_arena = arena;
++        h.previous_addr = addr;
++        h.previous_epoch = epoch;
++        h.previous_frame = frame;
++        h.hdr_offset = next_offset;
++        scheduler.Flush();
++        if (ticket && !scheduler.IsFree(ticket)) {
++            const auto start = std::chrono::steady_clock::now();
++            GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
++            scheduler.Wait(ticket);
++            GowGraphicsLog::hdrWaitUs.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
++                std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
++        }
++        bool reused = false;
++        if (ticket && old_arena == arena && addr == old_addr &&
++            epoch == old_epoch && frame == old_frame + 1 &&
++            epoch == h.epoch.load(std::memory_order_acquire)) {
++            h.storage.Invalidate(old_offset, 16);
++            reused = memory->TryWriteBacking(dst, h.storage.mapped_data.data() + old_offset, 16);
++        }
++        if (reused) {
++            GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
++            GowGraphicsLog::earlyIssued.fetch_add(1, std::memory_order_relaxed);
++            GowGraphicsLog::earlyBytes.fetch_add(16, std::memory_order_relaxed);
++            GowGraphicsLog::TraceRange("hdr_prev", addr, 16);
++        } else {
++            scheduler.Wait(h.previous_tick);
++            h.storage.Invalidate(next_offset, 16);
++            const bool ok = memory->TryWriteBacking(dst, h.storage.mapped_data.data() + next_offset, 16);
++            if (!ok) h.previous_tick = 0;
++            GowGraphicsLog::downloads.fetch_add(1, std::memory_order_relaxed);
++            GowGraphicsLog::downloadBytes.fetch_add(16, std::memory_order_relaxed);
++            GowGraphicsLog::TraceRange(ok ? "hdr_sync" : "failed", addr, 16);
++        }
++        memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
++        return;
++    }
+     // Keep the exact demand-time ranges authoritative, even on a cache hit.
+     // No tracker locks are held during the timeline wait or the backing copy.
+     if (early) {
+@@ -413,7 +725,9 @@
+                 [](const auto& a, const auto& b) {
+                     return a.srcOffset == b.srcOffset && a.size == b.size;
+                 })) {
+-            if (!scheduler.IsFree(t->tick)) {
++            const bool ready = scheduler.IsFree(t->tick);
++            if (!ready) {
++                early->Entry(device_addr).blocked = scheduler.CurrentTick();
+                 GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
+                 scheduler.Wait(t->tick);
+             }
+@@ -426,11 +740,22 @@
+                     auto* dst = std::bit_cast<u8*>(arena_base + copy.srcOffset);
+                     if (!memory->TryWriteBacking(dst, early->storage.mapped_data.data()+copy.dstOffset,
+                                                  copy.size)) {
++                        GowGraphicsLog::TraceRange("failed", arena_base + copy.srcOffset, copy.size);
+                         landed = false;
+                         break;
+                     }
++                    GowGraphicsLog::TraceRange("hit", arena_base + copy.srcOffset, copy.size);
+                 }
+                 if (landed) {
++                    if (early->recent) {
++                        for (const auto& copy : t->copies)
++                            early->Remember(arena_base + copy.srcOffset, copy.size, mapping);
++                    }
++                    if (ready && early->split_tick == t->tick) {
++                        ++early->successes;
++                        early->split_tick = 0;
++                        GowGraphicsLog::splitReady.fetch_add(1, std::memory_order_relaxed);
++                    }
+                     ++early->used;
+                     GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
+                     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
+@@ -453,8 +778,11 @@
+     download.buffer->Invalidate(download.offset, download.size);
+     for (const auto& copy : copies) {
+         auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
+-        memory->TryWriteBacking(dst_addr, download.mapped + (copy.dstOffset - download.offset),
+-                                copy.size);
++        const bool copied = memory->TryWriteBacking(dst_addr,
++            download.mapped + (copy.dstOffset - download.offset), copy.size);
++        GowGraphicsLog::TraceRange(copied ? "direct" : "failed", arena_base + copy.srcOffset, copy.size);
++        if (copied && early && early->recent)
++            early->Remember(arena_base + copy.srcOffset, copy.size, mapping);
+     }
+     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
+ }
+diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.h b/gpu/shadps4/video_core/buffer_cache/buffer_cache.h
+index 28238dc..209eded 100644
+--- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.h
++++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.h
+@@ -57,6 +57,19 @@ public:
+                          AmdGpu::Liverpool* liverpool, TextureCache& texture_cache,
+                          PageManager& tracker);
+     ~BufferCache();
++    u32 LightingMask() const { return lighting_mask; }
++    static unsigned LightingGroup(u64 shader);
++    // R41: correlate writable slots with mode 3 transfers. Slots 4/5 also
++    // bind 46 MB arenas that must not become readback candidates.
++    static bool LightingSlot(u64 shader, u32 slot, bool written) {
++        switch (shader) {
++        case 0x1c223321: return written && slot == 2;
++        case 0x38c7b95b: return written && (slot == 7 || slot == 8 || slot == 10 || slot == 14);
++        case 0xcbfa423f: case 0xc78d8517: return written && (slot == 6 || slot == 7);
++        default: return true; // Preserve existing HDR input tagging.
++        }
++    }
++    void TagLighting(u64 shader, VAddr addr, u64 size);
+
+     /// Returns a pointer to GDS device local buffer.
+     [[nodiscard]] const Buffer* GetGdsBuffer() const noexcept {
+@@ -89,7 +102,7 @@ public:
+                           bool fault = false);
+
+     /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
+-    void ReadMemory(VAddr device_addr, u64 size, bool is_write = false, bool assume_locks = false);
++    void ReadMemory(VAddr device_addr, u64 size, bool is_write = false, bool assume_locks = false, bool fault = false);
+
+     /// Finds a buffer for the specified region.
+     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(VAddr device_addr, u32 size,
+@@ -111,7 +124,9 @@ public:
+
+     /// Processes the fault buffer.
+     void ProcessFaultBuffer();
+-    void RecordEarlyReadbacks();
++    void RecordEarlyReadbacks(VAddr demand = ~VAddr{0});
++    void SubmitUrgentReadback();
++    void ResetReadbackBudget();
+
+     /// Synchronizes all buffers needed for DMA.
+     void SynchronizeDmaBuffers();
+@@ -166,11 +181,13 @@ private:
+     AmdGpu::Liverpool* liverpool;
+     Core::MemoryManager* memory;
+     TextureCache& texture_cache;
++    u32 lighting_mask{};
+     std::unique_ptr<MemoryTracker> memory_tracker;
+
+     StreamBuffer stream_buffer;
+     Buffer gds_buffer;
+     GpuWriteRanges gpu_modified_ranges;
++    bool OwnsReadbackQueue() const;
+     struct Early;
+     std::unique_ptr<Early> early;
+
+diff --git a/gpu/shadps4/video_core/buffer_cache/memory_tracker.h b/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
+index 2b5bbf7..54382da 100644
+--- a/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
++++ b/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
+@@ -73,17 +73,73 @@ public:
+                             });
+     }
+
++    bool TagLighting(VAddr addr, u64 size) {
++        bool found = false;
++        IteratePages<false>(addr, size, [&](RegionManager* manager, u64 offset, size_t n) {
++            std::scoped_lock lk{manager->lock};
++            const auto first = offset / TRACKER_BYTES_PER_PAGE;
++            const auto last = (offset + n - 1) / TRACKER_BYTES_PER_PAGE + 1;
++            const auto& gpu = manager->template GetRegionBits<Type::GPU>();
++            const auto& cpu = manager->template GetRegionBits<Type::CPU>();
++            if (last == first + 1) {
++                if (manager->light_live.Get(first) && gpu.Get(first) && !cpu.Get(first)) {
++                    manager->light.SetRange(first, last);
++                    found = true;
++                }
++                return;
++            }
++            // Clip to the modified intersection. A large binding is never a copy request.
++            auto mask = decltype(manager->light)(manager->light_live, first, last);
++            mask &= gpu;
++            mask &= ~cpu;
++            if (mask.Any()) {
++                manager->light |= mask;
++                found = true;
++            }
++        });
++        return found;
++    }
++
++    // Batch contiguous marked pages in one 256 KiB window, clipped to the arena.
++    // Stop at the first unmarked page. A window divides a tracker region.
++    std::pair<VAddr, u64> LightSpan(VAddr addr, VAddr begin, VAddr end) {
++        std::pair<VAddr, u64> result{addr, 0};
++        IteratePages<false>(addr, 1, [&](RegionManager* manager, u64 offset, size_t) {
++            std::scoped_lock lk{manager->lock};
++            const u64 page = offset / TRACKER_BYTES_PER_PAGE;
++            const auto marked = [&](u64 i) {
++                return manager->light.Get(i) && manager->light_live.Get(i) &&
++                    manager->template IsRegionModified<Type::GPU>(i * TRACKER_BYTES_PER_PAGE,
++                                                                  TRACKER_BYTES_PER_PAGE) &&
++                    !manager->template IsRegionModified<Type::CPU>(i * TRACKER_BYTES_PER_PAGE,
++                                                                   TRACKER_BYTES_PER_PAGE);
++            };
++            if (!marked(page)) return;
++            u64 first = page, last = page + 1;
++            const auto base = manager->GetCpuAddr();
++            while (first % 64 && base + (first - 1) * TRACKER_BYTES_PER_PAGE >= begin &&
++                   marked(first - 1)) --first;
++            while (last % 64 && base + (last + 1) * TRACKER_BYTES_PER_PAGE <= end &&
++                   marked(last)) ++last;
++            result = {manager->GetCpuAddr() + first * TRACKER_BYTES_PER_PAGE,
++                      (last - first) * TRACKER_BYTES_PER_PAGE};
++        });
++        return result;
++    }
++
+     /// Removes all protection from a page and ensures GPU data has been flushed if requested
+-    void InvalidateRegion(VAddr cpu_addr, u64 size, auto&& on_flush, u64 window = 0) noexcept {
++    void InvalidateRegion(VAddr cpu_addr, u64 size, auto&& on_flush, u64 window = 0, bool lighting = false) noexcept {
+         IteratePages<false>(
+-            cpu_addr, size, [&on_flush, window](RegionManager* manager, u64 offset, size_t size) {
++            cpu_addr, size, [&on_flush, window, lighting](RegionManager* manager, u64 offset, size_t size) {
+                 const bool should_flush = [&] {
+                     // Perform both the GPU modification check and CPU state change with the lock
+                     // in case we are racing with GPU thread trying to mark the page as GPU
+                     // modified. If we need to flush the flush function is going to perform CPU
+                     // state change.
+                     std::scoped_lock lk{manager->lock};
+-                    if (EmulatorSettings.GetReadbacksMode() != GpuReadbacksMode::Disabled &&
++                    const auto page = offset / TRACKER_BYTES_PER_PAGE;
++                    if ((EmulatorSettings.GetReadbacksMode() != GpuReadbacksMode::Disabled ||
++                         (lighting && manager->light.AnyInRange(page, page + 1))) &&
+                         manager->template IsRegionModified<Type::GPU>(offset, size)) {
+                         return true;
+                     }
+diff --git a/gpu/shadps4/video_core/buffer_cache/region_manager.h b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+index ccd277c..0877990 100644
+--- a/gpu/shadps4/video_core/buffer_cache/region_manager.h
++++ b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+@@ -41,6 +41,8 @@ public:
+         : tracker{tracker_}, cpu_addr{cpu_addr_} {
+         cpu.Fill();
+         gpu.Clear();
++        light.Clear();
++        light_live.Clear();
+         writeable.Fill();
+         readable.Fill();
+     }
+@@ -94,6 +96,17 @@ public:
+         }
+
+         RegionBits& bits = GetRegionBits<type>();
++        if constexpr ((type == Type::CPU && enable) || (type == Type::GPU && !enable)) {
++            light.UnsetRange(start_page, end_page);
++            light_live.UnsetRange(start_page, end_page);
++        } else if constexpr (type == Type::GPU && enable) {
++            // Disabled readback leaves GPU dirty bits set after CPU uploads.
++            // Only a fresh GPU writer can qualify a reused page again.
++            const auto complete_begin = Common::DivCeil(offset, TRACKER_BYTES_PER_PAGE);
++            const auto complete_end = (offset + size) / TRACKER_BYTES_PER_PAGE;
++            if (complete_begin < complete_end) light.UnsetRange(complete_begin, complete_end);
++            light_live.SetRange(start_page, end_page);
++        }
+         if constexpr (type == Type::CPU && enable) {
+             CountWriteFaults(start_page, end_page);
+         }
+@@ -199,6 +212,8 @@ public:
+         return bits.AnyInRange(start_page, end_page);
+     }
+
++    // Accessed only under the same region lock as the CPU/GPU dirty bits.
++    RegionBits light{}, light_live{};
+     LockType lock;
+
+ private:
+diff --git a/gpu/shadps4/video_core/gow_graphics_log.h b/gpu/shadps4/video_core/gow_graphics_log.h
+--- a/gpu/shadps4/video_core/gow_graphics_log.h
++++ b/gpu/shadps4/video_core/gow_graphics_log.h
+@@ -3,8 +3,35 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <cstdio>
++#include <mutex>
+ 
+ namespace GowGraphicsLog {
++// Only manual captures. Synchronize with the probe before it closes passes.txt.
++inline std::atomic<bool> rbActive{};
++inline std::mutex rbLock;
++inline std::FILE* rbFile{};
++inline unsigned rbRows{};
++inline void TraceStart(std::FILE* out) {
++    std::lock_guard guard(rbLock);
++    rbFile = out;
++    rbRows = 0;
++    rbActive.store(true, std::memory_order_release);
++}
++inline void TraceStop() {
++    std::lock_guard guard(rbLock);
++    rbActive.store(false, std::memory_order_release);
++    if (rbFile) std::fprintf(rbFile, "rbEnd rows=%u limit=%d\n", rbRows, int(rbRows>=200000));
++    rbFile = nullptr;
++}
++inline void TraceRange(const char* kind, std::uint64_t addr, std::uint64_t bytes,
++                       std::uint64_t shader=0, unsigned slot=0, unsigned event=0) {
++    if (!rbActive.load(std::memory_order_acquire) || !bytes) return;
++    std::lock_guard guard(rbLock);
++    if (!rbFile || rbRows >= 200000) return;
++    std::fprintf(rbFile, "rb %u %s %llx %llu %llx %u %u\n", ++rbRows, kind,
++                 (unsigned long long)addr, (unsigned long long)bytes,
++                 (unsigned long long)shader, slot, event);
++}
+ enum Kind : unsigned { EmptyBuffer, ShortBuffer, EmptyTexture, InvalidTexture, MissingPage, Table, Count };
+ inline constexpr const char* names[] = {"empty-buffer", "short-buffer", "empty-texture",
+                                         "invalid-texture", "dma-miss", "image-table"};
+@@ -14,8 +41,8 @@
+ inline std::atomic<std::uint64_t> recorded[Count][256]{};
+ inline std::atomic<unsigned> srtRuns{}, srtFault{}, srtNull{}, dmaScans{}, dmaOverflow{};
+ inline std::atomic<unsigned> batches{}, partialMaps{}, inlineCopies{}, staleWrites{}, downloads{}, readRequests{}, writeRequests{};
+-inline std::atomic<std::uint64_t> downloadBytes{}, earlyBytes{};
+-inline std::atomic<unsigned> earlyIssued{}, earlyHits{}, earlyWaits{}, earlyInvalid{}, fusedFaults{};
++inline std::atomic<std::uint64_t> downloadBytes{}, earlyBytes{}, workerBytes{};
++inline std::atomic<unsigned> queuedLabels{}, serialLabels{}, earlySplits{}, splitReady{}, earlyIssued{}, earlyHits{}, earlyWaits{}, earlyInvalid{}, fusedFaults{};
+ inline std::atomic<unsigned> skipAlpha{}, skipAdd{}, skipGeometry{}, fastSkips{}, geometryCandidates{};
+ inline std::atomic<unsigned> emptyTables{}, missingSharp{};
+ inline std::atomic<std::uint64_t> tableKeys[512]{};
+@@ -70,15 +97,54 @@
+         if (fetch.offsets[i] == 0xffffu) result |= 1u << i;
+     return result;
+ }
++inline std::atomic<unsigned> labelIdle{}, shortLabel{}, otherData{}, otherIrq{}, badAddress{}, irqDone{}, ibSkipped{}, ibHazard{}, extendedCopies{}, extraPrefetch{};
++inline std::atomic<unsigned> faultIssued{}, faultJoined{}, faultRetry{}, faultCompleted{}, faultFallback{};
++inline std::atomic<std::uint64_t> faultBytes{}, faultWaitUs{}, hdrWaitUs{};
++inline std::atomic<unsigned> balancedReady{}, balancedOffset{}, balancedSparse{}, balancedRefresh{}, balancedReuse{};
++inline std::atomic<std::uint64_t> lightUs{};
++inline std::atomic<unsigned> lightPages{}, lightBindings[4]{}, lightTagged[4]{}, lightLarge[4]{};
+ inline void Report() {
+     using namespace std;
+     const auto n = window.fetch_add(1, memory_order_relaxed);
+-    fprintf(stderr,"GOW2018 buffers: id=%u readRequests=%u writeRequests=%u batches=%u downloads=%u transferBytes=%llu staleWrites=%u partialMaps=%u inlineCopies=%u prefetched=%u hits=%u hitWaits=%u invalidated=%u prefetchBytes=%llu fusedFaults=%u\n",
++    fprintf(stderr,"GOW2018 buffers: id=%u readRequests=%u writeRequests=%u batches=%u downloads=%u transferBytes=%llu staleWrites=%u partialMaps=%u inlineCopies=%u prefetched=%u hits=%u hitWaits=%u invalidated=%u prefetchBytes=%llu fusedFaults=%u urgentSubmits=%u urgentReady=%u workerBytes=%llu queuedLabels=%u serialLabels=%u\n",
+             n,readRequests.exchange(0),writeRequests.exchange(0),batches.exchange(0),
+             downloads.exchange(0),(unsigned long long)downloadBytes.exchange(0),
+             staleWrites.exchange(0),partialMaps.exchange(0),inlineCopies.exchange(0),
+             earlyIssued.exchange(0), earlyHits.exchange(0), earlyWaits.exchange(0),
+-            earlyInvalid.exchange(0), (unsigned long long)earlyBytes.exchange(0), fusedFaults.exchange(0));
++            earlyInvalid.exchange(0), (unsigned long long)earlyBytes.exchange(0), fusedFaults.exchange(0),
++            earlySplits.exchange(0), splitReady.exchange(0), (unsigned long long)workerBytes.exchange(0),
++            queuedLabels.exchange(0), serialLabels.exchange(0));
++    fprintf(stderr,"GOW2018 experiments: id=%u labelIdle=%u shortLabel=%u otherData=%u otherIrq=%u badAddress=%u irqDone=%u ibSkipped=%u ibHazard=%u extendedCopies=%u extraPrefetch=%u\n", n,
++            labelIdle.exchange(0),
++            shortLabel.exchange(0),
++            otherData.exchange(0),
++            otherIrq.exchange(0),
++            badAddress.exchange(0),
++            irqDone.exchange(0),
++            ibSkipped.exchange(0),
++            ibHazard.exchange(0),
++            extendedCopies.exchange(0),
++            extraPrefetch.exchange(0));
++    fprintf(stderr,"GOW2018 asyncFault: id=%u issued=%u joined=%u completed=%u retry=%u fallback=%u bytes=%llu guestWaitUs=%llu\n",
++            n, faultIssued.exchange(0), faultJoined.exchange(0), faultCompleted.exchange(0),
++            faultRetry.exchange(0), faultFallback.exchange(0), (unsigned long long)faultBytes.exchange(0),
++            (unsigned long long)faultWaitUs.exchange(0));
++    fprintf(stderr, "GOW2018 balanced: id=%u ready=%u offset=%u sparse=%u refresh=%u reusedPages=%u\n",
++            n, balancedReady.exchange(0), balancedOffset.exchange(0), balancedSparse.exchange(0),
++            balancedRefresh.exchange(0), balancedReuse.exchange(0));
++    std::fprintf(stderr,"GOW45 HDR A previousWaitUs=%llu\n",(unsigned long long)hdrWaitUs.exchange(0));
++    const auto pages = lightPages.exchange(0);
++    const auto us = lightUs.exchange(0);
++    if (pages || us) fprintf(stderr, "GOW2018 lightPages: id=%u pages=%u requestUs=%llu\n",
++                             n, pages, (unsigned long long)us);
++    for (unsigned i=0; i<4; ++i) {
++        const auto bound=lightBindings[i].exchange(0);
++        const auto tagged=lightTagged[i].exchange(0);
++        const auto large=lightLarge[i].exchange(0);
++        if (bound || tagged || large)
++            fprintf(stderr, "GOW2018 lighting: id=%u group=%u bindings=%u dirty=%u large=%u\n",
++                    n, 1u << i, bound, tagged, large);
++    }
+     unsigned values[Count]{};
+     for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
+     fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u srtRuns=%u srtFault=%u srtNull=%u dmaScans=%u dmaOverflow=%u skipAlpha=%u skipAdd=%u skipGeometry=%u fastSkips=%u geometryCandidates=%u\n",
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -54,6 +54,7 @@
+     void BeginSequence() {
+         temporal=true;
++        GowGraphicsLog::TraceStop();
+         std::fprintf(trace,"sequence start event=%u grids=%u\n",event,count);
+     }
+     void Poll(Scheduler& scheduler) {
+         if (done) return;
+@@ -61,6 +62,7 @@
+         if (trace && (flip >= start+92 || event >= 500000)) {
+             std::fprintf(trace,"end events=%u grids=%u flips=%llu\n",event,count,
+                          (unsigned long long)(flip-start));
++            GowGraphicsLog::TraceStop();
+             std::fclose(trace);
+             trace=nullptr;
+             done=true;
+@@ -72,6 +73,7 @@
+         trace=std::fopen((dir+"/passes.txt").c_str(),"w");
+         if (!trace) return;
+         start=flip;
++        GowGraphicsLog::TraceStart(trace);
+         std::fprintf(stderr,"GOW2018 capture: started at flip %llu\n",(unsigned long long)start);
+         std::fprintf(trace,"96x54 grid, native little-endian Vulkan texels, mip=0 layer=0. Event order is GPU command order.\n");
+     }
+@@ -719,6 +721,15 @@
+     pending_max = std::max(pending_max, end);
+ }
+ 
++bool Rasterizer::CanReadCommands(VAddr addr, u64 bytes) {
++    constexpr u64 limit = 1ULL << 39;
++    if (!addr || (addr & 3) || !bytes || bytes > limit || addr > limit - bytes)
++        return false;
++    if (!constant_ring || Gow3Toggle::Disabled(Gow3Toggle::ConstantRing)) return false;
++    return !PendingWriteOverlaps(addr, bytes) &&
++           !buffer_cache.IsRegionGpuModified(addr, bytes) && !scheduler.HasDeferredSignals();
++}
++
+ bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
+     if (pending_writes.empty() || address >= pending_max || address + size <= pending_min) {
+         return false;
+@@ -1402,6 +1412,13 @@
+     const u32 num_instances = regs.num_instances.NumInstances();
+     const u32 first_vertex = vertex_offset;
+     const u32 first_instance = instance_offset;
++    const bool need_bind = scheduler.NeedGowBind(handle, square);
++    auto* detail49 = GpuProfiler::Detail();
++    if (detail49) {
++        const auto* frag49=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
++        const auto& vert49=pipeline->GetStage(Shader::SwStage::Vertex);
++        detail49->Open({frag49 ? frag49->pgm_hash : 0,vert49.pgm_hash,state.num_color_attachments,Gow49::Graphics});
++    }
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         const auto draw = [&] {
+             if (is_indexed) {
+@@ -1411,7 +1428,7 @@
+                 cmdbuf.draw(num_indices, num_instances, first_vertex, first_instance);
+             }
+         };
+-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
++        if (need_bind) cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+         predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+         draw();
+         if (square) [[unlikely]] {
+@@ -1420,6 +1437,7 @@
+         }
+         predication.EndDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+     });
++    if (detail49) detail49->Close();
+     if (FrameCapture::Active()) {
+         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+         FrameCapture::Draw(vs_info.pgm_hash, ps ? ps->pgm_hash : 0, num_indices, num_instances);
+@@ -1607,6 +1625,14 @@
+     const u64 args_offset = base;
+     const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
+     const u64 counts_offset = count_address != 0 ? count_offset : 0;
++    const bool need_bind = !filtered && scheduler.NeedGowBind(handle, square);
++    auto* detail49 = GpuProfiler::Detail();
++    if (filtered) detail49=nullptr;
++    if (detail49) {
++        const auto* frag49=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
++        const auto& vert49=pipeline->GetStage(Shader::SwStage::Vertex);
++        detail49->Open({frag49 ? frag49->pgm_hash : 0,vert49.pgm_hash,state.num_color_attachments,Gow49::Indirect});
++    }
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+         for (const vk::Pipeline bound : {handle, square}) {
+@@ -1614,7 +1640,7 @@
+             if (!bound) {
+                 break;
+             }
+-            cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, bound);
++            if (need_bind || bound == square) cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, bound);
+             if (is_indexed) {
+                 if (counts) {
+                     cmdbuf.drawIndexedIndirectCount(args, args_offset, counts, counts_offset, max_count,
+@@ -1630,6 +1656,7 @@
+         }
+         predication.EndDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+     });
++    if (detail49) detail49->Close();
+     if (probe17.trace) ProbePass(pipeline, true, false);
+     DebugState.IncDrawCall();
+ 
+@@ -1668,15 +1695,28 @@
+     const auto& cs = pipeline->GetStage(Shader::SwStage::Compute);
+     // After the resource binding: its transfers (image uploads, downloads) mark themselves.
+     const auto mark = [&] {
+         if (pipeline->Spatial111()) {
+             if (auto* profiler=GpuProfiler::Get())
+                 profiler->Mark(0xF5110001ull, [&] {
+                     return fmt::format("GOW111 spatial resolve ({}x{}x{} groups)",
+                                        cs_program.dim_x,cs_program.dim_y,cs_program.dim_z);
+                 });
+             return;
+         }
+-        if (auto* profiler = GpuProfiler::Get()) {
++        if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Sampling()) {
++            if (cs.pgm_hash == 0x3961879c) {
++                const auto ordinal = profiler->NextFill();
++                u64 written = 0;
++                for (const auto& buf : bound_buffers)
++                    if (buf.is_written) written += buf.size;
++                const std::array<u64, 5> parts{ordinal, written, u64(cs_program.dim_x),
++                    u64(cs_program.dim_y), u64(cs_program.dim_z)};
++                profiler->Mark(XXH3_64bits(parts.data(), sizeof(parts)), [&] {
++                    return fmt::format("dispatch cs 3961879c #{} ({}x{}x{}) rwBytes={}", ordinal,
++                                       cs_program.dim_x, cs_program.dim_y, cs_program.dim_z, written);
++                });
++                return;
++            }
+             profiler->Mark(cs.pgm_hash ^ 0xD15Aull, [&] {
+                 return fmt::format("dispatch cs {:016x} ({}x{}x{} groups)", cs.pgm_hash,
+                                    cs_program.dim_x, cs_program.dim_y, cs_program.dim_z);
+@@ -1690,7 +1730,7 @@
+         runtime.FlushBarriers();
+     }
+ 
+-    scheduler.EndRendering();
++    if (scheduler.InRenderingScope()) scheduler.EndRendering();
+     if (cs.pgm_hash != 0x2b5ba6df) mark();
+     if (probe17.trace) ProbePass(pipeline, false, true);
+     if (cs.pgm_hash == 0x2b5ba6df && upscaler->GowFsr() && !pred.predicated) {
+@@ -1701,12 +1741,23 @@
+         FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
+     }
+     const auto predicate_state = predication.CapturePredicate();
++    const bool bind_compute = scheduler.NeedGowCompute(handle,
++        cs.pgm_hash == 0x3961879c && bound_images.empty() && !probe17.trace && !FrameCapture::Active());
++    auto* detail49 = GpuProfiler::Detail();
++    if (detail49) detail49->Open({cs.pgm_hash,0,0,Gow49::Compute});
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
++        if (bind_compute) cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
+         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+         cmdbuf.dispatch(dim_x, dim_y, dim_z);
+         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+     });
++    if (detail49) detail49->Close();
++    if (cs.pgm_hash == 0x3961879c) {
++        if (auto* p = GpuProfiler::Get(); p && p->Sampling())
++            p->Mark(0x45000000dd000000ull + p->FillIndex(), [p] {
++                return fmt::format("after 3961879c #{}", p->FillIndex());
++            });
++    }
+     if (probe17.trace) ProbePass(pipeline, false, false);
+     DebugState.IncDispatch();
+ 
+@@ -1752,18 +1803,30 @@
+ 
+     scheduler.EndRendering();
+     if (probe17.trace) ProbePass(pipeline, true, true);
++    if (auto* p = GpuProfiler::Get(); p && p->Sampling()) {
++        const auto& info = pipeline->GetStage(Shader::SwStage::Compute);
++        p->Mark(0x46000000cc000000ull ^ info.pgm_hash, [&] {
++            return fmt::format("dispatch indirect cs {:016x}", info.pgm_hash);
++        });
++    }
+     pipeline->BindResources(set_writes, push_data);
+ 
+     const vk::Pipeline handle = pipeline->Handle();
+     const vk::Buffer args = buffer->Handle();
+     const u64 args_offset = base;
+     const auto predicate_state = predication.CapturePredicate();
++    auto* detail49 = GpuProfiler::Detail();
++    if (detail49) detail49->Open({pipeline->GetStage(Shader::SwStage::Compute).pgm_hash,0,0,Gow49::ComputeIndirect});
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
+         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+         cmdbuf.dispatchIndirect(args, args_offset);
+         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+     });
++    if (detail49) detail49->Close();
++    if (auto* p = GpuProfiler::Get(); p && p->Sampling()) {
++        p->Mark(0x47000000cc000000ull, [] { return std::string{"after indirect (sync/other)"}; });
++    }
+     if (probe17.trace) ProbePass(pipeline, true, false);
+     DebugState.IncDispatch();
+ 
+@@ -1793,6 +1856,7 @@
+     texture_cache.ProcessDownloadImages();
+     texture_cache.RunGarbageCollector();
+     buffer_cache.RecordEarlyReadbacks();
++    buffer_cache.ResetReadbackBudget();
+     runtime.TickFrame();
+ }
+ 
+@@ -2233,6 +2297,7 @@
+ }
+ 
+ void Rasterizer::EmitIndexBuffer() {
++    if (!scheduler.NeedIndex(index_bind.handle, index_bind.offset, index_bind.type)) return;
+     scheduler.Record([handle = index_bind.handle, offset = index_bind.offset,
+                       type = index_bind.type](vk::CommandBuffer cmdbuf) {
+         cmdbuf.bindIndexBuffer(handle, offset, type);
+@@ -2457,7 +2522,7 @@
+             if (desc.buffer_type == Shader::BufferType::GdsBuffer) {
+                 const auto* gds_buf = buffer_cache.GetGdsBuffer();
+                 buffer_infos.emplace_back(gds_buf->Handle(), 0, gds_buf->SizeBytes());
+-                needs_barrier |= runtime.IsBufferAccessed(gds_buf, 0, gds_buf->SizeBytes());
++                needs_barrier = needs_barrier || runtime.IsBufferAccessed(gds_buf, 0, gds_buf->SizeBytes());
+             } else if (desc.buffer_type == Shader::BufferType::Flatbuf) {
+                 auto& vk_buffer = buffer_cache.GetStreamBuffer();
+                 const u32 ubo_size = stage.FlatUserData().size() * sizeof(u32);
+@@ -2552,8 +2617,21 @@
+                     LOG_DEBUG(Render, "Clamped size from {} to {} for stage {:#x}",
+                               requested, size, stage.pgm_hash);
+                 }
++                if (probe17.trace && size)
++                    GowGraphicsLog::TraceRange(desc.is_written ? "rw" : "bind",
++                        vsharp.base_address, size, stage.pgm_hash, buffer_index, probe17.event);
+                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(
+                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
++                if (probe17.trace && size && buffer_cache.LightingGroup(stage.pgm_hash)) {
++                    std::fprintf(probe17.trace,
++                        "  buffer shader=%llx slot=%u addr=%llx bytes=%llu write=%d gpu=%d\n",
++                        (unsigned long long)stage.pgm_hash, buffer_index,
++                        (unsigned long long)vsharp.base_address, (unsigned long long)size,
++                        int(desc.is_written), int(buffer_cache.IsRegionGpuModified(vsharp.base_address, size)));
++                }
++                if (buffer_cache.LightingMask() &&
++                    buffer_cache.LightingSlot(stage.pgm_hash, buffer_index, desc.is_written))
++                    buffer_cache.TagLighting(stage.pgm_hash, vsharp.base_address, size);
+                 const u64 offset_aligned = Common::AlignDown(offset, alignment);
+                 const u64 adjust = offset - offset_aligned;
+                 if (adjust % 4 != 0) {
+@@ -2567,7 +2645,7 @@
+                     // Raw storage-buffer writes can also make an aliased cached image stale.
+                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
+                 }
+-                needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
++                needs_barrier = needs_barrier || runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
+             }
+         }
+ 
+@@ -4067,7 +4145,10 @@
+ 
+ void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& state) {
+     auto* profiler = GpuProfiler::Get();
+-    if (!profiler || !scheduler.WillBeginRendering(state)) {
++    if (!profiler || !profiler->Sampling()) return;
++    const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
++    profiler->NoteDraw(fragment ? fragment->pgm_hash : 0, state.num_color_attachments);
++    if (!scheduler.WillBeginRendering(state)) {
+         return;
+     }
+     const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
+index 154a8d2..40d97f4 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
+@@ -126,6 +126,7 @@ public:
+     /// Stage A, end of a submission: its prepared draws stay alive until the recording thread
+     /// has recorded them (instead of a drain).
+     void RetireSubmission();
++    bool CanReadCommands(VAddr addr, u64 bytes);
+     /// Stage A: guest memory the recording thread will write for work handed to it (storage
+     /// buffers, DMA, WriteData, fences); constants overlapping it are bound there, not copied here.
+     void NotePendingGpuWrite(VAddr address, u64 size);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+@@ -59,6 +59,24 @@
+     u16 height;
+     u16 num_layers;
+     u16 num_color_attachments;
++
++    // A load on identical attachments continues the previous stores in place.
++    bool CanContinue(const RenderState& next) const noexcept {
++        if (width != next.width || height != next.height || num_layers != next.num_layers ||
++            num_color_attachments != next.num_color_attachments || num_color_attachments > 8)
++            return false;
++        for (u32 i = 0; i < num_color_attachments; ++i) {
++            const auto& a = color_attachments[i];
++            const auto& b = next.color_attachments[i];
++            if (b.is_clear || a.image_view != b.image_view || a.image_layout != b.image_layout)
++                return false;
++        }
++        const auto& a = depth_stencil_attachment;
++        const auto& b = next.depth_stencil_attachment;
++        return !b.depth_clear && !b.stencil_clear && a.has_depth == b.has_depth &&
++               a.has_stencil == b.has_stencil && a.image_view == b.image_view &&
++               a.image_layout == b.image_layout;
++    }
+ 
+     bool operator==(const RenderState& other) const noexcept {
+         return std::memcmp(this, &other, sizeof(RenderState)) == 0;
+@@ -701,6 +719,7 @@
+ 
+     /// Ends current rendering scope.
+     void EndRendering();
++    bool InRenderingScope() const noexcept { return is_rendering; }
+ 
+     /// Sets a function to be called on every scheduler submission.
+     void SetSubmitCallback(SubmitFunc&& on_submit) {
+@@ -722,6 +741,9 @@
+     /// records directly (Record() included, so callers may mix both) until the next
+     /// KickRecording() or submission.
+     [[gnu::noinline]] vk::CommandBuffer CommandBuffer() {
+         ++vertex_epoch102;
++        gow_index = nullptr;
++        gow_compute = nullptr;
++        gow_bound = nullptr; // external commands may replace the graphics pipeline
+         if (recording_threaded && !direct_mode) {
+             SyncRecording();
+             direct_mode = true;
+@@ -800,6 +822,17 @@
+     /// Hands recorded commands to the recording thread. Called at points where no caller holds
+     /// the raw command buffer (end of draws and dispatches); small batches are kept.
+     void KickRecording(bool force = false);
++
++    bool NeedIndex(vk::Buffer buffer, u64 offset, vk::IndexType type) {
++        if (is_rendering && buffer && gow_index == buffer && gow_offset == offset && gow_type == type) {
++            ++gow_saved_ib;
++            return false;
++        }
++        gow_index = buffer;
++        gow_offset = offset;
++        gow_type = type;
++        return true;
++    }
+ 
+     /// Waits until every recorded command is in the command buffer.
+     void SyncRecording();
+@@ -831,6 +864,45 @@
+     /// the write cannot overtake an earlier fence. Otherwise the guest, seeing the later value,
+     /// may free memory the earlier fence then writes into (corrupted heap, guest fault).
+     void WaitDeferredSignals();
++    bool HasDeferredSignals() const {
++        return deferred_signals_done->load(std::memory_order_acquire) <
++               deferred_signals_issued.load(std::memory_order_acquire);
++    }
++
++    // Track the actual last pipeline, never a guest shader hash. State lives
++    // only for the current rendering scope on the command producer.
++    // Reuse only consecutive, buffer-only direct dispatches of the same
++    // Vulkan object. Descriptor writes, push constants and hazards stay intact.
++    bool NeedGowCompute(vk::Pipeline handle, bool eligible) {
++        const bool reused = eligible && handle && gow_compute == handle;
++        gow_compute = eligible ? handle : vk::Pipeline{};
++        if (eligible) {
++            gow_cs_reused += reused;
++            if (++gow_cs_seen == 1024) {
++                std::fprintf(stderr, "GOW45 cs396 calls=1024 bindsSaved=%u\n", gow_cs_reused);
++                gow_cs_seen = gow_cs_reused = 0;
++            }
++        }
++        return !reused;
++    }
++    bool NeedGowBind(vk::Pipeline handle, vk::Pipeline square) {
++        if (!is_rendering || !handle) return true;
++        const bool bind = gow_bound != handle;
++        gow_bound = square ? square : handle;
++        ++gow_draws;
++        if (!bind) {
++            ++gow_reused;
++            gow_depth_reused += render_state.num_color_attachments == 0;
++            gow_material_reused += render_state.num_color_attachments == 5;
++        }
++        if (gow_draws == 131072) {
++            std::fprintf(stderr, "GOW45 binds draws=131072 saved=%llu depth=%llu mrt5=%llu\n",
++                (unsigned long long)gow_reused, (unsigned long long)gow_depth_reused,
++                (unsigned long long)gow_material_reused);
++            gow_draws = gow_reused = gow_depth_reused = gow_material_reused = 0;
++        }
++        return bind;
++    }
+ 
+     /// Whether a render pass with exactly this state is open.
+     [[nodiscard]] bool IsRenderingWith(const RenderState& state) const {
+@@ -839,7 +911,7 @@
+ 
+     /// Whether BeginRendering(state) would start a new render pass.
+     [[nodiscard]] bool WillBeginRendering(const RenderState& state) const {
+-        return !(is_rendering && render_state == state);
++        return !(is_rendering && (render_state == state || render_state.CanContinue(state)));
+     }
+ 
+     /// CommandBuffer() calls that waited for a recording thread (GOW3_FRAME_STATS).
+@@ -935,6 +1007,12 @@
+     std::jthread priority_pending_ops_thread;
+     RenderState render_state;
+     bool is_rendering = false;
++    vk::Pipeline gow_bound{}, gow_compute{};
++    vk::Buffer gow_index{};
++    vk::IndexType gow_type{};
++    u64 gow_offset{}, gow_saved_ib{}, gow_merged{}, gow_mrt{}, gow_z{};
++    unsigned gow_cs_seen{}, gow_cs_reused{};
++    u64 gow_draws{}, gow_reused{}, gow_depth_reused{}, gow_material_reused{};
+     // gow3: threaded recording
+     std::unique_ptr<RecordChunk> record_chunk;
+     std::vector<std::unique_ptr<RecordChunk>> full_chunks;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
+@@ -14,7 +14,18 @@
+     if (!env || env[0] != '1' || instance_ptr) {
+         return;
+     }
+-    instance_ptr = new GpuProfiler(instance, scheduler);
++    const auto families = instance.GetPhysicalDevice().getQueueFamilyProperties();
++    const auto index = instance.GetGraphicsQueueFamilyIndex();
++    if (index >= families.size() || !families[index].timestampValidBits ||
++        !instance.IsHostQueryResetSupported()) {
++        std::fprintf(stderr, "GOW2018 GPU profile: timestamps or query reset unavailable\n");
++        return;
++    }
++    auto* profiler = new GpuProfiler(instance, scheduler);
++    if (!profiler->pool) { delete profiler; return; }
++    const u32 bits = families[index].timestampValidBits;
++    if (bits < 64) profiler->timestamp_mask = (u64{1} << bits) - 1;
++    instance_ptr = profiler;
+ }
+ 
+ GpuProfiler::GpuProfiler(const Instance& instance, Scheduler& scheduler_)
+@@ -23,13 +34,37 @@
+         .queryType = vk::QueryType::eTimestamp,
+         .queryCount = NumSlices * SliceQueries,
+     };
+-    pool = Check<"create timestamp query pool">(device.createQueryPoolUnique(info));
++    auto [status, queries] = device.createQueryPoolUnique(info);
++    if (status != vk::Result::eSuccess) {
++        std::fprintf(stderr, "GOW2018 GPU profile: pool unavailable\n");
++        return;
++    }
++    pool = std::move(queries);
+     device.resetQueryPool(*pool, 0, NumSlices * SliceQueries);
+     period_ns = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
+     for (auto& k : keys) {
+         k.reserve(SliceQueries);
+     }
+     std::printf("GPU profile: on (timestamp period %.2f ns)\n", period_ns);
++}
++
++// Separate frames for paired queries. Never break or restart a render pass here.
++void GpuProfiler::StampDetail() {
++    const u32 q=slice*SliceQueries+used[slice]++;
++    scheduler.Record([pool=*pool,q](vk::CommandBuffer cmd) {
++        cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands,pool,q);
++    });
++}
++void GpuProfiler::Open(Gow49::Work w) {
++    if (used[slice]+2>SliceQueries) {truncated[slice]=true;return;}
++    work[slice].push_back(w);
++    active_pair=true;
++    StampDetail();
++}
++void GpuProfiler::Close() {
++    if (!active_pair) return;
++    StampDetail();
++    active_pair=false;
+ }
+ 
+ void GpuProfiler::WriteTimestamp(u64 key) {
+@@ -48,6 +83,14 @@
+ }
+ 
+ void GpuProfiler::BeginFrame() {
++    // Sample every 23rd frame. Do not reset a slice until its submission retires.
++    const bool sample = (++frame_counter % 23) == 1;
++    const bool want_detail=capture && frame_counter%23==12;
++    if (detail && used[slice]) {
++        pending[slice]=true;
++        ticks[slice]=scheduler.CurrentTick();
++    }
++    detail=false;
+     // Close the frame: one more timestamp without a label.
+     if (!paused && used[slice] > 0 && used[slice] < SliceQueries) {
+         scheduler.EndRendering();
+@@ -62,11 +105,17 @@
+     // buffer is not even submitted), its queries can be neither read nor reset: skip this
+     // frame's timestamps instead of waiting, which deadlocked during video playback.
+     const u32 next = (slice + 1) % NumSlices;
+-    paused = pending[next] && !scheduler.IsFree(ticks[next]);
+-    if (paused) {
++    const bool in_flight = pending[next] && !scheduler.IsFree(ticks[next]);
++    if ((sample || want_detail) && in_flight) ++skipped;
++    detail=want_detail && !in_flight;
++    paused = !sample || in_flight;
++    if (paused && !detail) {
+         Print();
+         return;
+     }
++    current = 0;
++    fill_index = 0;
++    if (!detail) ++sampled_frames;
+     slice = next;
+     if (pending[slice]) {
+         Collect(slice);
+@@ -76,22 +125,41 @@
+     }
+     used[slice] = 0;
+     keys[slice].clear();
++    work[slice].clear();
++    detail_frame[slice]=detail ? frame_counter : 0;
++    truncated[slice]=active_pair=false;
+     pending[slice] = false;
+     Print();
+ }
+ 
+ void GpuProfiler::Collect(u32 which) {
+     const u32 count = used[which];
++    if (detail_frame[which] && (truncated[which] || count!=work[which].size()*2)) {
++        ++report.discarded;
++        std::fprintf(stderr,"GOW49 incomplete detail frame=%u queries=%u\n",detail_frame[which],count);
++        return;
++    }
++    if (!detail_frame[which] && count >= SliceQueries) { ++overflow; return; }
+     std::vector<u64> stamps(count);
+     // BeginFrame only collects a slice the GPU has finished, so the results are there.
+     const auto result = device.getQueryPoolResults(
+         *pool, which * SliceQueries, count, count * sizeof(u64), stamps.data(), sizeof(u64),
+         vk::QueryResultFlagBits::e64);
+     if (result != vk::Result::eSuccess) {
++        if (detail_frame[which]) ++report.discarded;
++        return;
++    }
++    if (detail_frame[which]) {
++        if (!report.frames++) report.first=detail_frame[which];
++        report.last=detail_frame[which];
++        for (u32 j=0;j<count;j+=2) {
++            const auto dt=(stamps[j+1]-stamps[j]) & timestamp_mask;
++            report.rows[work[which][j/2]].Add(double(dt)*period_ns/1e6);
++        }
+         return;
+     }
+     for (u32 i = 0; i + 1 < count; ++i) {
+-        const double ms = double(stamps[i + 1] - stamps[i]) * period_ns / 1e6;
++        const double ms = double((stamps[i + 1] - stamps[i]) & timestamp_mask) * period_ns / 1e6;
+         auto& total = totals[keys[which][i]];
+         total.ms += ms;
+         ++total.segments;
+@@ -105,19 +173,60 @@
+         return;
+     }
+     window = now;
++    if (capture) report.Flush();
+     std::vector<std::pair<u64, Total>> sorted(totals.begin(), totals.end());
+     std::ranges::sort(sorted, [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+     double sum = 0;
+     for (const auto& [key, total] : sorted) {
+         sum += total.ms;
+     }
+-    std::printf("GPU profile: %.2f ms/frame over %llu frames, %zu labels\n", sum / frames,
++    std::fprintf(stderr, "GOW2018 GPU intervals: sample=1/23 skipped=%u overflow=%u inclCopiesBarriersGaps=1\n", skipped, overflow);
++    skipped = overflow = 0;
++    std::fprintf(stderr, "GPU profile: %.2f ms/frame over %llu frames, %zu labels\n", sum / frames,
+                 static_cast<unsigned long long>(frames), sorted.size());
+-    for (size_t i = 0; i < std::min<size_t>(sorted.size(), 30); ++i) {
++    // CPU-recorded draw counts are current. Retired timestamp slices lag behind.
++    std::fprintf(stderr, "GOW45 recorded sampledFrames=%u draws=%u depthOnly=%u\n",
++                 sampled_frames, sampled_draws, depth_draws);
++    std::vector<std::pair<u64,u32>> counts(material_draws.begin(), material_draws.end());
++    std::ranges::sort(counts, [](auto a, auto b){ return a.second > b.second; });
++    for (size_t i = 0; i < std::min<size_t>(counts.size(), 10); ++i)
++        std::fprintf(stderr, "GOW45 mrt5 ps=%llx draws=%u\n",
++                     (unsigned long long)counts[i].first, counts[i].second);
++    std::fprintf(stderr, "GOW45 runtime barrierCalls=%u imageBarriers=%u bufferCopyRegions=%u bytes=%llu\n",
++        barrier_calls, image_barriers, copy_regions, (unsigned long long)copy_bytes);
++    std::fprintf(stderr, "GOW45 CPU submits=%u totalsUs recorder=%.1f hostCopy=%.1f endAndThrottle=%.1f queueSubmit=%.1f\n",
++                 submits, recorder_us, copy_us, throttle_us, submit_us);
++    submits = 0;
++    recorder_us = copy_us = throttle_us = submit_us = 0;
++    barrier_calls = image_barriers = copy_regions = 0;
++    copy_bytes = 0;
++    sampled_draws = depth_draws = sampled_frames = 0;
++    material_draws.clear();
++    double indirectTail = 0;
++    double indirect = 0, copies = 0, images = 0, memory = 0;
++    double mrt = 0, depth = 0, dispatch = 0, gaps = 0, fill = 0, tail = 0;
++    for (size_t i = 0; i < sorted.size(); ++i) {
+         const auto& [key, total] = sorted[i];
+-        std::printf("  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
++        const auto& label = described[key];
++        const double ms = total.ms / frames;
++        const bool focus = label.starts_with("dispatch cs 3961879c #");
++        if (label.starts_with("dispatch indirect ")) indirect += ms;
++        else if (label.starts_with("after indirect")) indirectTail += ms;
++        else if (label == "tail396 copy") copies += ms;
++        else if (label == "tail396 image barrier") images += ms;
++        else if (label == "tail396 memory barrier") memory += ms;
++        else if (focus) fill += ms;
++        else if (label.starts_with("after 3961879c")) tail += ms;
++        else if (label.starts_with("dispatch ")) dispatch += ms;
++        else if (label.starts_with("(between submissions")) gaps += ms;
++        else if (label.starts_with("pass ") && label.find("[] depth ") != std::string::npos) depth += ms;
++        else if (label.find("[R8G8B8A8Unorm A2B10G10R10UnormPack32 R8G8B8A8Unorm R16G16B16A16Sfloat R16G16Sfloat ]") != std::string::npos) mrt += ms;
++        if (i >= 20 && !focus && !label.starts_with("FSR109 ") && !label.starts_with("FSR110 ") && !label.starts_with("GOW111 spatial ") && !label.starts_with("dispatch indirect ")) continue;
++        std::fprintf(stderr, "  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
+                     double(total.segments) / frames, described[key].c_str());
+     }
++    std::fprintf(stderr, "GOW47 all intervals ms/frame mrt5=%.3f depthOnly=%.3f cs396=%.3f after396=%.3f indirect=%.3f postIndirect=%.3f copy396=%.3f image396=%.3f mem396=%.3f otherCs=%.3f submitGaps=%.3f other=%.3f\n",
++        mrt, depth, fill, tail, indirect, indirectTail, copies, images, memory, dispatch, gaps, sum/frames-indirect-indirectTail-copies-images-memory-mrt-depth-fill-tail-dispatch-gaps);
+     totals.clear();
+     frames = 0;
+ }
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include "gow49_capture.h"
+ #include <array>
+ #include <chrono>
+ #include <cstdio>
+@@ -29,9 +30,38 @@
+     }
+     static void Init(const Instance& instance, Scheduler& scheduler);
+ 
++    static GpuProfiler* Detail() {
++        return instance_ptr && instance_ptr->detail ? instance_ptr : nullptr;
++    }
++    void Open(Gow49::Work work);
++    void Close();
++    void NoteSubmit(double recording, double copies, double throttle, double submit) {
++        ++submits;
++        recorder_us += recording;
++        copy_us += copies;
++        throttle_us += throttle;
++        submit_us += submit;
++    }
++    void NoteBarrier(u32 images) {
++        if (!paused) { ++barrier_calls; image_barriers += images; }
++    }
++    void NoteCopy(u64 bytes) {
++        if (!paused) { ++copy_regions; copy_bytes += bytes; }
++    }
++    bool Sampling() const { return !paused; }
++    u32 FillIndex() const { return fill_index; }
++    bool InTail() const { return !paused && (current >> 16) == 0x45000000dd00ull; }
++    u32 NextFill() { return ++fill_index; }
++    void NoteDraw(u64 ps, u32 count) {
++        ++sampled_draws;
++        if (!count) ++depth_draws;
++        if (count == 5) ++material_draws[ps];
++    }
++
+     /// Starts a segment labelled `key`; `describe` names it the first time the key is seen.
+     template <typename Describe>
+     void Mark(u64 key, Describe&& describe) {
++        if (paused) return;
+         if (!described.contains(key)) {
+             described.emplace(key, describe());
+         }
+@@ -62,7 +92,14 @@
+     void Print();
+ 
+     static constexpr u32 NumSlices = 4;
+-    static constexpr u32 SliceQueries = 4096;
++    static constexpr u32 SliceQueries = 8192;
++    bool detail=false, active_pair=false;
++    const bool capture=Gow49::Directory()!=nullptr;
++    std::array<std::vector<Gow49::Work>,NumSlices> work;
++    std::array<u32,NumSlices> detail_frame{};
++    std::array<bool,NumSlices> truncated{};
++    Gow49::Report report;
++    void StampDetail();
+     static inline GpuProfiler* instance_ptr = nullptr;
+ 
+     vk::Device device;
+@@ -74,7 +111,16 @@
+     std::array<u32, NumSlices> used{};
+     std::array<bool, NumSlices> pending{};
+     std::array<u64, NumSlices> ticks{}; ///< scheduler tick of each pending slice's last timestamp
+-    bool paused = false; ///< the next slice is still in flight: no timestamps this frame
++    u32 submits{};
++    double recorder_us{}, copy_us{}, throttle_us{}, submit_us{};
++    u64 copy_bytes{};
++    u32 barrier_calls{}, image_barriers{}, copy_regions{};
++    u32 fill_index{}, sampled_draws{}, depth_draws{}, sampled_frames{};
++    std::unordered_map<u64, u32> material_draws;
++    u32 frame_counter = 0;
++    u64 timestamp_mask = ~u64{0};
++    unsigned overflow = 0, skipped = 0;
++    bool paused = true; ///< the next slice is still in flight: no timestamps this frame
+     std::unordered_map<u64, std::string> described;
+     struct Total {
+         double ms = 0;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
+@@ -66,6 +66,8 @@
+     }
+ 
+     /// Returns the Vulkan device
++    bool GowMaterialVrs() const { return gow_material_vrs; }
++
+     vk::Device GetDevice() const {
+         return *device;
+     }
+@@ -567,6 +569,7 @@
+     std::vector<std::string> available_extensions;
+     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;
+     TracyVkCtx profiler_context{};
++    bool gow_material_vrs{};
+     u32 queue_family_index{0};
+     bool custom_border_color{};
+     bool fragment_shader_barycentric{};
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+@@ -288,6 +288,33 @@
+ 
+     // Optional
+     maintenance_5 = add_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
++    const bool requested_vrs = false;
++    const auto rates = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFragmentShadingRatesKHR;
++    if (requested_vrs && rates &&
++        std::find(available_extensions.begin(), available_extensions.end(),
++                  VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) != available_extensions.end()) {
++        const auto query = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2,
++            vk::PhysicalDeviceFragmentShadingRateFeaturesKHR>();
++        uint32_t count = 0;
++        if (query.get<vk::PhysicalDeviceFragmentShadingRateFeaturesKHR>().pipelineFragmentShadingRate &&
++            rates(physical_device, &count, nullptr) == VK_SUCCESS && count && count <= 128) {
++            std::vector<VkPhysicalDeviceFragmentShadingRateKHR> list(count);
++            for (auto& rate : list)
++                rate.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR;
++            if (rates(physical_device, &count, list.data()) == VK_SUCCESS) {
++                for (const auto& rate : list) {
++                    if (rate.fragmentSize.width == 2 && rate.fragmentSize.height == 2 &&
++                        (rate.sampleCounts & VK_SAMPLE_COUNT_1_BIT)) {
++                        gow_material_vrs = add_extension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
++                        break;
++                    }
++                }
++            }
++        }
++    }
++    std::fprintf(stderr, "GOW2018 material VRS: requested=%d supported2x2=%d\n",
++                 int(requested_vrs), int(gow_material_vrs));
++    // R45 stores coarse binaries separately from native-rate pipelines.
+     pipeline_binaries = maintenance_5 &&
+         feature_chain.get<vk::PhysicalDeviceMaintenance5FeaturesKHR>().maintenance5 &&
+         feature_chain.get<vk::PhysicalDevicePipelineBinaryFeaturesKHR>().pipelineBinaries &&
+@@ -659,6 +686,9 @@
+         vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE{
+             .shaderMixedFloatDotProductFloat16AccFloat32 = true,
+         },
++        vk::PhysicalDeviceFragmentShadingRateFeaturesKHR{
++            .pipelineFragmentShadingRate = gow_material_vrs,
++        },
+         vk::PhysicalDeviceConditionalRenderingFeaturesEXT{
+             .conditionalRendering = true,
+         },
+@@ -729,6 +759,9 @@
+         device_chain.unlink<vk::PhysicalDeviceConditionalRenderingFeaturesEXT>();
+     }
+ 
++    if (!gow_material_vrs) {
++        device_chain.unlink<vk::PhysicalDeviceFragmentShadingRateFeaturesKHR>();
++    }
+     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
+     if (device_result != vk::Result::eSuccess) {
+         LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cstdio>
+ #include <chrono>
+ #include <utility>
+ #include <boost/container/small_vector.hpp>
+@@ -411,8 +412,37 @@
+     // In practice, we use dynamic state for all of it.
+     constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
+ 
+-    const vk::GraphicsPipelineCreateInfo pipeline_info = {
+-        .pNext = &pipeline_rendering_ci,
++    const auto* fragment = infos[u32(Shader::SwStage::Fragment)];
++    const u64 ps_hash = fragment ? fragment->pgm_hash : 0;
++    const bool material = ps_hash == 0xd4eee789 || ps_hash == 0xc34f87d7 ||
++        ps_hash == 0x3b5bb927 || ps_hash == 0xad7f16ea || ps_hash == 0xf50915d7 ||
++        ps_hash == 0x9775f639;
++    const auto* vertex = infos[u32(Shader::SwStage::Vertex)];
++    const u64 vs_hash = vertex ? vertex->pgm_hash : 0;
++    const bool selected_pair =
++        (vs_hash == 0x6183e5d0 && (ps_hash == 0xc313f335 || ps_hash == 0xaeb06794)) ||
++        (vs_hash == 0x02cd57bb && (ps_hash == 0xe0e41f5d || ps_hash == 0x22304504)) ||
++        (vs_hash == 0xf9f6e0ee && ps_hash == 0x4d59bde3) ||
++        (vs_hash == 0xe9c859f0 && ps_hash == 0xf2da155f);
++    const bool matching = selected_pair && key.num_color_attachments == 5 &&
++        pipeline_rendering_ci.depthAttachmentFormat == vk::Format::eD32SfloatS8Uint &&
++        color_formats[0] == vk::Format::eR8G8B8A8Unorm &&
++        color_formats[1] == vk::Format::eA2B10G10R10UnormPack32 &&
++        color_formats[2] == vk::Format::eR8G8B8A8Unorm &&
++        color_formats[3] == vk::Format::eR16G16B16A16Sfloat &&
++        color_formats[4] == vk::Format::eR16G16Sfloat &&
++        !attachments[0].blendEnable && !attachments[1].blendEnable &&
++        !attachments[2].blendEnable && !attachments[3].blendEnable && !attachments[4].blendEnable;
++    const bool coarse = instance.GowMaterialVrs() && (material || matching) && key.num_color_attachments == 5 &&
++        sdata.multisampling.rasterizationSamples == vk::SampleCountFlagBits::e1 &&
++        !sdata.multisampling.sampleShadingEnable && !needs_square_pass;
++    vk::PipelineFragmentShadingRateStateCreateInfoKHR shading{};
++    shading.pNext = &pipeline_rendering_ci;
++    shading.fragmentSize = vk::Extent2D{2, 2};
++    shading.combinerOps[0] = vk::FragmentShadingRateCombinerOpKHR::eKeep;
++    shading.combinerOps[1] = vk::FragmentShadingRateCombinerOpKHR::eKeep;
++    vk::GraphicsPipelineCreateInfo pipeline_info = {
++        .pNext = coarse ? static_cast<const void*>(&shading) : static_cast<const void*>(&pipeline_rendering_ci),
+         .stageCount = static_cast<u32>(shader_stages.size()),
+         .pStages = shader_stages.data(),
+         .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
+@@ -429,10 +459,29 @@
+     };
+ 
+     const auto binary_directory = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+-        Common::ElfInfo::Instance().GameSerial() / "pipeline-binaries";
++        Common::ElfInfo::Instance().GameSerial() /
++        (coarse ? "pipeline-binaries-2x2" : "pipeline-binaries");
+     auto [pipeline_result, pipe] =
+         CreateCachedGraphicsPipeline(device, pipeline_cache, pipeline_info, key,
+                                      instance.GetPipelineBinaryGlobalKey(), binary_directory);
++    if (coarse && pipeline_result != vk::Result::eSuccess) {
++        std::fprintf(stderr, "GOW2018 VRS fallback ps=%llx\n", (unsigned long long)ps_hash);
++        pipeline_info.pNext = &pipeline_rendering_ci;
++        auto retry = device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
++        auto [retry_result, retry_pipe] = std::move(retry);
++        pipeline_result = retry_result;
++        pipe = std::move(retry_pipe);
++    } else if (coarse) {
++        if (matching) {
++            static std::atomic<unsigned> expanded{};
++            if (expanded.fetch_add(1,std::memory_order_relaxed) < 24)
++                std::fprintf(stderr,"GOW45 VRS extra ps=%llx vs=%llx\n",
++                             (unsigned long long)ps_hash,(unsigned long long)vs_hash);
++        }
++        static std::atomic<unsigned> reported{};
++        if (reported.fetch_add(1, std::memory_order_relaxed) < 16)
++            std::fprintf(stderr, "GOW2018 VRS 2x2 material ps=%llx\n", (unsigned long long)ps_hash);
++    }
+     ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
+                vk::to_string(pipeline_result));
+     pipeline = std::move(pipe);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -29,6 +29,8 @@
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+ #include "video_core/renderer_vulkan/vk_shader_util.h"
++#include "gow47_spv.h"
++#include "gow49_capture.h"
+ #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
+ 
+ namespace Serialization {
+@@ -638,6 +640,11 @@
+     u32 binary_version{};
+     meta.Read(binary_version);
+     if (binary_version != Serialization::GowShaderVersion()) {
++        static std::atomic<unsigned> incompatible{};
++        const auto n = 1 + incompatible.fetch_add(1, std::memory_order_relaxed);
++        if (n == 1 || (n & 255u) == 0)
++            std::fprintf(stderr, "GOW45 incompatible stage version=%u current=%u count=%u\n",
++                binary_version, Serialization::GowShaderVersion(), n);
+         return false;
+     }
+ 
+@@ -761,6 +768,10 @@
+ }
+ 
+ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
++    // A failed preload can otherwise leave the preceding stages in sel.
++    sel.infos.fill(nullptr);
++    sel.modules.fill(nullptr);
++    sel.fetch_shader.reset();
+     sel.graphics_key.Deserialize(ar);
+ 
+     GraphicsPipeline::SerializationSupport sdata{};
+@@ -822,6 +833,24 @@
+         return false;
+     }
+ 
++    // Reuse an already validated stage at its exact original permutation
++    // index before reading the same SPIR-V blob from storage again.
++    if (auto cached = program_cache.find(program->info.pgm_hash); cached != program_cache.end()) {
++        const auto& entries = cached.value()->modules;
++        // Never replace an occupied permutation referenced by a warm job.
++        if (perm_idx < entries.size() && entries[perm_idx].module &&
++            !(entries[perm_idx].spec == spec)) return false;
++        if (perm_idx < entries.size() && entries[perm_idx].module &&
++            entries[perm_idx].spec == spec) {
++            static std::atomic<unsigned> reused{};
++            const auto n = 1 + reused.fetch_add(1, std::memory_order_relaxed);
++            if (n == 1 || (n & 255u) == 0)
++                std::fprintf(stderr, "GOW45 cached stage reads avoided=%u\n", n);
++            sel.infos[stage] = &cached.value()->info;
++            sel.modules[stage] = entries[perm_idx].module;
++            return true;
++        }
++    }
+     std::vector<u32> spv{};
+     Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
+                                        fmt::format("{:#018x}_{}", program->info.pgm_hash, perm_idx),
+@@ -830,6 +856,8 @@
+         return false;
+     }
+ 
++    Gow47::Prepare(spv, program->info.pgm_hash, perm_idx);
++    Gow49::Remember(program->info.pgm_hash, perm_idx, spv);
+     // Permutation hash depends on shader variation index. To prevent collisions, we need insert it
+     // at the exact position rather than append
+ 
+@@ -1147,6 +1175,8 @@
+                             spv);
+                     if (!spv.empty()) {
+                         const auto module_started = std::chrono::steady_clock::now();
++                        Gow47::Prepare(spv, stage->program->info.pgm_hash, stage->perm_idx);
++                        Gow49::Remember(stage->program->info.pgm_hash, stage->perm_idx, spv);
+                         stage->module = CompileSPV(spv, stage->device);
+                         module_time = ElapsedNs(module_started);
+                         warm.module_ns += module_time;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+@@ -117,6 +117,8 @@
+ 
+     // gow3: many regions (HLE copy shaders) are tracked as one bounding range per buffer:
+     // conservative for barriers, and two tree lookups instead of two per region.
++    if (auto* p = GpuProfiler::Get(); p && p->Sampling() && p->Records(&scheduler))
++        for (const auto& region : copies) p->NoteCopy(region.size);
+     const bool bounded = copies.size() > 4;
+     u64 src_min = ~0ULL, src_max = 0, dst_min = ~0ULL, dst_max = 0;
+     if (bounded) {
+@@ -134,18 +136,29 @@
+                       IsBufferAccessed(dst, dst_min, dst_max - dst_min, true);
+     } else {
+         for (const auto& copy : copies) {
+-            needs_flush |= IsBufferAccessed(src, copy.srcOffset, copy.size);
+-            needs_flush |= IsBufferAccessed(dst, copy.dstOffset, copy.size, true);
++            if (needs_flush) break;
++            needs_flush = IsBufferAccessed(src, copy.srcOffset, copy.size);
++            needs_flush = needs_flush || IsBufferAccessed(dst, copy.dstOffset, copy.size, true);
+         }
+     }
+     if (needs_flush) {
+         FlushBarriers();
+     }
+ 
++    auto* timer46 = GpuProfiler::Get();
++    const u64 tail46 = timer46 && timer46->Records(&scheduler) && timer46->InTail()
++                         ? timer46->Current() : 0;
++    if (tail46) {
++        const u32 kind = 1u;
++        timer46->Mark(0x46000000dd000000ull + kind, [kind] {
++            return std::string(kind == 1 ? "tail396 copy" : kind == 2 ? "tail396 image barrier" : "tail396 memory barrier");
++        });
++    }
+     scheduler.Record([src_handle = src->Handle(), dst_handle = dst->Handle(),
+                       regions = scheduler.RecordData(copies)](vk::CommandBuffer cmdbuf) {
+         cmdbuf.copyBuffer(src_handle, dst_handle, regions.size(), regions.data());
+     });
++    if (tail46) timer46->Resume(tail46);
+ 
+     if (bounded) {
+         AccessBuffer(src, src_min, src_max - src_min, vk::PipelineStageFlagBits2::eCopy,
+@@ -237,7 +250,7 @@
+                 vk::AccessFlagBits2::eTransferWrite);
+     for (const auto& copy : upload_copies) {
+         const auto copy_size = BufferImageCopySize(copy, dst->info.pixel_format);
+-        needs_flush |= IsBufferAccessed(src, copy.bufferOffset, copy_size);
++        needs_flush = needs_flush || IsBufferAccessed(src, copy.bufferOffset, copy_size);
+     }
+     if (needs_flush) {
+         FlushBarriers();
+@@ -296,7 +309,7 @@
+                 vk::AccessFlagBits2::eTransferRead);
+     for (const auto& copy : download_copies) {
+         const auto copy_size = BufferImageCopySize(copy, src->info.pixel_format);
+-        needs_flush |= IsBufferAccessed(dst, copy.bufferOffset, copy_size, true);
++        needs_flush = needs_flush || IsBufferAccessed(dst, copy.bufferOffset, copy_size, true);
+     }
+     if (needs_flush) {
+         FlushBarriers();
+@@ -446,7 +459,7 @@
+                 vk::AccessFlagBits2::eTransferRead);
+     needs_flush |= Transit(dst, vk::ImageLayout::eTransferDstOptimal,
+                            vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
+-    needs_flush |= IsBufferAccessed(buffer, offset, copy_size);
++    needs_flush = needs_flush || IsBufferAccessed(buffer, offset, copy_size);
+     if (needs_flush) {
+         FlushBarriers();
+     }
+@@ -875,6 +888,17 @@
+     }
+ 
+     scheduler.EndRendering();
++    if (auto* p = GpuProfiler::Get(); p && p->Records(&scheduler))
++        p->NoteBarrier(dep_info.imageMemoryBarrierCount);
++    auto* timer46 = GpuProfiler::Get();
++    const u64 tail46 = timer46 && timer46->Records(&scheduler) && timer46->InTail()
++                         ? timer46->Current() : 0;
++    if (tail46) {
++        const u32 kind = dep_info.imageMemoryBarrierCount ? 2u : 3u;
++        timer46->Mark(0x46000000dd000000ull + kind, [kind] {
++            return std::string(kind == 1 ? "tail396 copy" : kind == 2 ? "tail396 image barrier" : "tail396 memory barrier");
++        });
++    }
+     scheduler.Record([memory = memory_barrier, has_memory = dep_info.memoryBarrierCount != 0,
+                       images = scheduler.RecordData(std::span<const vk::ImageMemoryBarrier2>(
+                           image_barriers.data(), image_barriers.size()))](vk::CommandBuffer cmdbuf) {
+@@ -886,6 +910,7 @@
+         };
+         cmdbuf.pipelineBarrier2(info);
+     });
++    if (tail46) timer46->Resume(tail46);
+ 
+     memory_barrier.srcStageMask = vk::PipelineStageFlagBits2::eNone;
+     memory_barrier.srcAccessMask = vk::AccessFlagBits2::eNone;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -61,6 +61,16 @@
+     if (is_rendering && render_state == new_state) {
+         return;
+     }
++    if (is_rendering && render_state.CanContinue(new_state)) {
++        render_state = new_state;
++        gow_mrt += new_state.num_color_attachments == 5;
++        gow_z += new_state.num_color_attachments == 0;
++        if ((++gow_merged & 255) == 1)
++            std::fprintf(stderr, "GOW46 merged=%llu mrt5=%llu depth=%llu indexSaved=%llu\n",
++                (unsigned long long)gow_merged, (unsigned long long)gow_mrt,
++                (unsigned long long)gow_z, (unsigned long long)gow_saved_ib);
++        return;
++    }
+     EndRendering();
+     is_rendering = true;
+     render_state = new_state;
+@@ -128,10 +138,13 @@
+ }
+ 
+ void Scheduler::EndRendering() {
++    gow_index = nullptr;
++    gow_compute = nullptr;
+     if (!is_rendering) {
+         return;
+     }
+     ++vertex_epoch102;
+     is_rendering = false;
++    gow_bound = nullptr;
+     Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
+ }
+ 
+@@ -235,7 +248,8 @@
+     // Callers kick where nobody holds the raw command buffer: deferral resumes.
+     direct_mode = false;
+     // Batches of tens of KiB keep the queue handoff cheap relative to the work it carries.
+-    if (!force && full_chunks.empty() && CurrentChunk().Size() < 32 * 1024) {
++    if (!force && full_chunks.empty() && CurrentChunk().Size() <
++        (queued_chunks.load(std::memory_order_relaxed) ? 32u : 16u) * 1024) {
+         return;
+     }
+     if (full_chunks.empty() && CurrentChunk().Empty()) {
+@@ -431,9 +445,6 @@
+         return std::getenv("GOW3_ANDROID_PORT") != nullptr &&
+                !(opt_out && opt_out[0] == '1');
+     }();
+-    if (bounded_submit && signal_value > MaxAndroidInFlightSubmissions) {
+-        work_semaphore.Wait(signal_value - MaxAndroidInFlightSubmissions);
+-    }
+ 
+ #if TRACY_GPU_ENABLED
+     auto* profiler_ctx = instance.GetProfilerContext();
+@@ -452,10 +463,23 @@
+         // Until the next submission's first timestamp: mostly the GPU waiting for it.
+         profiler->Mark(0x5B317ull, [] { return std::string{"(between submissions: GPU idle)"}; });
+     }
++    // Queue pending CPU batches before blocking on the recorder. The
++    // submission still waits for every host copy and deferred fence.
++    Gow3Copy::FlushBatch();
++    const bool sample_submit = GpuProfiler::Get() && GpuProfiler::Get()->Records(this) &&
++                               GpuProfiler::Get()->Sampling();
++    using SubmitClock = std::chrono::steady_clock;
++    const auto submit_start = sample_submit ? SubmitClock::now() : SubmitClock::time_point{};
+     SyncRecording();
++    const auto recorded = sample_submit ? SubmitClock::now() : submit_start;
+     // Guest memory copies into staging read by this submission (copy threads).
+     WaitHostCopies();
++    const auto copied = sample_submit ? SubmitClock::now() : submit_start;
+     Check(current_cmdbuf.end());
++    // Finish CPU recording before throttling. Never submit a ninth buffer.
++    if (bounded_submit && signal_value > MaxAndroidInFlightSubmissions) {
++        work_semaphore.Wait(signal_value - MaxAndroidInFlightSubmissions);
++    }
+ 
+     const vk::Semaphore timeline = work_semaphore.Handle();
+     info.AddSignal(timeline, signal_value);
+@@ -484,7 +508,13 @@
+     };
+ 
+     ImGui::Core::TextureManager::Submit();
++    const auto ready = sample_submit ? SubmitClock::now() : submit_start;
+     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
++    if (sample_submit) {
++        const auto us = [](auto dt) { return std::chrono::duration<double,std::micro>(dt).count(); };
++        GpuProfiler::Get()->NoteSubmit(us(recorded - submit_start), us(copied - recorded),
++                                       us(ready - copied), us(SubmitClock::now() - ready));
++    }
+     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+ 
+     // On Android, completion is cached and advanced by the bounded wait
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h b/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h
+new file mode 100644
+--- /dev/null
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <array>
++#include <vector>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <algorithm>
++#include <atomic>
++#include <mutex>
++#include <span>
++#include <string>
++#include <bit>
++
++namespace Vulkan::Gow47 {
++using Word = uint32_t;
++constexpr std::array<Word, 12> targets{
++    0x36a43e99, 0xded513de, 0x1ea6b721, 0xf6282446, 0x5aaf6262, 0xafdbc1fc,
++    0xc313f335, 0xaeb06794, 0xe0e41f5d, 0x22304504, 0x4d59bde3, 0xf2da155f};
++inline size_t Target(uint64_t id) {
++    return std::find(targets.begin(), targets.end(), id) - targets.begin();
++}
++
++// Match unsigned scalar, compile-time, in-range fields only. Reuse an
++// existing width constant. Do not change image access or floating point.
++inline unsigned Fold(std::vector<Word>& code) {
++    if (code.size()<6 || code[0]!=0x07230203 || !code[3] || code[3]>1048576)
++        return 0;
++    constexpr Word TypeInt=21, Constant=43, Shr=194, And=199, Extract=203;
++    struct Id { Word pos{}, refs{}; };
++    std::vector<Id> ids(code[3]);
++    std::array<Word,33> widths{};
++    Word type=0;
++    std::vector<std::pair<size_t,size_t>> changes;
++    for (size_t i=5;i<code.size();) {
++        const Word op=code[i]&65535, n=code[i]>>16;
++        if (!n || n>code.size()-i) return 0;
++        const Word* p=code.data()+i;
++        // Count literal collisions too. They can only disable a fold.
++        for (Word j=1;j<n;++j) if (p[j]<ids.size()) ++ids[p[j]].refs;
++        if (op==TypeInt && n==4 && p[2]==32 && p[3]==0 && !type) type=p[1];
++        if (type && n>=4 && p[1]==type && p[2]<ids.size()) {
++            if (op==Constant && n==4) {
++                ids[p[2]].pos=i;
++                if (p[3]<=32) widths[p[3]]=p[2];
++            } else if (op==Shr && n==5) ids[p[2]].pos=i;
++            else if (op==And && n==5 && p[3]<ids.size() && p[4]<ids.size()) {
++                for (Word side=3;side<=4;side++) {
++                    Word s=ids[p[side]].pos, m=ids[p[7-side]].pos;
++                    if (!s || !m || (code[s]&65535)!=Shr || (code[m]&65535)!=Constant) continue;
++                    const Word offset=code[s+4], mask=code[m+3];
++                    if (!mask || (mask & (mask+1)) || offset>=ids.size()) continue;
++                    Word o=ids[offset].pos, width=std::popcount(mask);
++                    if (!o || (code[o]&65535)!=Constant || !code[o+3] ||
++                        code[o+3]>32-width || !widths[width]) continue;
++                    changes.emplace_back(i,s);
++                }
++            }
++        }
++        i+=n;
++    }
++    if (changes.empty()) return 0;
++    unsigned folds=0;
++    std::vector<Word> rewrite(code.size());
++    constexpr Word skip=~Word{0};
++    for (auto [i,s]:changes) {
++        if (ids[code[s+2]].refs!=2) continue;
++        rewrite[i]=Word(s);
++        rewrite[s]=skip;
++        ++folds;
++    }
++    if (!folds) return 0;
++    std::vector<Word> result(code.begin(),code.begin()+5);
++    result.reserve(code.size()-4*folds);
++    for (size_t i=5;i<code.size();) {
++        const size_t n=code[i]>>16;
++        const Word s=rewrite[i];
++        if (s==0) {
++            result.insert(result.end(),code.begin()+i,code.begin()+i+n);
++        } else if (s!=skip) {
++            const Word maskId=code[i+3]==code[s+2]?code[i+4]:code[i+3];
++            const Word width=std::popcount(code[ids[maskId].pos+3]);
++            result.insert(result.end(),{(6u<<16)|Extract,type,code[i+2],
++                                        code[s+3],code[s+4],widths[width]});
++        }
++        i+=n;
++    }
++    code.swap(result);
++    return folds;
++}
++
++// Lower the four quad lookup tables used by the selected fragment shaders.
++// Subgroup ShuffleXor uses the existing Shuffle capability. Select the local
++// value on one side of the pair and the exchanged value on the other side.
++// Keep the exchange unconditional, so participating lanes do not change.
++inline unsigned Quad(std::vector<Word>& code) {
++    if (code.size()<6 || code[0]!=0x07230203 || !code[3] || code[3]>1048576)
++        return 0;
++    constexpr Word Constant=43, Load=61, Or=197, And=199, Shl=196, Extract=203;
++    std::vector<const Word*> defs(code[3]);
++    Word type=0, boolean=0, laneVar=0, zero=0, next=code[3];
++    bool fragment=false, shuffle=false;
++    auto get=[&](Word id, Word op)->const Word* {
++        const Word* p=id<defs.size()?defs[id]:nullptr;
++        return p && (p[0]&65535)==op ? p : nullptr;
++    };
++    auto is=[&](Word id, Word value) {
++        auto* p=get(id,Constant);
++        return p && p[3]==value;
++    };
++    std::vector<Word> out(code.begin(),code.begin()+5);
++    out.reserve(code.size());
++    unsigned changed=0;
++    for (size_t i=5;i<code.size();) {
++        const Word* p=code.data()+i;
++        Word n=p[0]>>16, op=p[0]&65535;
++        if (!n || n>code.size()-i) return 0;
++        i+=n;
++        if (op==17 && n==2 && p[1]==65) shuffle=true;
++        if (op==15) {
++            if (n<4 || p[1]!=4 || fragment) return 0;
++            fragment=true;
++        }
++        if (op==71 && n==4 && p[2]==11 && p[3]==41) laneVar=p[1];
++        if (op==20 && n==2) boolean=p[1];
++        if (op==21 && n==4 && p[2]==32 && !p[3]) type=p[1];
++        if (type && ((n==4 && (op==Load || op==Constant)) ||
++            (n==5 && (op==And || op==Or || op==Shl)) || (n==6 && op==Extract))
++            && p[1]==type && p[2] && p[2]<defs.size()) {
++            defs[p[2]]=p;
++            if (op==Constant && !p[3] && !zero) zero=p[2];
++        }
++        if (op!=345) {
++            out.insert(out.end(),p,p+n);
++            continue;
++        }
++        if (n!=6 || !fragment || !shuffle || !type || !boolean || !zero ||
++            !laneVar || p[1]!=type || !is(p[3],3) || next>1048573) return 0;
++        // (lane & ~3) | extract(table, (lane & 3) << 1, 2)
++        auto* index=get(p[5],Or);
++        if (!index) return 0;
++        auto* high=get(index[3],And);
++        auto* low=get(index[4],Extract);
++        if (!high || !low || !is(high[4],~3u) || !is(low[5],2)) return 0;
++        auto* table=get(low[3],Constant);
++        auto* shift=get(low[4],Shl);
++        auto* lane=get(high[3],Load);
++        if (!table || !shift || !is(shift[4],1) || !lane || lane[3]!=laneVar) return 0;
++        auto* base=get(shift[3],And);
++        if (!base || base[3]!=high[3] || !is(base[4],3)) return 0;
++        Word mask=table[3];
++        if (mask!=0xf5 && mask!=0xa0 && mask!=0xee && mask!=0x44) return 0;
++        Word bit=(mask==0xf5 || mask==0xa0)?shift[4]:low[5];
++        Word side=(mask==0xf5 || mask==0xee)?bit:zero;
++        out.insert(out.end(),{
++            (5u<<16)|And,type,next,high[3],bit,
++            (5u<<16)|170,boolean,next+1,next,side,
++            (6u<<16)|346,type,next+2,p[3],p[4],bit,
++            (6u<<16)|169,type,p[2],next+1,p[4],next+2});
++        next+=3;
++        ++changed;
++    }
++    if (changed) {
++        out[3]=next;
++        code.swap(out);
++    }
++    return changed;
++}
++
++inline void Prepare(std::vector<Word>& code, uint64_t hash, size_t permutation) {
++    auto index=Target(hash);
++    if (index==targets.size() || code.empty()) return;
++    const size_t words=code.size();
++    unsigned swaps=index>=6 ? Quad(code) : 0;
++    unsigned count=swaps ? 0 : Fold(code);
++    static std::atomic<unsigned> reports[targets.size()]{};
++    if (reports[index].fetch_add(1,std::memory_order_relaxed)<4)
++        std::fprintf(stderr,"GOW48 SPV hash=%08x permutation=%zu words=%zu->%zu extracts=%u quad=%u\n",
++                     targets[index],permutation,words,code.size(),count,swaps);
++}
++} // namespace Vulkan::Gow47
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -37,6 +37,8 @@
+ #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+ #include "video_core/renderer_vulkan/vk_shader_util.h"
++#include "gow47_spv.h"
++#include "gow49_capture.h"
+ 
+ namespace Vulkan {
+ 
+@@ -657,8 +659,18 @@
+         DumpShader(spv, build->info.pgm_hash, build->info.hw_stage, build->permutation, "spv");
+         auto patch = GetShaderPatch(build->info.pgm_hash, build->info.hw_stage,
+                                     build->permutation, "spv");
+-        build->module = CompileSPV(patch && EmulatorSettings.IsPatchShaders() ? *patch : spv,
+-                                    instance.GetDevice());
++        if (patch && EmulatorSettings.IsPatchShaders()) {
++            Gow49::Remember(build->info.pgm_hash, build->permutation, *patch);
++            build->module = CompileSPV(*patch, instance.GetDevice());
++        } else if (Gow47::Target(build->info.pgm_hash) < Gow47::targets.size()) {
++            std::vector<u32> optimized(spv.begin(), spv.end());
++            Gow47::Prepare(optimized, build->info.pgm_hash, build->permutation);
++            Gow49::Remember(build->info.pgm_hash, build->permutation, optimized);
++            build->module = CompileSPV(optimized, instance.GetDevice());
++        } else {
++            Gow49::Remember(build->info.pgm_hash, build->permutation, spv);
++            build->module = CompileSPV(spv, instance.GetDevice());
++        }
+         build->binary = std::move(spv);
+         build->ir.reset();
+         compiler_pools.Recycle(std::move(build->pools));
+@@ -1288,9 +1300,18 @@
+     const bool is_patched = patch && EmulatorSettings.IsPatchShaders();
+     if (is_patched) {
+         LOG_INFO(Loader, "Loaded patch for {} shader {:#x}", info.hw_stage, info.pgm_hash);
++        Gow49::Remember(info.pgm_hash, perm_idx, *patch);
+         module = CompileSPV(*patch, instance.GetDevice());
+     } else {
+-        module = CompileSPV(spv, instance.GetDevice());
++        if (Gow47::Target(info.pgm_hash) < Gow47::targets.size()) {
++            std::vector<u32> optimized(spv.begin(), spv.end());
++            Gow47::Prepare(optimized, info.pgm_hash, perm_idx);
++            Gow49::Remember(info.pgm_hash, perm_idx, optimized);
++            module = CompileSPV(optimized, instance.GetDevice());
++        } else {
++            Gow49::Remember(info.pgm_hash, perm_idx, spv);
++            module = CompileSPV(spv, instance.GetDevice());
++        }
+     }
+ 
+     RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow49_capture.h b/gpu/shadps4/video_core/renderer_vulkan/gow49_capture.h
+new file mode 100644
+--- /dev/null
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow49_capture.h
+@@ -0,0 +1,146 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstdlib>
++#include <cstdio>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <set>
++#include <span>
++#include <string>
++#include <vector>
++#include <tuple>
++namespace Vulkan::Gow49 {
++using Id = std::uint64_t;
++using Code = std::vector<std::uint32_t>;
++inline const char* Directory() {
++    static const char* dir = std::getenv("GOW2018_SPV_DIR");
++    return dir && *dir ? dir : nullptr;
++}
++// Keep actual compiler inputs, including cache hits, without touching the storage DB
++// from the render thread. Multiple permutations can share a guest program hash.
++struct Registry {
++    std::mutex mutex;
++    std::map<Id,std::map<size_t,std::shared_ptr<const Code>>> programs;
++    size_t bytes{}, rejected{};
++};
++inline Registry& Cache() { static Registry cache; return cache; }
++inline void Remember(Id hash, size_t perm, std::span<const std::uint32_t> code) {
++    if (!Directory() || !hash || code.size()<5 || code[0]!=0x07230203) return;
++    auto& r = Cache();
++    std::lock_guard guard{r.mutex};
++    const auto found = r.programs.find(hash);
++    if (found!=r.programs.end() && found->second.contains(perm)) return;
++    if (code.size_bytes()>2*1024*1024 || r.bytes+code.size_bytes()>128*1024*1024) {
++        ++r.rejected;
++        return;
++    }
++    r.programs[hash][perm]=std::make_shared<Code>(code.begin(),code.end());
++    r.bytes+=code.size_bytes();
++}
++enum Type : unsigned { Graphics, Indirect, Compute, ComputeIndirect };
++struct Work {
++    Id hash{}, vs{};
++    unsigned colors{}, kind{};
++    bool operator<(const Work& b) const {
++        return std::tie(hash,vs,colors,kind)<std::tie(b.hash,b.vs,b.colors,b.kind);
++    }
++};
++struct Cost {
++    double ms{}, peak{};
++    unsigned calls{}, zeros{};
++    void Add(double value) {
++        ++calls;
++        if (!value) ++zeros;
++        ms+=value;
++        peak=std::max(peak,value);
++    }
++};
++struct Report {
++    std::map<Work,Cost> rows;
++    unsigned frames{}, discarded{}, serial{}, first{}, last{};
++    std::map<std::string,unsigned> written;
++    void Flush() {
++        if (!Directory() || !frames) return;
++        const std::string dir=std::string(Directory())+"/";
++        const unsigned slot=++serial%24;
++        const auto path=dir+"window-"+std::to_string(slot)+".csv";
++        auto* file=std::fopen((path+".tmp").c_str(),"w");
++        if (!file) { std::fprintf(stderr,"GOW49 capture CSV open failed\n"); return; }
++        std::fprintf(file,"window,first_frame,last_frame,samples,discarded,kind,targets,ps_or_cs,vs,calls,zero_ticks,total_ms,ms_per_frame,mean_us,max_us\n");
++        std::array<std::map<Id,Cost>,4> sums;
++        for (auto& [w,c] : rows) {
++            const char* names[]={"draw","draw_indirect","dispatch","dispatch_indirect"};
++            std::fprintf(file,"%u,%u,%u,%u,%u,%s,%u,%016llx,%016llx,%u,%u,%.9f,%.9f,%.6f,%.6f\n",
++                serial,first,last,frames,discarded,names[w.kind],w.colors,
++                (unsigned long long)w.hash,(unsigned long long)w.vs,c.calls,c.zeros,
++                c.ms,c.ms/frames,c.ms*1000/c.calls,c.peak*1000);
++            auto add=[&](unsigned group, Id id) {
++                if (!id) return;
++                auto& t=sums[group][id];
++                t.ms+=c.ms; t.calls+=c.calls; t.zeros+=c.zeros;
++                t.peak=std::max(t.peak,c.peak);
++            };
++            add(w.kind>=Compute ? 2u : w.colors==5 ? 0u : 1u,w.hash);
++            add(3,w.vs);
++        }
++        const bool failed=std::ferror(file);
++        if (std::fclose(file) || failed || std::rename((path+".tmp").c_str(),path.c_str()))
++            std::fprintf(stderr,"GOW49 CSV write failed\n");
++        std::set<Id> selected;
++        for (unsigned i=0;i<sums.size();++i) {
++            std::vector<std::pair<Id,Cost>> order(sums[i].begin(),sums[i].end());
++            std::sort(order.begin(),order.end(),[](const auto& a,const auto& b){return a.second.ms>b.second.ms;});
++            for (size_t j=0;j<std::min<size_t>(order.size(),i==3?8:24);++j) {
++                const auto& [id,c]=order[j];
++                selected.insert(id);
++                if (j<5) std::fprintf(stderr,"GOW49 window=%u group=%u hash=%016llx msPerFrame=%.5f calls=%u zero=%u\n",
++                    serial,i,(unsigned long long)id,c.ms/frames,c.calls,c.zeros);
++            }
++            std::sort(order.begin(),order.end(),[](const auto& a,const auto& b){
++                return a.second.ms/a.second.calls>b.second.ms/b.second.calls;});
++            for (size_t j=0;j<std::min<size_t>(order.size(),6);++j) selected.insert(order[j].first);
++        }
++        unsigned missing=0,errors=0;
++        auto& r=Cache();
++        for (Id hash : selected) {
++            std::map<size_t,std::shared_ptr<const Code>> variants;
++            {
++                std::lock_guard guard{r.mutex};
++                auto it=r.programs.find(hash);
++                if (it!=r.programs.end()) variants=it->second;
++            }
++            if (variants.empty()) ++missing;
++            for (auto& [perm,code] : variants) {
++                char name[80];
++                std::snprintf(name,sizeof(name),"%016llx-%zu.spv",(unsigned long long)hash,perm);
++                const auto dst=dir+name;
++                auto existing=written.find(dst);
++                if (existing!=written.end()) {existing->second=serial;continue;}
++                auto* out=std::fopen((dst+".tmp").c_str(),"wb");
++                if (!out) {++errors;continue;}
++                const bool ok=std::fwrite(code->data(),4,code->size(),out)==code->size();
++                if (std::fclose(out) || !ok || std::rename((dst+".tmp").c_str(),dst.c_str())) {
++                    ++errors; continue;
++                }
++                written[dst]=serial;
++            }
++        }
++        // Keep the most recent two minutes. CSV rows retain all measured IDs.
++        for (auto it=written.begin();it!=written.end();) {
++            if (it->second+24<=serial) {
++                std::remove(it->first.c_str());
++                it=written.erase(it);
++            } else ++it;
++        }
++        std::lock_guard guard{r.mutex};
++        std::fprintf(stderr,"GOW49 capture window=%u frames=%u-%u samples=%u dropped=%u rows=%zu selected=%zu missing=%u rejected=%zu files=%zu errors=%u\n",
++                     serial,first,last,frames,discarded,rows.size(),selected.size(),missing,
++                     r.rejected,written.size(),errors);
++        rows.clear(); frames=discarded=0;
++    }
++};
++}
