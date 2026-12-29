@@ -56,6 +56,7 @@ struct Replay:Schedule{
     struct{int reg_array{};}regs;
     deque<Pending> pending_fences;
     Flow142 flow142{};
+    bool gapQueued160{};
     Flow143 flow143{};
     PM4CmdWaitRegMem cmd;
     bool labels=true,finished=false,requested=false,busy=false,dependent=false;
@@ -68,6 +69,8 @@ struct Replay:Schedule{
     u64 DrawPipeHead(){return pipe.Head();}
     bool DrawPipeReached(u64 p){return pipe.Reached(p);}
     void DrainDrawPipe(u32 why){pipe.Drain(why,false,6);cmd.forbidden=false;}
+    bool OwnsLabel160(u64,u64,u64)const{return false;}
+    bool WaitPrefix160(u64,u64)const{return false;}
     bool IndependentPoll142(u64 addr){return !dependent && addr==16384;}
     bool PrefixReady145(){return false;}
     bool TryPrefix140(u64 pos){return pipe.TryPrefix140(pos);}

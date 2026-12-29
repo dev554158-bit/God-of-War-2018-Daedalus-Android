@@ -36,7 +36,10 @@ static void simulate(bool signal, bool scene, bool visible, bool single, bool co
 
 int main() {
     for (int flags=0;flags<8;++flags) {
-        assert(eligible("Turnip Adreno (TM) 830",flags&1,flags&2,flags&4)==!flags);
+        assert(eligible("SM-S938B",flags&1,flags&2,flags&4)==!flags);
+        assert(!eligible(nullptr,flags&1,flags&2,flags&4));
+        assert(!eligible("NX789J",flags&1,flags&2,flags&4));
+        assert(!eligible("Turnip Adreno (TM) 830",flags&1,flags&2,flags&4));
         assert(!eligible("Turnip Adreno (TM) 840",flags&1,flags&2,flags&4));
     }
     for (int flags=0;flags<64;++flags) {

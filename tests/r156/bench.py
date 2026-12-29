@@ -49,11 +49,13 @@ struct Host{
     bool DrawPipeReached(u64 x){return pipe.Reached(x);}
     u64 DrawPipeHead(){return pipe.Head();}
     bool TryPrefix140(u64 x){return pipe.TryPrefix140(x);}
+    bool OwnsLabel160(u64,u64,u64)const{return false;}
+    bool WaitPrefix160(u64,u64)const{return false;}
     bool CanQueueLabel(const PM4CmdReleaseMem&){return true;}
     void issue(){
         PM4CmdReleaseMem packet{4096,{}};
         const void* header=&packet;
-        bool queued_label=false, paired143=false,chained152=false,prefix156=false;
+        bool queued_label=false, paired143=false,chained152=false,prefix156=false,gapQueued160=false;
         unsigned vqid=1;
 """ +gate+"""
         if(queued_label){send(80);issued++;}

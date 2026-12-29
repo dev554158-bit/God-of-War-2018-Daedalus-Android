@@ -7,9 +7,9 @@
 #include <string_view>
 
 namespace Gow159 {
-inline bool eligible(std::string_view model, bool upscaling, bool spatial, bool disabled) {
+inline bool eligible(const char* model, bool upscaling, bool spatial, bool disabled) {
     return !upscaling && !spatial && !disabled &&
-           (model.ends_with("Adreno (TM) 830") || model.ends_with("Adreno 830"));
+           model && std::string_view(model) == "SM-S938B";
 }
 
 // Updated by the present scheduler only after a completed SDR transfer.

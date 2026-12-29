@@ -1,5 +1,5 @@
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
-index d9a034e..d9d3a46 100644
+index d9a034e..4bc9c99 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
 @@ -109,9 +109,14 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
@@ -9,7 +9,7 @@ index d9a034e..d9d3a46 100644
 -    if (const char* size111=std::getenv("GOW111_NO_TAA"); info->pgm_hash==0x2b5ba6df && size111) {
 +    const char* size111 = std::getenv("GOW111_NO_TAA");
 +    const bool boot159 = info->pgm_hash == 0x2b5ba6df && Gow159::eligible(
-+        instance.GetModelName(), std::getenv("GOW2018_FSR") || std::getenv("GOW2018_GSR2"),
++        std::getenv("GOW159_MODEL"), std::getenv("GOW2018_FSR") || std::getenv("GOW2018_GSR2"),
 +        size111 != nullptr, std::getenv("GOW159_NO_RECOVERY") != nullptr);
 +    if (info->pgm_hash==0x2b5ba6df && (size111 || boot159)) {
          unsigned w=0,h=0;

@@ -402,6 +402,14 @@ echo 'GOW 2018 | Linking game modules'
 "$runtime/bin/gow3-prepare" "$game" "$out"
 echo 'GOW 2018 | Checking eboot and patch locations'
 fps=$(setting fps_limit)
+# Scope the startup probe to the reported handset and native preset.
+# Never infer this issue from an Adreno model or a driver string.
+unset GOW159_MODEL
+if [ "${selection:-720p}" = 720p ] &&
+   [ "$(getprop ro.product.model 2>/dev/null || true)" = SM-S938B ] &&
+   [ "$(getprop ro.product.brand 2>/dev/null || true)" = samsung ]; then
+    export GOW159_MODEL=SM-S938B
+fi
 low=$(setting gow2018_low)
 unset GOW111_NO_TAA
 if [ "$low" = 1 ]; then

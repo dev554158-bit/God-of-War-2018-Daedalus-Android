@@ -16,7 +16,7 @@ struct PM4CmdReleaseMem {
     struct { DataSelect Value()const{return DataSelect::Data64;} } data_sel;
     template<class T> T Address()const{return addr;}
 };
-struct Pending { u64 address; unsigned num_bytes; u64 before140,position; unsigned source_queue;bool release; };
+struct Pending { u64 address; unsigned num_bytes; u64 before140,position; unsigned source_queue;bool release;bool interrupt140{}; };
 struct Host {
     Host* rasterizer=this;
     Gate141 gate141;
@@ -28,13 +28,15 @@ struct Host {
     u64 done=0;
     bool DrawPipeReached(u64 x)const{return done>=x;}
     u64 DrawPipeHead()const{return 64;}
+    bool OwnsLabel160(u64,u64,u64)const{return false;}
+    bool WaitPrefix160(u64,u64)const{return false;}
     bool TryRelease156(u64 x){if(progress) done=drained?64:x;return DrawPipeReached(x);}
     bool CanQueueLabel(const PM4CmdReleaseMem&)const{return true;}
     bool accept(){
         PM4CmdReleaseMem packet{4096,{}};
         const void* header=&packet;
         bool queued_label=false;
-        [[maybe_unused]] bool paired143=false,chained152=false,prefix156=false;
+        [[maybe_unused]] bool paired143=false,chained152=false,prefix156=false,gapQueued160=false;
         unsigned vqid=1;
 #include "gate.inc"
         return queued_label;
