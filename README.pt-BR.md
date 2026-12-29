@@ -1,33 +1,52 @@
-# God of War (2018) Daedalus Android
+# God of War (2018) — Daedalus Android
 
-Port experimental de **God of War (2018) para Android ARM64**, mantido por [Erick Mendes · Daedalus Emulator](https://github.com/erickmendes22). O app prepara os arquivos da sua cópia de PS4 no aparelho, traduz o código x86-64 com FEX e renderiza em Vulkan.
+[English](README.en.md) · [Português](README.pt-BR.md) · [Release notes v0.1.0](RELEASE_NOTES.md) · [Releases](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/releases) · [YouTube](https://www.youtube.com/@daedalusemulator) · [♥ Donate / Apoie](https://erickmendes22.github.io/Daedalus-Emulator/)
 
-[Versões publicadas](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/releases) · [Compilações](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/actions/workflows/launcher.yml) · [Relatar problema](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/issues) · [Canal Daedalus Emulator](https://www.youtube.com/@daedalusemulator) · [English](README.en.md)
+Port experimental de **God of War (2018)** para Android ARM64, mantido por [Erick Mendes · Daedalus Emulator](https://github.com/erickmendes22). O app prepara sua cópia de PS4 no aparelho, executa o código x86-64 com FEX no Android Bionic e renderiza em Vulkan.
 
-## [♥ Donate · Apoie a Daedalus](https://erickmendes22.github.io/Daedalus-Emulator/)
+## Requisitos e compatibilidade · v0.1.0
 
-O apoio é voluntário e ajuda a testar mais aparelhos. A página seleciona Pix no Brasil e Wise no exterior. Você pode trocar o idioma e a forma de apoio.
+**Android 11+ · ARM64 · Vulkan**
 
-## Como jogar · 0.1.0
+Use sua cópia de PS4 com a atualização **1.35** para `CUSA07408`, `CUSA07410`, `CUSA07411`, `CUSA07412`. A região `CUSA07410` também aceita o executável compatível da **1.36**. A aplicação dos patches depende do executável.
 
-1. Use um aparelho ARM64 com Android 11 ou superior e Vulkan. Instale um APK assinado. As builds internas de teste usam um certificado temporário.
-2. Selecione a pasta completa da sua cópia de PS4 com `eboot.bin`, `sce_sys`, `sce_module` e os dados do jogo. Mantenha uma cópia dos seus saves.
-3. Confira a região e a atualização. O launcher reconhece CUSA07408, CUSA07410, CUSA07411 e CUSA07412 com a versão 01.35. A CUSA07410 também aceita o executável compatível da 01.36. Os patches dependem do binário.
-4. Comece em 720p e use a preparação offline antes de jogar. Ainda podem ocorrer travadas na primeira visita a uma área.
+## Instalação
+
+1. Instale o APK assinado. Se já joga no aparelho, exporte seus saves em **Arquivos** antes de atualizar.
+2. Escolha **Instalar PKG** e selecione o PKG base no armazenamento local. Escolha onde guardar o jogo. O app cria a pasta `GOW 18` automaticamente. Se ela já contiver arquivos, selecione o jogo existente ou outro local.
+3. Ao concluir, toque em **Instalar atualização PKG** e selecione o pacote da mesma região. A atualização substitui os arquivos correspondentes na pasta do jogo. Se escolher **Agora não**, você pode voltar à aba **Arquivos** depois.
+4. Abra **Gráficos**, escolha a resolução e inicie o jogo. Comece em 720p com o driver automático.
+
+**Já extraiu o jogo?** Use **Selecionar pasta** e indique a pasta que contém `eboot.bin`, `sce_sys`, `sce_module` e os dados do jogo. Nesse caso, pule a instalação do PKG base.
 
 ## Recursos
 
-- Turnip R73 em Adreno compatível. Mali e Exynos usam o driver do sistema.
-- Opções de resolução, GSR2, limite de FPS, patches gráficos e controles por toque.
-- Rotação automática do launcher. O jogo permanece na horizontal.
-- Exportação de diagnóstico na aba Arquivos. Ao abrir uma issue, informe aparelho, driver, versão do jogo e como reproduzir o problema. Mantenha arquivos do jogo, shaders e logs privados fora das issues públicas.
+- **Gráficos** — 360p, 540p, 720p e 1080p, Snapdragon GSR2 opcional, tela cheia e limite de 30 ou 60 FPS.
+- **Qualidade visual** — Detalhe dos modelos, filtragem de texturas, sombras, névoa, reflexos, oclusão de ambiente e profundidade de campo.
+- **Vulkan** — Driver do sistema, Turnip R73 integrado para GPUs Adreno compatíveis e importação de drivers em ZIP nos aparelhos com suporte.
+- **Controles** — Modos Clássico e Ação por toque, com botões L3 e R3 separados no Clássico.
+- **Gerenciamento do jogo** — Instalação local de PKG, atualização na mesma pasta, seleção de jogo já extraído e importação e exportação de saves.
+- **Ferramentas** — Preparação offline de shaders, HUD de desempenho configurável e exportação de logs de diagnóstico.
+
+## Resolução e GSR2
+
+| Saída | Modos disponíveis |
+| --- | --- |
+| 360p / 540p | Sem GSR2 |
+| 720p | Desativado, Ultra qualidade, Desempenho |
+| 1080p | Desativado, Qualidade, Desempenho |
+
+A resolução de saída define os modos que aparecem. As alterações entram em vigor ao iniciar o jogo. O limite de FPS não garante que o aparelho mantenha essa taxa.
+
+## Diagnóstico
+
+A primeira visita a uma área pode apresentar travadas durante a compilação de shaders. A preparação offline fica em **Gráficos**. Se o problema persistir, [relate o caso](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/issues) com o aparelho, versão do Android, driver, região, versão do jogo e passos para reproduzir. Use **Arquivos** para exportar o diagnóstico e mantenha logs, shaders e arquivos do jogo privados.
 
 ## Compilação
 
-O [fluxo do launcher](.github/workflows/launcher.yml) confere os arquivos nativos e reutiliza o runtime da base assinada 0.1.0. O APK alinhado requer assinatura offline. Se a base expirar ou o código nativo mudar, atualize a referência com uma compilação nativa verificada.
+O [fluxo do launcher](.github/workflows/launcher.yml) reutiliza o runtime assinado, verifica os arquivos nativos byte a byte e testa a interface no emulador. A [assinatura](.github/workflows/sign.yml) usa a chave do projeto no GitHub Actions. Se o código nativo mudar ou o artefato expirar, gere uma nova base com o [fluxo Bionic](.github/workflows/bionic-apk.yml) e atualize as referências do launcher.
 
 ## Créditos
-
 
 - [Daedalus · GOW 2018](https://github.com/erickmendes22/gow3_android_daedalus_fork/tree/a787280a99171f16abb3cbfae5948749dcc64c6b) · [FEX-Emu](https://github.com/FEX-Emu/FEX) · [Mesa / Turnip](https://gitlab.freedesktop.org/mesa/mesa) · [Qualcomm GSR2](android-launcher/app/src/main/assets/licenses/Snapdragon-GSR2.txt).
 - [illusion & TL431](https://github.com/illusionyy/PS-Game-Patch/blob/main/patches/xml/GodOfWar-Orbis.xml) — FPS, TAA, resolução.
