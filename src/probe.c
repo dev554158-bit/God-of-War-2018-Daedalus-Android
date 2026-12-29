@@ -62,6 +62,10 @@ typedef struct { uint64_t target, kind, value, addend; } Reloc;
 static char (*names)[128];
 static uint64_t import_count;
 static unsigned char *image;
+#if defined(__ANDROID__) && !defined(GUEST_CPU_NATIVE)
+#include "tlou2_fiber.h"
+extern void tlou2_create_fiber(GuestRegs *regs);
+#endif
 #if !defined(GUEST_CPU_NATIVE) && !defined(_WIN32)
 #include "gow2018_stream.h"
 static void stream_header(GuestRegs *r) {
@@ -990,6 +994,19 @@ int main(int argc, char **argv) {
     }
     if (!executable_entry) fail("entry is not executable");
 #if !defined(GUEST_CPU_NATIVE) && !defined(_WIN32)
+#ifdef __ANDROID__
+    if (app0 && getenv("DAEDALUS_TLOU2_GPU") && mapped(segments,ns,0x3260,0xa9)
+        && tlou2_fiber_match(image,size)) {
+        char sfo[4096], id[16]="", ver[16]="";
+        snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
+        if (sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL) && !strcmp(id,"CUSA07820")
+            && sfo_value(sfo,"APP_VER",ver,sizeof(ver),NULL)
+            && (!strcmp(ver,"01.09") || !strcmp(ver,"1.09"))) {
+            int active=guest_cpu_hook((uintptr_t)image+0x328a,7,tlou2_create_fiber);
+            printf("TLOU2 fiber bridge=%s\n",active?"active":"unavailable");
+        }
+    }
+#endif
     if (!getenv("DAEDALUS_TLOU2_GPU") && gow_header_matches(image,size)) {
         int active=guest_cpu_hook((uintptr_t)image+GOW_HEADER+6,3,stream_header);
         printf("TLOU2: compressed header guard %s\n",active ? "active" : "unavailable");

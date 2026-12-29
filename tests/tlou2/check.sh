@@ -26,3 +26,7 @@ done
 # Check both the launch policy and the enum that consumes it.
 grep -q ' GOW3_READBACKS=2 ' "$src/tools/android/bionic/run-bionic.sh"
 grep -q 'GpuReadbacksMode : int { Disabled, Relaxed, Precise }' "$src/gpu/shim/core/emulator_settings.h"
+for test in "$src/tests/test_fiber_bionic.cpp" fiber.cpp; do
+    c++ -std=c++20 -O2 -pthread -I"$src/src" "$test" -o "$temp/fiber"
+    "$temp/fiber"
+done

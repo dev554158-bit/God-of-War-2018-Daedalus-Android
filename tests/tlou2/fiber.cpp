@@ -1,0 +1,40 @@
+// Reuse the Bionic dispatcher simulation, including continuation ownership.
+#define main migration_suite
+#include "../test_fiber_bionic.cpp"
+#undef main
+#include "tlou2_fiber.h"
+
+int main() {
+    alignas(128) unsigned char objects[100][640]{};
+    alignas(16) u64 frame[16]{};
+    frame[9]=0xabc;
+    frame[10]=reinterpret_cast<uintptr_t>(&Entry);
+    GuestRegs regs{};
+    regs.gpr[GUEST_RBP]=reinterpret_cast<uintptr_t>(frame+16);
+    auto pool=static_cast<unsigned char*>(runtime_low_map(100u<<20,PROT_READ|PROT_WRITE));
+    assert(pool);
+    for (unsigned i=0;i<100;++i) {
+        auto f=reinterpret_cast<OrbisFiber*>(objects[i]);
+        regs.gpr[GUEST_R14]=reinterpret_cast<uintptr_t>(f);
+        regs.gpr[GUEST_RBX]=reinterpret_cast<uintptr_t>(pool+(i<<20));
+        regs.gpr[GUEST_R12]=(i<36?512u:64u)<<10;
+        regs.rip=0x328a;
+        tlou2_create_fiber(&regs);
+        assert(regs.rip==0x32ea && regs.gpr[GUEST_RAX]==0);
+        assert(f->entry==Entry && f->arg_on_initialize==0xabc);
+        assert(f->size_context==regs.gpr[GUEST_R12] && f->flags&FiberFlags::SetFpuRegs);
+        assert(sceFiberRun(f,0,nullptr)==0);
+        Dispatch();
+        assert(sceFiberReturnToThread(0,nullptr)==0);
+        Dispatch();
+        assert(sceFiberFinalize(f)==0);
+    }
+    regs.gpr[GUEST_RBX]++;
+    regs.rip=0x328a;
+    tlou2_create_fiber(&regs);
+    assert(regs.rip==0x32ea && regs.gpr[GUEST_RAX]==u32(ORBIS_FIBER_ERROR_ALIGNMENT));
+    munmap(pool,100u<<20);
+    unsigned char blank[0x3309]{};
+    assert(!tlou2_fiber_match(blank,sizeof(blank)) && !tlou2_fiber_match(blank,1));
+    std::puts("TLOU2 fiber setup, dispatch, return, finalize and error propagation OK");
+}

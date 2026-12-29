@@ -290,6 +290,35 @@ s32 sceFiberGetThreadFramePointerAddress(u64* out) {
 }
 } // namespace Libraries::Fiber
 
+// CUSA07820 01.09 only. After the wrapper prologue the SysV values are
+// saved in callee-saved registers and the frame. RCX is not live across FEX.
+// Construct default options natively and return to the original TEST EAX.
+// Keep the caller's original error handling and stack epilogue intact.
+extern "C" void tlou2_create_fiber(GuestRegs* regs) {
+    using namespace Libraries::Fiber;
+    auto& g=regs->gpr;
+    auto* f=reinterpret_cast<OrbisFiber*>(g[GUEST_R14]);
+    auto* stack=reinterpret_cast<void*>(g[GUEST_RBX]);
+    const auto bytes=g[GUEST_R12];
+    u64 entry=0, arg=0;
+    std::memcpy(&entry,reinterpret_cast<void*>(g[GUEST_RBP]-0x30),8);
+    std::memcpy(&arg,reinterpret_cast<void*>(g[GUEST_RBP]-0x38),8);
+    char name[32]{};
+    std::snprintf(name,sizeof(name),"NdJob Fiber (%u KiB)",unsigned(bytes>>10));
+    alignas(16) OrbisFiberOptParam opt{};
+    s32 code=sceFiberOptParamInitialize(&opt);
+    if (code==ORBIS_OK)
+        code=sceFiberInitialize(f,name,reinterpret_cast<OrbisFiberEntry>(entry),arg,
+                                stack,bytes,&opt,0x07000000);
+    static std::atomic<unsigned> completed{};
+    const unsigned n=code==ORBIS_OK ? ++completed : completed.load();
+    if (code || n==1 || n==36 || n==37 || n==100)
+        std::fprintf(stderr,"TLOU2 fiber created=%u result=%#x size=%llu object=%p stack=%p entry=%#llx\n",
+                     n,unsigned(code),(unsigned long long)bytes,(void*)f,stack,(unsigned long long)entry);
+    g[GUEST_RAX]=u32(code);
+    regs->rip+=0x32ea-0x328a;
+}
+
 extern "C" uintptr_t runtime_fiber_resolve(const char* name) {
     using namespace Libraries::Fiber;
     if (!std::strcmp(name,"hVYD7Ou2pCQ#libSceFiber")) return (uintptr_t)sceFiberInitialize;

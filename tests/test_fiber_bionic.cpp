@@ -83,4 +83,5 @@ int main() {
     assert(sceFiberFinalize(&f)==0);
     assert(sceFiberStopContextSizeCheck()==0);
     std::puts("bionic-fiber-migration-test ok");
+    return 0;
 }

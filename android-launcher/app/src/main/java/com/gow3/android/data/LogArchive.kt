@@ -196,7 +196,7 @@ internal object LogArchive {
             if (line.isNotBlank()) lastLine = line.take(220)
             when {
                 line.startsWith("TLOU2 | ") -> lastStage = line.take(100)
-                line.startsWith("TLOU2 R6 profile=") -> { seen=true; lastStage="profile selected"; header.add(line.take(240)) }
+                line.startsWith("TLOU2 R7 profile=") -> { seen=true; lastStage="profile selected"; header.add(line.take(240)) }
                 line.startsWith("Entering original x86-64") -> lastStage="guest entry"
                 line.startsWith("TLOU2 memory:") || line.startsWith("Imports:") ||
                     line.startsWith("Patches:") -> { seen=true; header.add(line.take(240)) }
@@ -245,6 +245,7 @@ internal object LogArchive {
                 line.startsWith("Runtime CPU command-thread sampled core residency:") ||
                 line.startsWith("Runtime/R63 ") || line.startsWith("Runtime/R62 ") || line.startsWith("TLOU2 stability:") || line.contains("<Critical>") ||
                 line.startsWith("Failed allocating image") ||
+                line.startsWith("TLOU2 fiber") || line.contains("ASSERTION:") || line.contains("***  Function:") ||
                 line.startsWith("TLOU2 capture:") || line.startsWith("TLOU2 swizzle:") ||
                 line.startsWith("TLOU2: PRT guard") || line.startsWith("TLOU2: sparse map rejected") ||
                 line.startsWith("TLOU2: batch failure") || line.startsWith("TLOU2: sparse mapping") ||

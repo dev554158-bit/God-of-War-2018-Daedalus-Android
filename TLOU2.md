@@ -50,3 +50,14 @@ The reference meta_write_run path also updates metadata clear state without
 consuming the dispatch. R6 keeps that compute work for TLOU2 and visits every
 written metadata target. The CPU harness checks both profile states, two
 outputs, metadata reads and the existing XOR exclusion.
+
+## R7 fiber startup
+
+The R5 device log confirmed 63.86 MiB of code and global data and reached
+CreateFiber line 455 after mapping all 100 stacks. The guest did not log
+the exact return code. On CUSA07820 01.09 only, a fingerprinted FEX hook at
+0x328a constructs the name and default options natively and calls the fiber
+service directly. It resumes at the original result test at 0x32ea. No error
+is forced to success. The hook only changes the in-memory guest mapping.
+Check for bridge=active, successful creations 1, 36, 37 and 100, or a failure
+code. The host test simulates the dispatcher and does not exercise FEX JIT.
