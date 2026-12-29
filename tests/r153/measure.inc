@@ -6,13 +6,18 @@
     stream153.init();
     guards153();
     if(getenv("GOW153_GUARDS_ONLY")) return 0;
-    cout<<"profile,rep,mode,ns,cpu,wait,protect,tail,bytes,calls,pages,faults,chains,skipped,splits\n";
+    cout<<"profile,rep,mode,ns,cpu,wait,protect,tail,bytes,calls,pages,faults,chains,skipped,splits,burst,fine,joinNs,signalNs,returnNs,fenceNs,middleBytes\n";
     r.eligible=3;
-    for(int profile:{0,1,2,3,4}){
-        for(int rep=-2;rep<21;++rep){
-            // 0=R150, 7=through R152. Test alone, then cumulative.
-            vector<int> modes{0,3,7,8,16,32,15,23,39,31,63};
-            if(profile>=2)modes={0,7,23,63};
+    for(int profile:{1,0,5,6,7,3,2,4,8}){
+        if(getenv("GOW154_JOINS_ONLY") && profile!=6 && profile!=7)continue;
+        for(int rep=-2;rep<31;++rep){
+            // 0=R150, 63=R153, bit 64=busy uploads, bit 128=local bands.
+            // Profile 5 sends the large spans as two multi-range requests.
+            vector<int> modes{0,63,127,191,511};
+            if(profile>=2 && profile<=4)modes={0,63,511};
+            // Bit 256 tests the actual WaitHostCopies at idle fences.
+            if(profile==8)modes={0,63,511};
+            else if(profile>=6)modes={0,63,319,511};
             shuffle(modes.begin(),modes.end(),rng);
             u64 expected=0;
             for(int m:modes){
@@ -36,7 +41,9 @@
                 assert(expected && expected==(r.hash^r.producer^r.digest));
                 if(rep>=0)cout<<profile<<','<<rep<<','<<m<<','<<dt<<','<<dc<<','<<a.waited
                     <<','<<a.protectedNs<<','<<a.ready<<','<<a.bytes<<','<<a.calls
-                    <<','<<a.pages<<','<<a.faults<<','<<r.release152.issued<<','<<w151.skipped<<','<<Gow140::split153<<'\n';
+                    <<','<<a.pages<<','<<a.faults<<','<<r.release152.issued<<','<<w151.skipped<<','<<Gow140::split153
+                    <<','<<Gow140::busy154<<','<<Gow140::fine154
+                    <<','<<a.untilJoin<<','<<a.untilSignal<<','<<a.untilReturn<<','<<a.fenceNs<<','<<Gow140::middle154<<'\n';
             }
         }
     }

@@ -72,4 +72,75 @@ static void guards153(){
         assert(Gow140::tails153==prior+(why==0));
         assert(!memcmp(a.src,a.dst,n*count));
     }
+    // All four 64 KiB bands of either outer word. A GPU-owned page
+    // inside the band must remain excluded, including on a later fallback.
+    mode153=511;
+    for(unsigned base:{0u,16u,32u,48u,192u,208u,224u,240u}){
+        Bits153 gpu;
+        gpu.Set(base+5);
+        u8 last=0,history=0;
+        for(int j=0;j<2;++j)expand153(base,w,gpu,last,true,&history);
+        auto fine=expand153(base,w,gpu,last,true,&history);
+        for(unsigned i=0;i<256;++i){
+            const bool added=i>=base && i<base+16 && i!=base+5;
+            assert(fine.Get(i)==(w.Get(i)||added));
+        }
+        auto shifted=expand153(base^16u,fine,gpu,last,true,&history);
+        assert(last==20 && !shifted.Get(base+5) && shifted.CountClear122(0,256)==1);
+        for(int k=0;k<16;++k)
+            assert(expand153(base,w,gpu,last,true,&history).CountClear122(0,256)==1);
+    }
+    // Dense regions and partially writable gaps must not select the fine path.
+    for(bool dense:{false,true}){
+        Bits153 gap;
+        if(!dense)gap.SetRange(65,192);
+        u8 last=0,history=0;
+        for(int j=0;j<4;++j)assert(expand153(0,gap,{},last,true,&history).Get(63));
+    }
+
+    // Split disjoint spans at their own origins with an inaccessible gap.
+    auto beforeBurst=Gow140::busy154.load();
+    a.protect(2_MB,1_MB,PROT_NONE);
+    Stream153::Span separated[]={{0,(u64)a.src,2_MB},{2_MB,(u64)a.src+3_MB,2_MB}};
+    memset(a.dst,0,4_MB);
+    a.upload(separated,4_MB,{a.dst,0,&a.buf});
+    bool copied=false;
+    Gow3Copy::AfterCopies([&]{
+        assert(!memcmp(a.src,a.dst,2_MB)&&!memcmp(a.src+3_MB,a.dst+2_MB,2_MB));
+        copied=true;
+    });
+    Gow3Copy::WaitAsync();
+    assert(copied && Gow140::busy154==beforeBurst+4_MB);
+    a.protect(2_MB,1_MB,PROT_READ|PROT_WRITE);
+    // R121's wide band must keep its policy, including mixed lengths.
+    Stream153::Span wide[]={{0,(u64)a.src,3_MB},{3_MB,(u64)a.src+3_MB,5_MB}};
+    memset(a.dst,0,8_MB);
+    a.upload(wide,8_MB,{a.dst,0,&a.buf});
+    Gow3Copy::WaitAsync();
+    assert(!memcmp(a.dst,a.src,8_MB) && Gow140::busy154==beforeBurst+4_MB);
+
+    // Only a ready recorder and an idle pool permit extending the local tail.
+    for(unsigned why=0;why<6;++why){
+        a.host_copies_done=0;
+        a.host_copies_issued=why==2;
+        a.deferred=why==3;
+        const auto n=why==0?65537u:why==1?196608u:why==4?196609u:131072u;
+        const int count=why==5?9:1;
+        a.guest_bytes=0;
+        memset(a.dst,0,n);
+        for(int i=0;i<count;++i){
+            const auto off=i*n/count;
+            const auto len=(i+1)*n/count-off;
+            a.guest_batch.push_back({Stream153::RunGuestCopy,&a,(u64)a.src+off,(u64)a.dst+off,len,0});
+            a.guest_bytes+=len;
+        }
+        const auto prevBytes=Gow140::middle154.load();
+        auto prevJoins=Gow140::stage152.copyJoins;
+        a.NewJoin();
+        assert(Gow140::stage152.copyJoins==prevJoins+1);
+        assert(!memcmp(a.dst,a.src,n)&&a.guest_batch.empty()&&Gow3Copy::Idle());
+        assert(Gow140::middle154==prevBytes+(why<=1?n:0));
+    }
+    a.deferred=false;
+    a.host_copies_done=a.host_copies_issued=0;
 }

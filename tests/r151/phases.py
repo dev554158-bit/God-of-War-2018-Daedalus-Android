@@ -34,10 +34,14 @@ int main(){
         one.submit(i,false);
         assert(!Gow140::stage152.idleNs);
         sync.arrive_and_wait();
+        Gow140::stage152.copyJoins=i;
+        Gow140::stage152.localNs=30+i;
+        Gow140::stage152.poolJoinNs=40+i;
         Gow140::stage152.releaseTicks=10+i;
         Gow140::stage152.waitTicks=20+i;
         one.submit(i+2,true);
         assert(!Gow140::stage152.releaseTicks && !Gow140::stage152.waitTicks);
+        assert(!Gow140::stage152.copyJoins && !Gow140::stage152.localNs && !Gow140::stage152.poolJoinNs);
         other.submit(i+4,true);
     };
     std::jthread worker(run,1);
@@ -55,5 +59,6 @@ with tempfile.TemporaryDirectory() as tmp:
     for d in phases:
         i=int(d['from'])
         assert i in (1,2) and int(d['to'])==i+2 and int(d['idleNs'])==0
+        assert int(d['copyJoins'])==i and int(d['localCopyNs'])==30+i and int(d['poolHelpAndWaitNs'])==40+i
         assert int(d['releaseTicks'])==10+i and int(d['regTicks'])==20+i
 print('Thread attribution, interval reset and scheduler separation passed')

@@ -1,0 +1,229 @@
+diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+index 9d7c433..679b087 100644
+--- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
++++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+@@ -1310,18 +1310,33 @@ const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::Buffe
+         // Bounded single-span uploads otherwise run serially inside a copy
+         // worker (nested ParallelFor is disabled). Preserve R121's wide band.
+         static const bool split153 = !std::getenv("GOW153_NO_SPLIT");
+-        const bool single153 = split121 && split153 && copies.size() == 1 &&
+-            total_size_bytes >= 2_MB && total_size_bytes <= 4_MB &&
+-            copies.front().size == total_size_bytes && Gow3Copy::Enabled() && Gow3Copy::Idle() &&
+-            (staging.buffer->is_coherent ||
+-             ((staging.offset + copies.front().srcOffset) % instance.NonCoherentAtomSize() == 0 &&
+-              512_KB % instance.NonCoherentAtomSize() == 0));
+-        if (wide121 || single153) {
++        static const bool busy154 = !std::getenv("GOW154_NO_BUSY");
++        const auto aligned154 = [&](const auto& copy) {
++            return staging.buffer->is_coherent ||
++                   ((staging.offset + copy.srcOffset) % instance.NonCoherentAtomSize() == 0 &&
++                    512_KB % instance.NonCoherentAtomSize() == 0);
++        };
++        const bool candidate154 = split121 && split153 && copies.size() == 1 &&
++            total_size_bytes >= 1_MB && total_size_bytes <= 4_MB &&
++            copies.front().size == total_size_bytes && Gow3Copy::Enabled() && aligned154(copies.front());
++        const bool idle154 = candidate154 && Gow3Copy::Idle();
++        const bool single153 = idle154 && total_size_bytes >= 2_MB;
++        // The small band only splits on an idle pool. A busy single
++        // range must be at least 2 MiB to justify more queued work.
++        const bool splitOne154 = candidate154 && (total_size_bytes >= 2_MB || idle154);
++        const bool burst154 = busy154 && !single153 && !wide121 && (splitOne154 ||
++            (split121 && split153 && copies.size() >= 2 && total_size_bytes >= 4_MB &&
++             total_size_bytes <= 32_MB && Gow3Copy::Enabled() &&
++             std::all_of(copies.begin(), copies.end(), [&](const auto& c) {
++                 return c.size >= 1_MB && c.size <= 4_MB && aligned154(c);
++             })));
++        if (wide121 || single153 || burst154) {
++            if (burst154) Gow140::busy154.fetch_add(total_size_bytes, std::memory_order_relaxed);
+             if (single153) {
+                 Gow140::split153.fetch_add(1, std::memory_order_relaxed);
+                 Gow140::bytes153.fetch_add(total_size_bytes, std::memory_order_relaxed);
+             }
+-            const u64 chunk = single153 ? 512_KB : 1_MB;
++            const u64 chunk = wide121 ? 1_MB : 512_KB;
+             for (auto& copy : copies) {
+                 for (u64 at = 0; at < copy.size; at += chunk) {
+                     const Gow3Copy::Item item{
+diff --git a/gpu/shadps4/video_core/buffer_cache/region_manager.h b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+index 7ed0c88..e374562 100644
+--- a/gpu/shadps4/video_core/buffer_cache/region_manager.h
++++ b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+@@ -43,6 +43,8 @@ public:
+         : tracker{tracker_}, cpu_addr{cpu_addr_} {
+         static const bool trim153 = std::getenv("GOW109_SURFACES") && !std::getenv("GOW153_NO_TRIM");
+         sparse153 = trim153;
++        static const bool fine154 = !std::getenv("GOW154_NO_FINE");
++        narrow154 = trim153 && fine154;
+         cpu.Fill();
+         gpu.Clear();
+         light.Clear();
+@@ -138,6 +140,7 @@ public:
+                         // Aligned 1 MiB and 512 KiB windows cover whole words.
+                         const auto end = first + window / TRACKER_BYTES_PER_PAGE;
+                         auto lo = first;
++                        bool fine = false;
+                         auto hi = end;
+                         // Only trim speculative neighbours of repeated single-page
+                         // faults. Never cross a full writable word to dirty a
+@@ -152,9 +155,29 @@ public:
+                                 if (word <= 1 && !writeable.CountClear122(first + 128, first + 192) &&
+                                     writeable.CountClear122(first + 192, end))
+                                     hi = first + 128;
+-                                if (lo != first || hi != end)
+-                                    Gow140::windows153.fetch_add(1, std::memory_order_relaxed);
+                             }
++                            if (narrow154) {
++                                auto& history = bands154[first / 256];
++                                const auto band = static_cast<u8>(1 + (start_page - first) / 16);
++                                const bool repeat = (history & 31) == band;
++                                // A store outside the last band must fault before
++                                // touching clean backing. Expand immediately and
++                                // reuse R153's 16-event backoff even in one word.
++                                if (!repeat && (history & 64)) {
++                                    lo = first;
++                                    hi = end;
++                                    previous = 21;
++                                    Gow140::backoff154.fetch_add(1, std::memory_order_relaxed);
++                                }
++                                // Restrict only the remaining isolated quarter,
++                                // following three same-band faults. A dense stream
++                                // keeps the original 1 MiB predictor.
++                                fine = repeat && (history & 32) && hi - lo == 128 &&
++                                       !writeable.CountClear122(first + 64, first + 192);
++                                history = static_cast<u8>(band | (repeat ? 32 : 0) | (fine ? 64 : 0));
++                            }
++                            if (lo != first || hi != end)
++                                Gow140::windows153.fetch_add(1, std::memory_order_relaxed);
+                             // If the next fault moves, fall back to full windows
+                             // for sixteen faults. Avoid repeated split faults
+                             // when a producer starts writing both islands.
+@@ -166,8 +189,14 @@ public:
+                                 previous = static_cast<u8>(word + 1);
+                             }
+                         }
+-                        for (auto page = lo; page < hi; page += 64)
+-                            cpu.IncludeUnmarkedWord(page, gpu, writeable);
++                        if (fine) {
++                            const auto base154 = start_page - start_page % 16;
++                            cpu |= RegionBits(~(gpu | writeable), base154, base154 + 16);
++                            Gow140::fine154.fetch_add(1, std::memory_order_relaxed);
++                        } else {
++                            for (auto page = lo; page < hi; page += 64)
++                                cpu.IncludeUnmarkedWord(page, gpu, writeable);
++                        }
+                     } else {
+                         RegionBits neighbours(~(gpu | writeable), first,
+                                               first + window / TRACKER_BYTES_PER_PAGE);
+@@ -361,7 +390,10 @@ private:
+ 
+     std::array<u8, NUM_PAGES_PER_REGION> write_faults{};
+     Gow57::Stream stream57{};
+-    bool sparse153{};
++    bool sparse153{}, narrow154{};
++    // Low five bits store the last 64 KiB band (one-based). Bit 5
++    // confirms a repeat. Bit 6 records a narrowed protection window.
++    std::array<u8, NUM_PAGES_PER_REGION / 256> bands154{};
+     // One prior fault word per MiB, accessed under the existing region lock.
+     std::array<u8, NUM_PAGES_PER_REGION / 256> prior153{};
+     RegionBits hot{};
+diff --git a/gpu/shadps4/video_core/gow140_trace.h b/gpu/shadps4/video_core/gow140_trace.h
+index 2e85c2d..fc67d36 100644
+--- a/gpu/shadps4/video_core/gow140_trace.h
++++ b/gpu/shadps4/video_core/gow140_trace.h
+@@ -38,6 +38,7 @@ inline Word Now() {
+ // Same producer interval as GOW151. These durations can overlap each
+ // other or the GPU. A missing clock sample is not zero CPU time.
+ struct Stage152 {
++    Word copyJoins{}, localNs{}, poolJoinNs{};
+     Word idleNs{}, waitTicks{}, releaseTicks{}, otherTicks{};
+     Word prepareStart{}, prepareKick{}, poolNs{}, onSubmitStart{}, onSubmitEnd{};
+ };
+@@ -94,7 +95,14 @@ static_assert(std::atomic<Word>::is_always_lock_free);
+ inline std::atomic<Word> protect_ns{}, samples{}, lock_ns{}, change_ns{}, read_ns{}, extend_ns{}, flushes{};
+ inline std::atomic<Word> counter{};
+ inline std::atomic<Word> split153{}, bytes153{}, windows153{}, tails153{}, tailBytes153{};
++inline std::atomic<Word> busy154{}, fine154{}, backoff154{};
++inline std::atomic<Word> middle154{}, localNs154{}, joinNs154{}, samples154{};
+ inline void Report() {
++    std::fprintf(stderr,"GOW154 middleBytes=%llu samples=%llu localNs=%llu poolHelpAndWaitNs=%llu\n",
++                 middle154.exchange(0), samples154.exchange(0), localNs154.exchange(0),
++                 joinNs154.exchange(0));
++    std::fprintf(stderr,"GOW154 burstBytes=%llu fineWindows=%llu backoffs=%llu\n",
++                 busy154.exchange(0), fine154.exchange(0), backoff154.exchange(0));
+     std::fprintf(stderr,"GOW153 split=%llu splitBytes=%llu trimmedWindows=%llu localTails=%llu tailBytes=%llu\n",
+                  split153.exchange(0),bytes153.exchange(0),windows153.exchange(0),
+                  tails153.exchange(0),tailBytes153.exchange(0));
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+index 6f37b32..8ea5a0f 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -325,7 +325,18 @@ void Scheduler::WaitDeferredSignals() {
+ void Scheduler::WaitHostCopies() {
+     // A synchronous tail already has to finish here. Avoid allocating
+     // and waking a worker just to steal the same small job back.
+-    const bool local_tail = !guest_batch.empty() && guest_bytes <= 65536 && Gow3Copy::Idle();
++    const bool small = !guest_batch.empty() && guest_bytes <= 65536;
++    // No asynchronous head start remains at this join. Never extend
++    // the inline path across another recorder copy or an ordered signal.
++    static const bool middle154 = std::getenv("GOW109_SURFACES") &&
++                                  !std::getenv("GOW154_NO_MIDDLE");
++    const bool medium = middle154 && guest_bytes > 65536 && guest_bytes <= 196608 &&
++                        !guest_batch.empty() && guest_batch.size() <= 8 &&
++                        host_copies_done.load(std::memory_order_acquire) >= host_copies_issued &&
++                        !HasDeferredSignals();
++    const bool local_tail = (small || medium) && Gow3Copy::Idle();
++    if (medium && local_tail)
++        Gow140::middle154.fetch_add(guest_bytes, std::memory_order_relaxed);
+     if (!local_tail) FlushGuestBatch();
+     if (host_copies_done.load(std::memory_order_acquire) < host_copies_issued) {
+         Gow3Stats::WaitTimer timer{Gow3Stats::host_copies_wait_ns};
+@@ -335,7 +346,9 @@ void Scheduler::WaitHostCopies() {
+             std::this_thread::yield();
+         }
+     }
+-    Gow3Stats::WaitTimer timer{Gow3Stats::copy_threads_wait_ns};
++    // Keep the existing inclusive counter, but distinguish the local
++    // copy from WaitAsync (including TLS work, helping and actual waits).
++    const auto start154 = Gow140::Now();
+     if (local_tail) {
+         std::vector<Gow3Copy::Item> tail;
+         tail.swap(guest_batch);
+@@ -346,7 +359,21 @@ void Scheduler::WaitHostCopies() {
+             guest_batch.swap(tail);
+         }
+     }
++    const auto join154 = local_tail ? Gow140::Now() : start154;
+     Gow3Copy::WaitAsync();
++    const auto end154 = Gow140::Now();
++    Gow3Stats::copy_threads_wait_ns.fetch_add(end154 - start154, std::memory_order_relaxed);
++    auto& phase154 = Gow140::stage152;
++    ++phase154.copyJoins;
++    phase154.localNs += join154 - start154;
++    phase154.poolJoinNs += end154 - join154;
++    // Worker threads which don't submit still contribute to sampled totals.
++    static thread_local unsigned serial154{};
++    if ((++serial154 & 63u) == 0) {
++        Gow140::localNs154.fetch_add(join154 - start154, std::memory_order_relaxed);
++        Gow140::joinNs154.fetch_add(end154 - join154, std::memory_order_relaxed);
++        Gow140::samples154.fetch_add(1, std::memory_order_relaxed);
++    }
+ }
+ 
+ void Scheduler::KickRecording(bool force) {
+@@ -728,12 +755,14 @@ void Scheduler::SubmitExecution(SubmitInfo& info, std::source_location caller) {
+                 (unsigned long long)(cpu145-from151.cpu));
+             std::fprintf(stderr,"GOW152 phases scheduler=%p tid=%llu from=%llu to=%llu spanTicks=%llu "
+                 "idleNs=%llu regTicks=%llu releaseTicks=%llu otherTicks=%llu "
+-                "prepareStartNs=%llu kickNs=%llu poolNs=%llu onSubmitStartNs=%llu onSubmitEndNs=%llu\n",
++                "prepareStartNs=%llu kickNs=%llu poolNs=%llu onSubmitStartNs=%llu onSubmitEndNs=%llu "
++                "copyJoins=%llu localCopyNs=%llu poolHelpAndWaitNs=%llu\n",
+                 static_cast<void*>(this),tid145,(unsigned long long)from151.tick,
+                 (unsigned long long)signal_value,(unsigned long long)span152,
+                 stage152.idleNs,stage152.waitTicks,stage152.releaseTicks,stage152.otherTicks,
+                 stage152.prepareStart,stage152.prepareKick,stage152.poolNs,
+-                stage152.onSubmitStart,stage152.onSubmitEnd);
++                stage152.onSubmitStart,stage152.onSubmitEnd,
++                stage152.copyJoins,stage152.localNs,stage152.poolJoinNs);
+         }
+         std::fprintf(stderr,"GOW145 submit scheduler=%p tid=%llu tick=%llu caller=%s@%u "
+             "enterNs=%llu previousExitNs=%llu orderNs=%llu producerCpuNs=%llu "
