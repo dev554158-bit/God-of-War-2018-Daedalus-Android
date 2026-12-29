@@ -1,0 +1,137 @@
+diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.cpp b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+index 84f923b..0abb872 100644
+--- a/gpu/shadps4/video_core/amdgpu/liverpool.cpp
++++ b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+@@ -42,6 +42,11 @@ struct Wait145 {
+         parked{}, yielded{}, ascForward{}, badMask{}, predicate{}, swap{}, engine{}, function{};
+ };
+ thread_local Wait145 w145;
++struct Wait151 {
++    unsigned resume{}, turn{}, passed{}, fallback{}, dependent{}, skipped{};
++    unsigned byOp[8]{};
++};
++thread_local Wait151 w151;
+ }
+ 
+ static const char* dcb_task_name{"DCB_TASK"};
+@@ -312,6 +317,11 @@ void Liverpool::Process(std::stop_token stoken) {
+                     w145.ascHazard,w145.pending,w145.target,w145.prefix,w145.busy,w145.noPeer,w145.repeated,
+                     w145.ineligible,w145.dependent,w145.parked,w145.yielded,w145.ascForward,w145.badMask,
+                     w145.predicate,w145.swap,w145.engine,w145.function);
++                std::fprintf(stderr,"GOW151 resume=%u turn=%u passed=%u fallback=%u dependent=%u skipped=%u "
++                    "lt=%u le=%u ne=%u ge=%u gt=%u\n",
++                    w151.resume,w151.turn,w151.passed,w151.fallback,w151.dependent,w151.skipped,
++                    w151.byOp[1],w151.byOp[2],w151.byOp[4],w151.byOp[5],w151.byOp[6]);
++                w151 = {};
+                 w145 = {};
+                 flow143.advanced=flow143.samples=flow143.sample_ns=0;
+                 flow143.lent=flow143.caught=flow143.paired=flow143.observed=0;
+@@ -2161,6 +2171,29 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             const auto independent142 = [&] {
+                 return eligible143() && rasterizer->IndependentPoll142(wait_reg_mem->Address<VAddr>());
+             };
++            // For ordered comparisons the original masked Test is authoritative.
++            // Only overlap an unrelated recorder tail. No value forwarding or
++            // peer loan for a busy word, and no cached decision across a yield.
++            static const bool resume151 = !std::getenv("GOW151_NO_RESUME");
++            static const bool turn151 = !std::getenv("GOW151_NO_TURN");
++            const auto independent151 = [&] {
++                const auto op = wait_reg_mem->function.Value();
++                if (!yield142 || !labels || !rasterizer ||
++                    op == Wait142::Function::Equal || op == Wait142::Function::Always ||
++                    op == Wait142::Function::Reserved ||
++                    wait_reg_mem->mem_space.Value() != Wait142::MemSpace::Memory ||
++                    wait_reg_mem->engine.Value() != Wait142::Engine::Me ||
++                    wait_reg_mem->header.predicate.Value() != PM4Predicate::PredDisable ||
++                    wait_reg_mem->swap.Value() || !wait_reg_mem->mask ||
++                    Gow3Toggle::Disabled(Gow3Toggle::PendingFenceWaits)) return false;
++                ++w151.byOp[static_cast<unsigned>(op)];
++                const VAddr addr = wait_reg_mem->Address<VAddr>();
++                if (!rasterizer->IndependentPoll142(addr)) {
++                    ++w151.dependent;
++                    return false;
++                }
++                return true;
++            };
+             bool retry138 = false;
+             bool turned142 = false;
+             while (!wait_reg_mem->Test(regs.reg_array)) {
+@@ -2191,7 +2224,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                         ++w145.dependent;
+                         if (lend143 && !lend) ++w145.parked;
+                     }
+-                    if (safe143 || lend) {
++                    const bool extra151 = turn151 && first143 && !safe143 && !lend &&
++                        flow143.CanLend(poll138,ready143,curr_qid) && independent151();
++                    if (safe143 || lend || extra151) {
++                        if (extra151) ++w151.turn;
+                         using Clock143 = std::chrono::steady_clock;
+                         const u64 old_head = lend ? rasterizer->DrawPipeHead() : 0;
+                         const bool sample143 = lend && (++flow143.lent & 31u) == 0;
+@@ -2208,10 +2244,16 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                         if (rasterizer->DrawPipeIdle() || independent142()) {
+                             if (lend) ++flow143.caught;
+                             if (wait_reg_mem->Test(regs.reg_array)) {
++                                if (extra151) ++w151.passed;
+                                 ++flow142.passed;
+                                 break;
+                             }
++                        } else if (extra151 && independent151() && wait_reg_mem->Test(regs.reg_array)) {
++                            ++w151.passed;
++                            ++flow142.passed;
++                            break;
+                         }
++                        if (extra151) ++w151.fallback;
+                         ++flow142.blocked;
+                     }
+                     rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+@@ -2233,7 +2275,15 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                 YIELD_ASC(vqid);
+                 if (passed139) break;
+                 if (rasterizer && !rasterizer->DrawPipeIdle()) {
+-                    if (!independent142()) {
++                    if (resume151 && independent151()) {
++                        ++w151.resume;
++                        if (wait_reg_mem->Test(regs.reg_array)) {
++                            ++w151.skipped;
++                            break;
++                        }
++                        // A failed comparison must not create an unbounded retry loop.
++                        rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
++                    } else if (!independent142()) {
+                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                     } else {
+                         ++flow142.resumed;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+index b74611e..8dca618 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -549,6 +549,11 @@ void Scheduler::SubmitExecution(SubmitInfo& info, std::source_location caller) {
+     const auto enter145 = Gow140::Now();
+     const auto cpu145 = Gow140::ThreadCpu145();
+     const auto tid145 = Gow140::Tid145();
++    // Alternate producers on one scheduler make producerCpuNs unavailable.
++    // Keep one same-thread interval, explicitly identified by its previous tick.
++    struct Sample151 { const Scheduler* owner{}; u64 tick{}, wall{}, cpu{}; };
++    static thread_local Sample151 prior151;
++    const auto from151 = prior151;
+     std::unique_lock serial141{submit_order141};
+     const auto ordered145 = Gow140::Now();
+     const auto prior145 = lastExit145;
+@@ -705,8 +710,16 @@ void Scheduler::SubmitExecution(SubmitInfo& info, std::source_location caller) {
+     lastCpu145 = Gow140::ThreadCpu145();
+     lastTid145 = tid145;
+     const auto exit145 = lastExit145 = Gow140::Now();
++    prior151 = {this, signal_value, exit145, lastCpu145};
+     serial141.unlock();
+     if (trace141) {
++        if (from151.owner == this && from151.tick < signal_value && from151.cpu &&
++            cpu145 >= from151.cpu && enter145 >= from151.wall) {
++            std::fprintf(stderr, "GOW151 producer scheduler=%p tid=%llu from=%llu to=%llu wallNs=%llu cpuNs=%llu\n",
++                static_cast<void*>(this),tid145,(unsigned long long)from151.tick,
++                (unsigned long long)signal_value,(unsigned long long)(enter145-from151.wall),
++                (unsigned long long)(cpu145-from151.cpu));
++        }
+         std::fprintf(stderr,"GOW145 submit scheduler=%p tid=%llu tick=%llu caller=%s@%u "
+             "enterNs=%llu previousExitNs=%llu orderNs=%llu producerCpuNs=%llu "
+             "preSyncNs=%llu exitNs=%llu\n", static_cast<void*>(this),tid145,
