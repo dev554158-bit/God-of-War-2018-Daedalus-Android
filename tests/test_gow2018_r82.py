@@ -55,11 +55,23 @@ using u64=uint64_t;using VAddr=u64;using u8=uint8_t;
         calls = between(self.cpp, "void Scheduler::SignalAfterHostCopies", "void Scheduler::KickRecording")
         self.assertNotIn("Record([",calls)
         self.assertIn("scheduler.BatchGuestCopy(item);", self.buffer)
-        self.assertIn("FlushGuestBatch();", self.cpp[self.cpp.index("// Queue pending CPU batches"):])
+        submit = between(self.cpp, "// Queue pending CPU batches", "Check(current_cmdbuf.end());")
+        order = [submit.index(op) for op in ("FlushSubmit153();", "Gow3Copy::FlushBatch();",
+                                             "SyncRecording();", "WaitHostCopies();")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("FlushGuestBatch();", between(batch, "void FlushSubmit153()", "void FlushGuestBatch()"))
+        pending = between(self.header, "    bool HasDeferredSignals() const", "\n    }") + "\n    }\n"
         self.execute(r"""
 namespace Gow3Stats {
-int deferred_signal_wait_ns,host_copies_wait_ns,copy_threads_wait_ns;atomic<int> host_copy_waits{};
+int deferred_signal_wait_ns,host_copies_wait_ns;
+atomic<u64> copy_threads_wait_ns{};atomic<int> host_copy_waits{};
 struct WaitTimer{int n;};
+}
+namespace Gow140 {
+atomic<u64> tails153{},tailBytes153{},middle154{},localNs154{},joinNs154{},samples154{};
+struct Stage {u64 copyJoins{},localNs{},poolJoinNs{};};
+thread_local Stage stage152;
+u64 Now(){return chrono::steady_clock::now().time_since_epoch().count();}
 }
 namespace Gow3Toggle {int OrderedGuestWrites;bool Disabled(int){return false;}}
 struct Scheduler {
@@ -70,13 +82,14 @@ struct Scheduler {
     bool deferred=true;
     bool IsRecordingDeferred(){return deferred;}
     void KickRecording(bool){host_copies_done.store(host_copies_issued);}
-""" + batch + calls.replace("Scheduler::","") + r"""
+""" + pending + batch + calls.replace("Scheduler::","") + r"""
 };
 static void copy_item(const Gow3Copy::Item& item) {
     if(item.extra%29==0)this_thread::yield();
     memcpy((void*)item.destination,(void*)item.source,item.size);
 }
 int main(){
+ setenv("GOW109_SURFACES","1",1);
  Scheduler s;
  atomic<unsigned> signals{};
  array<array<unsigned,513>,8> src{},dst{};
@@ -112,6 +125,8 @@ int main(){
  assert(s.guest_batch.size()==1&&s.guest_batch.front().size==8);
  push(2,2,11);push(4,3,11);push(5,5,11);
  assert(s.guest_batch.size()==4);
+ s.FlushSubmit153();
+ assert(s.guest_batch.empty());
  s.WaitHostCopies();
  assert(dst[0][0]==100&&dst[0][1]==101&&dst[0][2]==102&&dst[0][3]==104);
  assert(dst[0][4]==0&&dst[0][5]==105);
