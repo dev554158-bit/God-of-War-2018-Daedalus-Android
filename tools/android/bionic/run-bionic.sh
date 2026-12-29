@@ -373,6 +373,33 @@ if [ -n "${GOW3_PATCH_DIR:-}" ]; then
 fi
 
 
+# Detect the merged title before any game-specific version check or WAD tooling.
+title_profile=$("$python" "$base/scripts/tlou2.py" "$game")
+launch_title="God of War (2018)"
+unset DAEDALUS_TLOU2_LIGHTS
+if [ "$title_profile" = mobile ] || [ "$title_profile" = workers ] || [ "$title_profile" = native ]; then
+    launch_title="The Last of Us Part II"
+    out="$base/out-tlou2"
+    export GOW3_GPU_USER_DIR="$out/gpu" MESA_SHADER_CACHE_DIR="$out/mesa"
+    mkdir -p "$GOW3_GPU_USER_DIR" "$MESA_SHADER_CACHE_DIR"
+    mkdir -p "$out"
+    profile59=0
+    wad_count=0
+    unset GOW137_WAD GOW2018_FSR GOW2018_FSR_PRESET GOW2018_GSR2 GOW129_VIEWPORT
+    unset GOW3_RENDER_RES GOW3_OUTPUT_RES GOW3_SCREEN_W GOW3_SCREEN_H GOW3_DMEM_MB
+    unset GOW2018_SCHEDULE57 GOW2018_LAYOUT57
+    export GOW2018_LIGHT_MASK=0 GOW2018_HDR_PIPELINE=0 GOW2018_FILTER_ALPHA=0 GOW2018_FILTER_ADD=0
+    export GOW3_UPSCALER=none GOW2018_SHADER_TABLES=1 DAEDALUS_TLOU2_LIGHTS=1
+    export DAEDALUS_RETAIL_MEMORY="${DAEDALUS_RETAIL_MEMORY:-pro}"
+    export GOW3_VBLANK_HZ=60 GOW3_ENGINE_FPS=30 GOW3_FPS_LIMIT=30
+    "$probe" --vulkan-only || exit 4
+    "$runtime/bin/gow3-prepare" "$game" "$out"
+    mode=$("$python" "$base/scripts/tlou2.py" "$game" "$out" "${TLOU2_RESOLUTION:-720p}")
+    if [ "$mode" = 720p ]; then
+        export GOW3_SCREEN_W=1280 GOW3_SCREEN_H=720 GOW3_OUTPUT_RES=1280x720
+    fi
+    echo "TLOU2 mode=$mode profile=$title_profile memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1"
+else
 # Diagnose the effective (possibly overlaid) version before native preparation.
 "$python" "$base/scripts/gow2018.py" --check-version "$game" "$out"
 unset GOW137_WAD
@@ -433,6 +460,7 @@ echo "GOW62 texture settings anisotropy=$GOW62_ANISO_CAP mip=$GOW62_MIP_BIAS"
 "$python" "$base/scripts/gow2018.py" "$game" "$out" "${fps:-60}" "${resolution:-720p}" "${low:-0}" "${fog:-1}" "${shadows:-sun}" "${reflections:-auto}" "${ssr:-1}" "${ao:-1}" "${dof:-1}" "${model:-0}"
 echo "GOW94 visibility=$GOW92_VISIBILITY predication=$GOW3_PREDICATION bounds=$GOW94_BOUNDS mirrorsAndSsrOff=$GOW92_NO_MIRRORS"
 export GOW3_DMEM_MB=5056 GOW3_VBLANK_HZ=60 GOW3_ENGINE_FPS=60 GOW3_FPS_LIMIT="${fps:-60}"
+fi
 export GOW2018_IMPORT_LOG=1 GOW3_PRESENT_THREAD=1 GOW3_STALE_READBACK=0 GOW3_FRAME_STATS=1
 export GOW3_THREAD_TRACE="${GOW3_THREAD_TRACE:-1}"
 echo "GOW2018 CPU thread trace: ${GOW3_THREAD_TRACE} (250 ms /proc sampling; profiler cost logged)"
@@ -495,7 +523,7 @@ elif [ "$action" = precompile ]; then
     echo "GOW123 standard offline search=off"
 fi
 cd "$base"
-echo "Bionic: driver=$turnip chip=$chip; starting God of War (2018)"
+echo "Bionic: driver=$turnip chip=$chip; starting $launch_title"
 # Only retry an incompatible virtual address layout before starting guest code.
 attempt=1
 while :; do

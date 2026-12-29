@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <unordered_map>
+#include "tlou2_lights.h"
 #include <cstdio>
 #include "video_core/gow_graphics_log.h"
 #include <boost/container/flat_map.hpp>
@@ -363,6 +364,11 @@ void Info::RefreshGowTable(const ImageResource& image) {
     if (!base || (base & 3) || t.stride < 32) return;
     const u64 step = (raw >> 48) & 0x3fff;
     const u64 limit = t.buffer ? (step ? step : 1) * flat[t.pointer+2] : (1ULL << 40) - base;
+    static const bool tlou2 = [] {
+        const char* flag = std::getenv("DAEDALUS_TLOU2_LIGHTS");
+        return flag && std::strcmp(flag, "1") == 0;
+    }();
+    const bool light_records = tlou2 && Tlou2::IsLightTable(t.buffer, t.offset, t.stride);
     // Reading a table is speculative. A bad page must not unwind the draw worker.
     sigjmp_buf* const prior = runtime_fault_recover;
     sigjmp_buf guard;
@@ -374,6 +380,11 @@ void Info::RefreshGowTable(const ImageResource& image) {
     for (u32 n = 0; n < t.count; ++n) {
         const u64 off = t.offset + u64(n) * t.stride;
         if (off + 32 > limit || base + off + 32 > (1ULL << 40)) break;
+        if (light_records) {
+            const u64 flags = base + u64(n) * t.stride + 33;
+            if (!Core::Memory::Instance()->ClampRangeSize(flags, 1) ||
+                !Tlou2::HasImage(t.stride, *reinterpret_cast<const u8*>(flags))) continue;
+        }
         if (Core::Memory::Instance()->ClampRangeSize(base + off, 32) < 32) break;
         AmdGpu::Image desc{};
         static_assert(sizeof(desc) == 32);

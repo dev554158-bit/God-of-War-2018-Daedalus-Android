@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+src=$(realpath "$1")
+cd "$(dirname "$0")"
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+unset TLOU2_JOB_SPIN GOW3_DMEM_MB DAEDALUS_RETAIL_MEMORY
+cc -std=c11 -I"$src" -I"$src/src" -fsyntax-only "$src/src/probe.c"
+cc -O2 -I"$src/src" memory.c -pthread -o "$temp/mem"
+"$temp/mem"
+for neo in 0 1; do for ext in 0 1; do "$temp/mem" "$neo" "$ext"; done; done
+python3 shader.py "$src"
+cc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections "$src/tests/r147/prt.c" -o "$temp/prt"
+printf '1100000000 98304\n1300000000 262144\n4210000000 262144\n' | "$temp/prt"
+c++ -std=c++20 -O2 -fsanitize=undefined "$src/tests/r147/sparse.cpp" -o "$temp/sparse"
+"$temp/sparse"
+c++ -std=c++20 -I"$src" lights.cpp -o "$temp/lights"
+"$temp/lights"
+PYTHONPATH="$src/scripts:$src/tests" python3 mobile.py
+sh -n "$src/tools/android/bionic/run-bionic.sh"

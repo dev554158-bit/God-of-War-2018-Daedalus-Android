@@ -721,7 +721,7 @@ public final class GameActivity extends Activity {
     }
     // ---- Game folder: the extracted retail game in shared storage ----
     /** Known retail folder names; the selected folder is still validated by eboot.bin. */
-    private static final String[] SERIALS={"CUSA07408"};
+    private static final String[] SERIALS={"CUSA07820","CUSA10249","CUSA13986","CUSA14006","CUSA07408"};
     private static boolean isGame(File dir) { return dir!=null && new File(dir,"eboot.bin").isFile(); }
     private boolean hasGame() {
         // Match GameFolderManager: the selected real path is the source of truth.

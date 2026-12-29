@@ -391,6 +391,7 @@ static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t 
             address - segments[i].address <= segments[i].size - bytes) return 1;
     return 0;
 }
+#include "retail_budget.h"
 extern ABI float gow3_orbs_gain(void *player, float requested);
 extern void gow3_orbs_status(int supported);
 extern uintptr_t gow3_cheat_flag(unsigned id);
@@ -887,6 +888,12 @@ int main(int argc, char **argv) {
 #endif
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
+    const char *retail=getenv("DAEDALUS_RETAIL_MEMORY");
+    if (retail && *retail) {
+        if (!linked || (strcmp(retail,"base") && strcmp(retail,"pro")) ||
+            retail_budget(image,segments,ns,relocs,nr,procparam,!strcmp(retail,"pro")))
+            fail("invalid retail memory profile or process parameters");
+    }
     if (!cpu_only) {
         char title[128]="God of War III", serial[16]="UNKNOWN", sfo[4096];
         uint32_t attributes=0;

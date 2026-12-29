@@ -23,20 +23,31 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
-/* sceKernelGetDirectMemorySize on retail PS4: 5056 MiB. GOW3_DMEM_MB raises it (the resolution
- * patches above 1080p need about 4 GiB more; run.sh sets it). */
+/* Select once, on the loader thread before any pool query or worker start. */
+#define ORBIS_MIB UINT64_C(1048576)
+static uint64_t selected_direct, selected_flex = 448 * ORBIS_MIB;
+static int selected_neo;
+int runtime_memory_configure_retail(int neo, int extended, uint64_t requested) {
+    if (selected_direct || (neo != 0 && neo != 1) || (extended != 0 && extended != 1) ||
+        requested > 448 * ORBIS_MIB || requested % 16384) return -1;
+    uint64_t total_mb = neo ? 5888 : 5248;
+    if (!extended) total_mb -= neo ? 256 : 128;
+    selected_direct = (total_mb - 64) * ORBIS_MIB - requested;
+    selected_flex = requested;
+    selected_neo = neo;
+    return 0;
+}
 static uint64_t pool_size_bytes(void) {
-    static uint64_t size;
-    if (!size) {
+    if (!selected_direct) {
         const char *env = getenv("GOW3_DMEM_MB");
         uint64_t mb = env ? strtoull(env, NULL, 10) : 0;
         if (mb < 5056 || mb > 16384) mb = 5056;
-        size = mb * 1024 * 1024;
+        selected_direct = mb * ORBIS_MIB;
     }
-    return size;
+    return selected_direct;
 }
 #define POOL_SIZE pool_size_bytes()
-#define FLEXIBLE_SIZE (UINT64_C(448) * 1024 * 1024)
+#define FLEXIBLE_SIZE selected_flex
 #define PAGE UINT64_C(16384)
 #define USER_MIN UINT64_C(0x1000000000)
 #define USER_MAX UINT64_C(0xfc00000000)
@@ -783,7 +794,7 @@ static ABI int32_t direct_release(uint64_t start, uint64_t size) {
 }
 static int32_t map_flexible_locked(void **inout, uint64_t size, int prot, int flags) {
     if (!inout || !size || size%PAGE || (prot & ~0x37)) return INVALID;
-    if (flexible_bytes+size>FLEXIBLE_SIZE || pool()) return NO_MEMORY;
+    if (size>FLEXIBLE_SIZE || flexible_bytes>FLEXIBLE_SIZE-size || pool()) return NO_MEMORY;
     uint64_t phys=flex_alloc(size);
     if (phys==UINT64_MAX) return NO_MEMORY;
     int32_t result=place(inout,size,prot,flags,PAGE,KIND_FLEXIBLE,0,phys);
@@ -996,6 +1007,15 @@ static ABI int32_t set_virtual_range_name(const void *address, uint64_t size, co
     write_unlock();
     return 0;
 }
+static ABI int32_t available_flex(uint64_t *out) {
+    if (!out) return INVALID;
+    read_lock();
+    uint64_t left = flexible_bytes < FLEXIBLE_SIZE ? FLEXIBLE_SIZE - flexible_bytes : 0;
+    read_unlock();
+    *out = left;
+    return 0;
+}
+static ABI int32_t neo_mode(void) { return selected_neo; }
 static ABI int32_t base_console(void) { return 0; }
 static ABI int32_t mtype_protect(const void *addr, uint64_t size, int type, int prot) {
     (void)type; /* Host protection has no PS4 cache-type equivalent. */
@@ -1018,7 +1038,8 @@ static ABI int32_t set_prt(int id,void *base,uint64_t size) {
 static ABI int32_t no_page_stats(void) { return (int32_t)0x8002002d; }
 static const RuntimeExport exports[]={
     {"sceKernelSetPrtAperture",set_prt},{"sceKernelGetPageTableStats",no_page_stats},
-    {"sceKernelIsNeoMode",base_console}, {"sceKernelIsProspero",base_console},
+    {"sceKernelAvailableFlexibleMemorySize",available_flex},
+    {"sceKernelIsNeoMode",neo_mode}, {"sceKernelIsProspero",base_console},
     {"sceKernelSetVirtualRangeName",set_virtual_range_name},
     {"sceKernelCheckedReleaseDirectMemory",direct_release}, {"sceKernelMtypeprotect",mtype_protect},
     {"mmap",posix_mmap}, {"msync",posix_msync},
@@ -1032,6 +1053,8 @@ static const RuntimeExport exports[]={
     {"sceKernelBatchMap",batch_map}, {"sceKernelBatchMap2",batch_map2},
 };
 uintptr_t runtime_memory_resolve(const char *name) {
+    if (!strcmp(name,"aNz11fnnzi4#libkernel") || !strcmp(name,"aNz11fnnzi4#libkernel_avlfmem"))
+        return (uintptr_t)available_flex;
     /* Direct-memory NIDs are exercised by test_runtime.c before names are loaded. */
     if (!strcmp(name, "pO96TwzOm5E#libkernel")) return (uintptr_t)direct_size;
     if (!strcmp(name, "rTXw65xmLIA#libkernel")) return (uintptr_t)direct_allocate;

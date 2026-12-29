@@ -95,6 +95,8 @@
 {"jjjRS7l1MPM#libc","_FLog"},
 {"oVkZ8W8-Q8A#libc","strtok"},
 {"4J2sUJmuHZQ#libkernel","sceKernelGetProcessTime"},
+{"aNz11fnnzi4#libkernel","sceKernelAvailableFlexibleMemorySize"},
+{"aNz11fnnzi4#libkernel_avlfmem","sceKernelAvailableFlexibleMemorySize"},
 {"pO96TwzOm5E#libkernel","sceKernelGetDirectMemorySize"},
 {"rTXw65xmLIA#libkernel","sceKernelAllocateDirectMemory"},
 {"L-Q3LEjIbgA#libkernel","sceKernelMapDirectMemory"},
