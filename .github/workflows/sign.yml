@@ -11,15 +11,12 @@ on:
       GOW_STORE_PASS:
         required: true
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/sign.yml']
 permissions:
   actions: read
   contents: read
 jobs:
   sign:
-    if: github.ref == 'refs/heads/main' && github.repository == 'erickmendes22/God-of-War-2018-Daedalus-Android' && (github.event_name != 'push' || inputs.artifact != '' || github.event.before == '706f6d552db55958fda80585b2c9f4c14fcd1e6d')
+    if: github.ref == 'refs/heads/main' && github.repository == 'erickmendes22/God-of-War-2018-Daedalus-Android'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
