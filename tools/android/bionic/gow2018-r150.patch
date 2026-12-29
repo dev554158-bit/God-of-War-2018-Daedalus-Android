@@ -1,0 +1,99 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+index a010a30..b74611e 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -661,7 +661,16 @@ void Scheduler::SubmitExecution(SubmitInfo& info, std::source_location caller) {
+         trace140.copied = std::chrono::duration_cast<Ns>(copied.time_since_epoch()).count();
+     }
+     Gow140::Checked(trace140, [&] {
+-        return queue140.submit(submit_info, info.fence);
++        const auto result150 = queue140.submit(submit_info, info.fence);
++        if (result150 != vk::Result::eSuccess) {
++            std::fprintf(stderr, "GOW150 failed scheduler=%p caller=%s line=%u tick=%llu "
++                         "fence=%d waits=%u firstWait=%llu signals=%u result=%d\n",
++                         static_cast<void*>(this), caller.function_name(), unsigned(caller.line()),
++                         (unsigned long long)signal_value, int(bool(info.fence)), info.num_wait_semas,
++                         (unsigned long long)(info.num_wait_semas ? info.wait_ticks[0] : 0),
++                         info.num_signal_semas, int(result150));
++        }
++        return result150;
+     });
+     const auto after141 = trace141 ? SubmitClock::now() : submit_start;
+     lk.unlock();
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.cpp
+index dc9ffd8..2b9c62a 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.cpp
+@@ -138,6 +138,7 @@ void Swapchain::Create(u32 width_, u32 height_) {
+     }
+     const vk::Device device = instance.GetDevice();
+     buffers.resize(image_count);
++    std::fprintf(stderr, "GOW150 AHB per-slot retirement generation=%u slots=%u\n", generation, image_count);
+     acquire_ticks.assign(image_count, 0);
+     image_acquired.resize(image_count);
+     present_ready.resize(image_count);
+@@ -385,6 +386,7 @@ bool Swapchain::AcquireNextImage() {
+                      (unsigned long long)frame_counter, (long long)elapsed, free_queue.size(), int(preferred));
+     image_index = free_queue.front();
+     free_queue.pop_front();
++    RetireBlit150(image_index);
+     const auto import145 = Gow140::Now();
+     ImportAcquire(image_index);
+     const auto duration145 = Gow140::Now()-import145;
+@@ -394,6 +396,28 @@ bool Swapchain::AcquireNextImage() {
+     return !needs_recreation;
+ }
+ 
++// A rejected/dropped Android frame can return without a release fd. That
++// does not prove that the Vulkan producer has finished writing this slot.
++// Retire its exact signal before reusing the AHB or its export semaphore.
++// This is independent of the compositor fence consumed by ImportAcquire.
++void Swapchain::RetireBlit150(u32 index) {
++    auto& tick = buffers[index].last_blit150;
++    if (!tick) return;
++    if (!consumer141 || tick >= consumer141->CurrentTick())
++        Gow140::Stop("AHB unsubmitted slot", -1, tick, index);
++    auto* timeline = consumer141->GetWorkSemaphore();
++    if (!timeline->IsFree(tick)) {
++        const auto begin = Gow140::Now();
++        timeline->Wait(tick);
++        const auto ns = Gow140::Now() - begin;
++        if (ns >= 500000)
++            std::fprintf(stderr, "GOW150 slot=%u tick=%llu fd=%d retireUs=%llu\n",
++                         index, (unsigned long long)tick, int(buffers[index].release_fd >= 0),
++                         (unsigned long long)(ns / 1000));
++    }
++    tick = 0;
++}
++
+ void Swapchain::ImportAcquire(u32 index) {
+     Buffer& buffer = buffers[index];
+     buffer.acquire_imported = false;
+@@ -463,6 +487,7 @@ bool Swapchain::Present(Scheduler& scheduler, u64 tick) {
+     if ((consumer141 && consumer141 != &scheduler) || !tick || tick >= scheduler.CurrentTick())
+         Gow140::Stop("AHB owner", -1, tick, 0);
+     consumer141 = &scheduler;
++    buffers[image_index].last_blit150 = tick;
+     if (buffers[image_index].acquire_imported) acquire_ticks[image_index] = tick;
+     const int fence_fd = ExportPresentReady(scheduler, tick);
+     ++frame_counter;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.h b/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.h
+index 6a052fb..c16fd00 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.h
+@@ -95,6 +95,7 @@ private:
+         vk::Image image{};
+         vk::DeviceMemory memory{};
+         vk::ImageView view{};
++        u64 last_blit150{}; // Last submitted write to this image and its export semaphore.
+         int release_fd{-1}; ///< the app's release fence of the last frame, until it is waited on
+         bool acquire_imported{false}; ///< release_fd was imported into image_acquired[index]
+     };
+@@ -104,6 +105,7 @@ private:
+     void HandleRelease(Gow3Present::Release& release);
+     void PeerGone() const;
+     int ExportPresentReady(Scheduler& scheduler, u64 tick);
++    void RetireBlit150(u32 index);
+     void ImportAcquire(u32 index);
+ 
+ private:
