@@ -26,7 +26,23 @@ class AndroidPkgDirectTests(unittest.TestCase):
         self.assertNotIn('".stage-"', source)
         self.assertNotIn('".old-"', source)
         self.assertNotIn("stage.renameTo(", source)
-        self.assertIn("dest.listFiles()", source)
+        self.assertIn("dest.list()?.isEmpty() != true", source)
+
+    def test_create_only_the_game_subfolder_after_validation(self):
+        source = PKG.read_text()
+        self.assertIn('if (update || parent.name.equals("GOW 18", ignoreCase = true)) parent', source)
+        self.assertIn('else File(parent, "GOW 18")', source)
+        self.assertIn('val created = !update && !dest.exists()', source)
+        self.assertLess(source.index("title !in SUPPORTED_TITLES"), source.index("dest.mkdir()"))
+        self.assertLess(source.index("dest.list()?.isEmpty()"), source.index('mutableListOf("extract"'))
+        self.assertIn('if (created && dest.canonicalFile == dest.absoluteFile) dest.deleteRecursively()', source)
+        self.assertNotIn("parent.delete", source)
+
+    def test_offer_update_only_after_successful_base(self):
+        source = PKG.read_text()
+        self.assertIn('if (result.isSuccess && !choice.update)', source)
+        self.assertIn('R.string.pkg_update)) { pickUpdatePkg() }', source)
+        self.assertIn('putString("game_dir", dest.canonicalPath)', source)
 
     def test_updates_use_selected_base_and_validate_title_before_extraction(self):
         source = PKG.read_text()
@@ -36,7 +52,7 @@ class AndroidPkgDirectTests(unittest.TestCase):
         self.assertIn('"game_dir"', source)
         self.assertIn('baseTitle != title', source)
         self.assertIn('selectedDestination = Uri.fromFile(base)', source)
-        self.assertIn('if (update) edit.remove("update_dir")', source)
+        self.assertLess(source.index('edit.remove("update_dir")'), source.index('if (!edit.commit())'))
         self.assertLess(source.index('if (baseTitle != title)'), source.index('execute(loader, helper, arguments, dest)'))
         self.assertIn('dest.canonicalFile', source)
 
