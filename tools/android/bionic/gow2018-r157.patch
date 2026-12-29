@@ -1,0 +1,271 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow129_record.inc b/gpu/shadps4/video_core/renderer_vulkan/gow129_record.inc
+index cbb3bcd..bc33c5b 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow129_record.inc
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow129_record.inc
+@@ -20,10 +20,27 @@ auto sync=[&](u32 i,bool read,bool first) {
+     return b;
+ };
+ const u32 prev=2+g.previous,next=2+(1-g.previous);
+-const std::array start{transitions109[0],transitions109[1],
+-                       sync(0,false,!g.started),sync(1,false,!g.started),
+-                       sync(prev,true,!g.started),sync(next,false,!g.started)};
+-cmd.pipelineBarrier2({.imageMemoryBarrierCount=u32(start.size()),.pImageMemoryBarriers=start.data()});
++// In steady state RGB, both conversion targets and both history images
++// stay GENERAL. One compute dependency covers RAW/WAW and orders WAR.
++// Keep the actual layout transition for the final output in the same call.
++static const bool group157=!std::getenv("GOW157_NO_COMPUTE");
++const bool steady157=group157 && g.started && rgbLayout==general && !capture112 && packed112;
++if (steady157) {
++    const vk::MemoryBarrier2 recycle{.srcStageMask=compute,.srcAccessMask=wr,
++        .dstStageMask=compute,.dstAccessMask=rd|wr};
++    auto target=transitions109[1];
++    target.dstStageMask=compute;
++    cmd.pipelineBarrier2({.memoryBarrierCount=1,.pMemoryBarriers=&recycle,
++        .imageMemoryBarrierCount=1,.pImageMemoryBarriers=&target});
++    static thread_local bool reported157{};
++    if (!reported157) std::fprintf(stderr,"GOW157 GSR2 grouped compute active\n");
++    reported157=true;
++} else {
++    const std::array start{transitions109[0],transitions109[1],
++                           sync(0,false,!g.started),sync(1,false,!g.started),
++                           sync(prev,true,!g.started),sync(next,false,!g.started)};
++    cmd.pipelineBarrier2({.imageMemoryBarrierCount=u32(start.size()),.pImageMemoryBarriers=start.data()});
++}
+ // Signed current-to-previous displacement. UV includes camera motion. MRT4 is NDC Y up.
+ // Never accumulate unverified camera history when only object velocities are present.
+ const GsrParams129 push{w,h,ow,oh,1.f/w,1.f/h,1.f/ow,1.f/oh,
+@@ -52,8 +69,14 @@ mark109(129,"GSR2 convert");
+ pass(0,{*g.view[0],*g.view[1],*gow_rgb_view,
+         CachedView(*d,d->info.pixel_format,vk::ImageAspectFlagBits::eDepth),
+         CachedView(*m,m->info.pixel_format,vk::ImageAspectFlagBits::eColor)},w,h);
+-const std::array ready{sync(0,true,false),sync(1,true,false)};
+-cmd.pipelineBarrier2({.imageMemoryBarrierCount=2,.pImageMemoryBarriers=ready.data()});
++if (steady157) {
++    const vk::MemoryBarrier2 ready{.srcStageMask=compute,.srcAccessMask=wr,
++        .dstStageMask=compute,.dstAccessMask=rd};
++    cmd.pipelineBarrier2({.memoryBarrierCount=1,.pMemoryBarriers=&ready});
++} else {
++    const std::array ready{sync(0,true,false),sync(1,true,false)};
++    cmd.pipelineBarrier2({.imageMemoryBarrierCount=2,.pImageMemoryBarriers=ready.data()});
++}
+ mark109(130,"GSR2 upscale");
+ pass(1,{*storage,*g.view[next],*g.view[prev],*g.view[0],*g.view[1]},ow,oh);
+ g.previous^=1;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/host_passes/pp_pass.cpp b/gpu/shadps4/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+index 1043b70..9afb236 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/host_passes/pp_pass.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/host_passes/pp_pass.cpp
+@@ -262,10 +262,13 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
+     const auto post_barrier = vk::ImageMemoryBarrier2{
+         .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+         .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+-        .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+-        .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
++        .dstStageMask = frame.transfer_src157 ? vk::PipelineStageFlagBits2::eTransfer
++                                              : vk::PipelineStageFlagBits2::eFragmentShader,
++        .dstAccessMask = frame.transfer_src157 ? vk::AccessFlagBits2::eTransferRead
++                                               : vk::AccessFlagBits2::eShaderRead,
+         .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
+-        .newLayout = vk::ImageLayout::eGeneral,
++        .newLayout = frame.transfer_src157 ? vk::ImageLayout::eTransferSrcOptimal
++                                           : vk::ImageLayout::eGeneral,
+         .image = frame.image,
+         .subresourceRange = simple_subresource,
+     };
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+index 3d8090d..b70c7a9 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -353,6 +353,9 @@ Frame* Presenter::PrepareLastFrame() {
+     Frame* frame = last_submit_frame;
+ 
+     WaitFrame156(frame);
++    // Present leaves direct sources in transfer layout. Reuse the original
++    // producer timeline value even when the preceding acquire was skipped.
++    if (frame->transfer_src157) return frame;
+ 
+     auto& scheduler = flip_scheduler;
+     scheduler.EndRendering();
+@@ -452,6 +455,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     const bool frame_dump = frame_dump_trigger && std::remove(frame_dump_trigger) == 0;
+     // gow3: scaled upscaler presets: the output-size display buffer drawn by the port.
+     TemporalUpscaler::Display display{};
++    const bool native_android = std::getenv("GOW3_ANDROID_PORT") != nullptr;
+     const bool upscaled = rasterizer->GetUpscaler().DisplayOverride(cpu_address, display);
+     VideoCore::ImageId image_id{};
+     if (!upscaled) {
+@@ -509,6 +513,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+             .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &pre_barrier});
+     }
+ 
++    static const bool direct157 = !std::getenv("GOW157_NO_TRANSFER");
++    const bool regular157 = direct157 && native_android && !frame->is_hdr &&
++                            !frame_dump && !display.capture106;
+     VideoCore::ImageViewInfo view_info{};
+     view_info.format = GetFrameViewFormat(attribute.attrib.pixel_format);
+     // Exclude alpha from output frame to avoid blending with UI.
+@@ -528,12 +535,17 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+         }));
+         draw_scheduler.DeferOperation([device, image_view] { device.destroyImageView(image_view); });
+         image_size = vk::Extent2D{display.width, display.height};
++        // Packed temporal output may have been written by compute with no HUD draw.
+         const vk::ImageMemoryBarrier2 to_read{
+             .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput |
++                            vk::PipelineStageFlagBits2::eComputeShader |
+                             vk::PipelineStageFlagBits2::eTransfer,
+             .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite |
++                             vk::AccessFlagBits2::eShaderWrite |
+                              vk::AccessFlagBits2::eTransferWrite,
+-            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
++            .dstStageMask = regular157
++                                ? vk::PipelineStageFlagBits2::eFragmentShader
++                                : vk::PipelineStageFlagBits2::eAllCommands,
+             .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+             .oldLayout = vk::ImageLayout::eGeneral,
+             .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+@@ -571,7 +583,6 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+ 
+     // gow3: FSR 1, RCAS and its strength come from the in-game menu, every frame.
+     const auto& graphics = Gow3Settings::Get();
+-    const bool native_android = std::getenv("GOW3_ANDROID_PORT") != nullptr;
+     const bool spatial = spatial2018 && !upscaled && !frame->is_hdr &&
+                          image_size.width < frame->width && image_size.height < frame->height;
+     fsr_settings.enable = spatial || (!native_android && graphics.fsr1);
+@@ -611,6 +622,14 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+                          int(pp_settings.srgb_input), int(frame->is_hdr));
+         }
+     }
++    // No consumers between post processing and the presentation copy/blit.
++    // A new producer always starts at UNDEFINED after slot synchronization.
++    frame->transfer_src157 = regular157 && !spatial;
++    if (frame->transfer_src157) {
++        static thread_local bool reported157{};
++        if (!reported157) std::fprintf(stderr, "GOW157 post to transfer active\n");
++        reported157 = true;
++    }
+     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+     if ((upscaled && display.capture106) || spatial) {
+         Capture106::Save(instance, draw_scheduler, cmdbuf, frame->image, vk::ImageLayout::eGeneral,
+@@ -690,6 +709,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
+     // Request a free presentation frame.
+     Frame* frame = GetRenderFrame();
++    frame->transfer_src157 = false;
+ 
+     auto& scheduler = present_thread ? present_scheduler : draw_scheduler;
+     scheduler.EndRendering();
+@@ -916,6 +936,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+             .baseArrayLayer = 0,
+             .layerCount = VK_REMAINING_ARRAY_LAYERS,
+         };
++        // Always retain swapchain acquire/release (and the overlay path).
++        const u32 count157 = frame->transfer_src157 ? 1u : 2u;
+         const std::array pre_barriers{
+             vk::ImageMemoryBarrier{
+                 .srcAccessMask = vk::AccessFlagBits::eNone,
+@@ -940,7 +962,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+         };
+         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion,
+-                               {}, {}, pre_barriers);
++                               {}, {},
++                               vk::ArrayProxy<const vk::ImageMemoryBarrier>{count157, pre_barriers.data()});
+         const auto area = MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height);
+ #ifdef __ANDROID__
+         const bool full = Gow88::covers(area, extent.width, extent.height);
+@@ -1011,7 +1034,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+         };
+         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                                vk::PipelineStageFlagBits::eAllCommands,
+-                               vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
++                               vk::DependencyFlagBits::eByRegion, {}, {},
++                               vk::ArrayProxy<const vk::ImageMemoryBarrier>{count157, post_barriers.data()});
+         if (overlay) {
+             Gow3Overlay::Render(cmdbuf, swapchain.ImageView(), extent);
+             const vk::ImageMemoryBarrier to_present{
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h
+index dc1b0ce..34f564d 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h
+@@ -37,6 +37,8 @@ struct Frame {
+     u64 ready_tick{};
+     u64 generation145{}, blit145{}, returned145{};
+     u64 recycle156{}; // submitted present timeline value; zero selects present_done
++    // Layout of the completed image, including skipped/replayed presents.
++    bool transfer_src157{};
+     bool is_hdr{false};
+     u8 id{};
+     vk::Format source_format{vk::Format::eUndefined};
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+index 8ea5a0f..3c81381 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -100,7 +100,21 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
+     }
+     // Only keep bindings across an immediate end/begin on this command buffer.
+     // Outside commands and submissions still clear both via the normal path.
+-    const unsigned mask101 = ReloadMask101(render_state, new_state);
++    unsigned mask101 = ReloadMask101(render_state, new_state);
++    // Only adjacent scopes with identical read-only depth/stencil aspects.
++    // Never infer the previous load op from the last merged draw, which
++    // may have replaced a state that originally cleared the attachment.
++    if ((mask101 & 2u) && is_rendering && read_only_scope157) {
++        const auto& prev = render_state.depth_stencil_attachment;
++        const auto& next = new_state.depth_stencil_attachment;
++        if (prev.has_depth == next.has_depth && prev.has_stencil == next.has_stencil &&
++            !next.depth_clear && !next.stencil_clear) {
++            mask101 &= ~2u; // preserve any color store/load dependency
++            static thread_local bool reported157{};
++            if (!reported157) std::fprintf(stderr, "GOW157 adjacent depth read active\n");
++            reported157 = true;
++        }
++    }
+     const bool adjacent56 = is_rendering &&
+         (new_state.num_color_attachments == 0 || new_state.num_color_attachments == 5) &&
+         new_state.num_color_attachments == render_state.num_color_attachments;
+@@ -173,17 +187,31 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
+ 
+     const auto& db = render_state.depth_stencil_attachment;
+     // VK_ATTACHMENT_STORE_OP_NONE preserves an untouched attachment. Never
+-    // use it for clears, mixed writable layouts or redirected general images.
++    // use it for clears or redirected general images.
+     const bool read_only125 = db.has_depth && !db.depth_clear && !db.stencil_clear &&
+         (db.image_layout == vk::ImageLayout::eDepthStencilReadOnlyOptimal ||
+          (!db.has_stencil && db.image_layout == vk::ImageLayout::eDepthReadOnlyOptimal));
+     const auto store125 = read_only125 && instance.ApiVersion() >= VK_API_VERSION_1_3
+                             ? vk::AttachmentStoreOp::eNone : vk::AttachmentStoreOp::eStore;
++    // A mixed layout protects depth even if stencil ops change while draws
++    // merge. CanContinue requires identical layouts and rejects new clears.
++    static const bool mixed157 = std::getenv("GOW3_ANDROID_PORT") &&
++                                 !std::getenv("GOW157_NO_DEPTH");
++    read_only_scope157 = mixed157 && store125 == vk::AttachmentStoreOp::eNone;
++    const bool keep_depth157 = mixed157 && db.has_depth && db.has_stencil &&
++        !db.depth_clear && !db.stencil_clear &&
++        db.image_layout == vk::ImageLayout::eDepthReadOnlyStencilAttachmentOptimal &&
++        instance.ApiVersion() >= VK_API_VERSION_1_3;
++    if (keep_depth157) {
++        static thread_local bool reported157{};
++        if (!reported157) std::fprintf(stderr, "GOW157 mixed read-only depth active\n");
++        reported157 = true;
++    }
+     const vk::RenderingAttachmentInfo depth_attachment = {
+         .imageView = db.image_view,
+         .imageLayout = db.image_layout,
+         .loadOp = db.depth_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
+-        .storeOp = store125,
++        .storeOp = keep_depth157 ? vk::AttachmentStoreOp::eNone : store125,
+         .clearValue =
+             vk::ClearValue{.depthStencil = vk::ClearDepthStencilValue{.depth = std::bit_cast<float>(
+                                                                           db.clear_value[0])}},
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+index 3533bf4..eb39522 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+@@ -1110,6 +1110,7 @@ private:
+     Desc61 desc59{};
+     Push59<vk::PipelineLayout> push59{};
+     bool is_rendering = false;
++    bool read_only_scope157 = false; // original load/store, survives CanContinue
+     vk::Pipeline gow_bound{}, gow_compute{};
+     vk::Buffer gow_index{};
+     vk::IndexType gow_type{};
