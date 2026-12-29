@@ -72,7 +72,7 @@ static void stream_header(GuestRegs *r) {
     uintptr_t frame=r->gpr[GUEST_RBP],ret=0;
     struct iovec local={&ret,sizeof(ret)},remote={(void*)(frame+8),sizeof(ret)};
     if (process_vm_readv(getpid(),&local,1,&remote,1,0)!=sizeof(ret)) ret=0;
-    fprintf(stderr,"GOW2018: rejected unmapped block #%u src=%#" PRIx64 " caller=%#" PRIxPTR
+    fprintf(stderr,"TLOU2: rejected unmapped block #%u src=%#" PRIx64 " caller=%#" PRIxPTR
                    " r12=%#" PRIx64 " r13=%#" PRIx64 " r14=%#" PRIx64 " r15=%#" PRIx64 "\n",
             n,r->gpr[GUEST_RSI],ret ? ret-(uintptr_t)image : 0,r->gpr[GUEST_R12],
             r->gpr[GUEST_R13],r->gpr[GUEST_R14],r->gpr[GUEST_R15]);
@@ -287,7 +287,7 @@ static void fault(int sig, siginfo_t *info, void *context) {
         const uintptr_t lr=(uintptr_t)uc->uc_mcontext.regs[30] & UINT64_C(0x0000ffffffffffff);
         Dl_info caller={0};
         const int known=dladdr((void*)lr,&caller) && caller.dli_fname;
-        snprintf(line,sizeof(line),"GOW2018 stability: fault code=%d lr=%s+%#lx x0=%#lx x1=%#lx x2=%#lx\n",
+        snprintf(line,sizeof(line),"TLOU2 stability: fault code=%d lr=%s+%#lx x0=%#lx x1=%#lx x2=%#lx\n",
                  info->si_code,known ? caller.dli_fname : "?",
                  (unsigned long)(lr-(known ? (uintptr_t)caller.dli_fbase : 0)),
                  (unsigned long)uc->uc_mcontext.regs[0],(unsigned long)uc->uc_mcontext.regs[1],
@@ -655,7 +655,7 @@ static void setup_affinity79(void) {
     for (int i=0; i<6; ++i) CPU_SET(i, &pool);
     if (sched_setaffinity(0, sizeof(pool), &pool) ||
         sched_getaffinity(0, sizeof(actual), &actual)) {
-        fprintf(stderr,"GOW79 pool setup failed errno=%d, fallback=auto\n", errno);
+        fprintf(stderr,"TLOU2 pool setup failed errno=%d, fallback=auto\n", errno);
         setenv("GOW3_AFFINITY_PROFILE","0",1);
         return;
     }
@@ -670,7 +670,7 @@ static void setup_affinity79(void) {
     }
     unsigned mask=0;
     for (int i=0; i<8; ++i) if (CPU_ISSET(i,&actual)) mask |= 1u<<i;
-    fprintf(stderr,"GOW79 profile=%s gow3-probe effective=0x%x cpu=%d\n",profile,mask,sched_getcpu());
+    fprintf(stderr,"TLOU2 profile=%s gow3-probe effective=0x%x cpu=%d\n",profile,mask,sched_getcpu());
 }
 #endif
 
@@ -703,7 +703,7 @@ int main(int argc, char **argv) {
     if (argc>1 && strcmp(argv[1],"--vulkan-only") && getenv("GOW3_ANDROID_PORT")) {
         runtime_memory_reserve();
         if (!runtime_memory_prt_ready()) {
-            fprintf(stderr,"GOW2018: PRT guard incomplete before CPU init, layout rejected\n");
+            fprintf(stderr,"TLOU2: PRT guard incomplete before CPU init, layout rejected\n");
             return 86;
         }
     }
@@ -883,8 +883,8 @@ int main(int argc, char **argv) {
     image = allocate(round_page(size));
 #else
     image = runtime_image_map(round_page(size));
-    if (!image) fail("GOW2018: no free image range below 2 GiB for audio handles");
-    printf("GOW2018: signed 32-bit image %p, %" PRIu64 " bytes\n",(void*)image,size);
+    if (!image) fail("TLOU2: no free image range below 2 GiB for audio handles");
+    printf("TLOU2: signed 32-bit image %p, %" PRIu64 " bytes\n",(void*)image,size);
 #endif
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
@@ -990,9 +990,9 @@ int main(int argc, char **argv) {
     }
     if (!executable_entry) fail("entry is not executable");
 #if !defined(GUEST_CPU_NATIVE) && !defined(_WIN32)
-    if (gow_header_matches(image,size)) {
+    if (!getenv("DAEDALUS_TLOU2_GPU") && gow_header_matches(image,size)) {
         int active=guest_cpu_hook((uintptr_t)image+GOW_HEADER+6,3,stream_header);
-        printf("GOW2018: compressed header guard %s\n",active ? "active" : "unavailable");
+        printf("TLOU2: compressed header guard %s\n",active ? "active" : "unavailable");
     }
 #endif
     printf("Mapped %" PRIu64 " bytes, %" PRIu64 " segments; applied %" PRIu64 " relocations\n", size, ns, nr);

@@ -9,8 +9,6 @@ import com.gow3.android.R;
 import java.util.concurrent.*;
 
 final class NordicHud extends View {
-    private Bitmap art;
-    private static final int[] HUD_ART={R.drawable.nordic_hud0,R.drawable.nordic_hud1,R.drawable.nordic_hud2};
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final RectF bounds=new RectF();
     private final SharedPreferences prefs;
@@ -19,7 +17,7 @@ final class NordicHud extends View {
     private ScheduledExecutorService sampler;
     private int fps=-1,cpu=-1,gpu=-1,ram=-1;
     private String battery="—";
-    private static final int ICE=0xff9ce6fb,GOLD=0xffedcd91,WHITE=0xfffbf6e6;
+    private static final int ICE=0xffb2cec1,GOLD=0xffd4e7ac,WHITE=0xfffbf6e6;
     NordicHud(Context c){
         super(c);prefs=c.getSharedPreferences("gow3",0);
     }
@@ -27,7 +25,6 @@ final class NordicHud extends View {
     void configure(int m,String anchor,String scale){
         stop();
         int next=m>=0&&m<=3?m:0;
-        if(next!=mode || art==null) art=next==3?null:BitmapFactory.decodeResource(getResources(),HUD_ART[next]);
         mode=next;
         bounds.setEmpty();
         corner="0".equals(anchor)?0:"4".equals(anchor)?4:1;
@@ -125,9 +122,9 @@ final class NordicHud extends View {
         float x=customX>=0?customX*free:corner==0?16*s:corner==4?free/2:free-16*s;
         float y=customX>=0?customY*vert:6*s;
         bounds.set(x,y,x+width*s,y+84*s);p.setAlpha(255);
-        canvas.drawBitmap(art,null,bounds,p);
+        p.setColor(0xdf102219); canvas.drawRoundRect(bounds,8*s,8*s,p);
         canvas.save();canvas.translate(x,y);canvas.scale(s,s);
-        p.setTypeface(Typeface.create(Typeface.SERIF,Typeface.BOLD));
+        p.setTypeface(Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD));
         label(fps<0?"—":""+fps,42,49,WHITE,fps>=100?24:31,Paint.Align.CENTER);
         p.setTypeface(Typeface.DEFAULT_BOLD);label("FPS",42,63,GOLD,10,Paint.Align.CENTER);
         if(mode!=2){

@@ -47,8 +47,8 @@ internal fun SettingsScreen(
             .clickable(onClick=openGraphics).padding(16.dp),color=colors.gold,fontWeight=FontWeight.Bold)
         LaunchSettings(ini, graphics=false) { key, value -> save(mapOf(key to value)) }
         Text(tr("Diagnóstico", "Diagnostics"), color = colors.gold, fontWeight = FontWeight.Bold)
-        Toggle(tr("Medir tempo da GPU por passe", "Measure GPU time per pass"), ini["gow2018_gpu_timing"] != "0") {
-            save(mapOf("gow2018_gpu_timing" to if (it) "1" else "0"))
+        Toggle(tr("Medir tempo da GPU por passe", "Measure GPU time per pass"), ini["tlou2_gpu_timing"] == "1") {
+            save(mapOf("tlou2_gpu_timing" to if (it) "1" else "0"))
         }
         Text(tr("Grava tempos por passe e por shader nos logs. Pode reduzir o FPS durante a medição.",
             "Writes per-pass and per-shader timings to logs. May reduce FPS while measuring."), color = colors.textMuted)
@@ -92,44 +92,23 @@ internal fun GraphicsScreen(
     val config = remember(context) { File(context.filesDir, "gow3port/gow3.ini") }
     var ini by remember { mutableStateOf(Gow3Ini.read(config)) }
     var failed by remember { mutableStateOf(false) }
-    fun save(changes: Map<String, String>) {
-        failed = !Gow3Ini.write(config, changes)
-        if (!failed) ini = ini + changes
+    fun setValue(key:String,value:String) {
+        val changes=mapOf(key to value)
+        failed=!Gow3Ini.write(config,changes)
+        if (!failed) ini=ini+changes
     }
-
-    val aniso = ini["gow2018_aniso_cap"] ?: "0"
-    val mip = ini["gow2018_mip_bias"] ?: "0"
-    val colors = LauncherColors
     ScreenColumn {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Text("‹  "+stringResource(R.string.nav_home),Modifier.clickable(onClick=back).padding(10.dp),
-                color=colors.gold,fontWeight=FontWeight.Bold)
-            Text(stringResource(R.string.graphics_title),color=colors.textPrimary,
-                fontFamily=androidx.compose.ui.text.font.FontFamily.Serif,fontSize=26.sp)
+        Text(stringResource(R.string.graphics_title),color=LauncherColors.textPrimary,fontWeight=FontWeight.Bold,fontSize=22.sp)
+        Text(tr("Resolução solicitada","Requested resolution"), color=LauncherColors.gold)
+        NordicOptions(listOf("720p" to "720p", "native" to tr("Nativa","Native")),
+            ini["render_resolution"] ?: "720p") { setValue("render_resolution", it) }
+        Text(tr("720p requer CUSA07820 1.09. Se o executável for diferente, o jogo usa a resolução nativa.",
+            "720p requires CUSA07820 1.09. Other executables use native resolution."),color=LauncherColors.textMuted)
+        Toggle(tr("Tela cheia", "Fullscreen"), ini["android_fullscreen"]=="1") {
+            setValue("android_fullscreen", if(it) "1" else "0")
         }
-        LaunchSettings(ini, graphics=true) { key, value -> save(mapOf(key to value)) }
-        Text(tr("Texturas", "Textures"), color = colors.gold, fontWeight = FontWeight.Bold)
-        Text(tr("Filtragem anisotrópica", "Anisotropic filtering"), color = colors.textPrimary)
-        NordicOptions(listOf("0" to tr("Original", "Original"), "4" to "4x", "2" to "2x", "1" to "1x"), aniso) {
-            save(mapOf("gow2018_aniso_cap" to it))
-        }
-        Text(tr("Detalhe das texturas", "Texture detail · sampling"), color = colors.textPrimary)
-        NordicOptions(listOf("0" to tr("Original", "Original"), "1" to tr("Baixo", "Low"), "2" to tr("Mínimo", "Minimum")), mip) {
-            save(mapOf("gow2018_mip_bias" to it))
-        }
-        Text(tr("Filtragem entre níveis de textura", "Texture mip filtering"), color = colors.textPrimary)
-        NordicOptions(listOf("0" to tr("Original", "Original"), "1" to tr("Bilinear", "Bilinear")), (ini["gow2018_single_mip"] ?: "0")) {
-            save(mapOf("gow2018_single_mip" to it))
-        }
-        Text(tr("As alterações valem ao iniciar o jogo.", "Changes apply on game launch."), color = colors.textMuted)
-        com.gow3.android.feature.mods.GraphicsEffects(ini, ::save)
-        GpuDriverCard()
-        Text(tr("Preparação offline de shaders", "Offline shader preparation"), color = colors.gold, fontWeight = FontWeight.Bold)
-        Text(tr("PREPARAR PIPELINES OFFLINE", "PREPARE PIPELINES OFFLINE"),
-            Modifier.fillMaxWidth().background(colors.crimson, androidx.compose.foundation.shape.CutCornerShape(10.dp))
-                .clickable(onClick = onPrecompilePipelines).padding(horizontal = 16.dp, vertical = 16.dp),
-            color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        precompileMessage?.let { Text(it, color = colors.gold, fontSize = 12.sp) }
-        if (failed) Text(stringResource(R.string.patch_save_failed), color = colors.gold)
+        Text(tr("Limite de 30 FPS · alterações na próxima abertura.","30 FPS limit · changes apply at next launch."),color=LauncherColors.textMuted)
+        if (failed) Text(stringResource(R.string.patch_save_failed),color=LauncherColors.gold)
+        com.gow3.android.ui.components.ActionButton(tr("Voltar","Back"),false,Modifier.fillMaxWidth(),back)
     }
 }

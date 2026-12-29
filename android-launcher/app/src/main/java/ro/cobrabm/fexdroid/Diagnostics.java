@@ -21,7 +21,7 @@ public final class Diagnostics {
                     new FileOutputStream(log,true),StandardCharsets.UTF_8))) {
                 out.println(new Date()+"  "+message);
             }
-        } catch (Exception ex) { android.util.Log.e("GOW2018","log",ex); }
+        } catch (Exception ex) { android.util.Log.e("TLOU2","log",ex); }
     }
     // R17 placed GPU files in the replaceable runtime instead of the ZIP root.
     // Move the directory atomically before the runtime upgrade. Keep it distinct
@@ -41,7 +41,7 @@ public final class Diagnostics {
         String version="unknown";
         try { version=c.getPackageManager().getPackageInfo(c.getPackageName(),0).versionName; }
         catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
-        record(c,"GOW 2018 · "+version+"  Android "+Build.VERSION.SDK_INT+" "+Build.MANUFACTURER+" "+Build.MODEL);
+        record(c,"TLOU2 R5 · "+version+"  Android "+Build.VERSION.SDK_INT+" "+Build.MANUFACTURER+" "+Build.MODEL);
         try {
             File old=new File(c.getFilesDir(),"gow3port/logs/android-game.log");
             File saved=new File(directory(c),"first-build.log");

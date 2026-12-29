@@ -312,7 +312,7 @@ void runtime_stream_report(uintptr_t src) {
         AssetRead *a=&recent[(sequence-1-i)%128];
         int match=src-a->start<a->count;
         if (i<4 || match)
-            fprintf(stderr,"GOW2018: asset[%u] %s offset=%lld addr=%p bytes=%zu match=%d\n",
+            fprintf(stderr,"TLOU2: asset[%u] %s offset=%lld addr=%p bytes=%zu match=%d\n",
                     i,a->name,(long long)a->offset,(void*)a->start,a->count,match);
         if (match) break;
     }
@@ -328,7 +328,7 @@ static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int p
         extern uint64_t runtime_memory_clamp(uintptr_t,uint64_t);
         uint64_t available=runtime_memory_clamp(addr,size);
         if (available<size) {
-            fprintf(stderr,"GOW2018 stability: short asset dst=%p requested=%llu available=%llu\n",
+            fprintf(stderr,"TLOU2 stability: short asset dst=%p requested=%llu available=%llu\n",
                     dst,(unsigned long long)size,(unsigned long long)available);
             if (!available) { errno=EFAULT; return -1; }
             size=available;
@@ -363,7 +363,7 @@ static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int p
         const char *leaf=strrchr(files[fd].path,'/');
         snprintf(a->name,sizeof(a->name),"%.79s",leaf ? leaf+1 : files[fd].path);
         if (n<0 || (n>0 && (uint64_t)n<size && sequence<256))
-            fprintf(stderr,"GOW2018: asset %s offset=%lld requested=%llu got=%lld errno=%d\n",
+            fprintf(stderr,"TLOU2: asset %s offset=%lld requested=%llu got=%lld errno=%d\n",
                     a->name,(long long)a->offset,(unsigned long long)size,(long long)n,n<0 ? saved : 0);
         pthread_mutex_unlock(&lock);
     }

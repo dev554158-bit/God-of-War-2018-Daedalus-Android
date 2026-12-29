@@ -296,7 +296,7 @@ static void set_host_name(const char *name) {
 static uintptr_t thread_dtors, atexit_count, atexit_report;
 static ABI void register_dtors(uintptr_t fn) {
     __atomic_store_n(&thread_dtors,fn,__ATOMIC_RELEASE);
-    puts("GOW2018: registered libc thread destructors");
+    puts("TLOU2: registered libc thread destructors");
 }
 static ABI void register_count(uintptr_t fn) { __atomic_store_n(&atexit_count,fn,__ATOMIC_RELEASE); }
 static ABI void register_report(uintptr_t fn) { __atomic_store_n(&atexit_report,fn,__ATOMIC_RELEASE); }

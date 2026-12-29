@@ -42,7 +42,9 @@ def main():
                         ignore=shutil.ignore_patterns('__pycache__','test','tests','idlelib','tkinter',
                                                      'ensurepip','config-3.13*','site-packages'))
         shutil.copy2(source/'python/LICENSE-Python.txt',python/'LICENSE-Python.txt')
-        shutil.copytree(ROOT/'scripts',base/'scripts',ignore=shutil.ignore_patterns('__pycache__'))
+        (base/'scripts').mkdir()
+        for script in ('tlou2.py','prepare.py','game_update.py','mods.py','patches.py'):
+            shutil.copy2(ROOT/'scripts'/script,base/'scripts'/script)
         (base/'patches').mkdir()
         shutil.copy2(ROOT/'tools/android/config/gow3-default.ini',base/'gow3.default.ini')
         shutil.copy2(base/'gow3.default.ini',base/'gow3.ini')
@@ -71,7 +73,7 @@ def main():
         jni.mkdir(parents=True,exist_ok=True)
         shutil.copy2(runtime/'lib/libgow3present.so',jni/'libgow3present.so')
         manifest={'schema':1,'runtime_backend':'bionic','application_id':'com.daedalus.tlou2',
-                  'java_package':'ro.cobrabm.fexdroid','runtime_name':'daedalus-gow2018-bionic-0.1.0',
+                  'java_package':'ro.cobrabm.fexdroid','runtime_name':'daedalus-tlou2-r5',
                   'version':'0.1.0','min_api':30,
                   'driver':json.loads((ROOT/'tools/android/bionic/driver.json').read_text())}
         (stage/'runtime-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

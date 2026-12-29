@@ -89,7 +89,7 @@ internal fun LauncherScreen(
                     .background(Brush.radialGradient(listOf(LauncherColors.backgroundTop, LauncherColors.backgroundBottom), radius = 950f)),
             )
             if (tab != LauncherTab.HOME || preparing) {
-                Image(painterResource(R.drawable.gow2018_cover),null,Modifier.fillMaxSize().alpha(.10f),contentScale=ContentScale.Crop)
+                Image(painterResource(R.drawable.rain_valley),null,Modifier.fillMaxSize().alpha(.10f),contentScale=ContentScale.Crop)
             }
             // A tiny invisible surface lets Vulkan rebuild cached pipelines while the
             // launcher stays on screen. It is never routed through GameActivity.
@@ -148,9 +148,9 @@ private fun BottomNavigation(selectedTab: LauncherTab, onTabSelected: (LauncherT
                 .widthIn(max = 420.dp)
                 .background(LauncherColors.backgroundBottom)
                 .padding(horizontal = 4.dp, vertical = 5.dp)
-                .clip(androidx.compose.foundation.shape.CutCornerShape(12.dp))
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                 .background(LauncherColors.navSurface)
-                .border(BorderStroke(1.dp, LauncherColors.gold.copy(alpha = 0.35f)), androidx.compose.foundation.shape.CutCornerShape(12.dp))
+                .border(BorderStroke(1.dp, LauncherColors.gold.copy(alpha = 0.35f)), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
@@ -158,7 +158,7 @@ private fun BottomNavigation(selectedTab: LauncherTab, onTabSelected: (LauncherT
             NavItem(LauncherTab.FILES, selectedTab == LauncherTab.FILES, stringResource(R.string.nav_files), R.drawable.ic_folder, onTabSelected)
             NavItem(LauncherTab.GRAPHICS, selectedTab == LauncherTab.GRAPHICS, stringResource(R.string.nav_mods), R.drawable.ic_tune, onTabSelected)
             NavItem(LauncherTab.SETTINGS, selectedTab == LauncherTab.SETTINGS || selectedTab == LauncherTab.DRIVER, stringResource(R.string.nav_settings), R.drawable.ic_settings, onTabSelected)
-            NavItem(LauncherTab.ABOUT, selectedTab == LauncherTab.ABOUT, stringResource(R.string.nav_about), R.drawable.gow18_badge, onTabSelected)
+            NavItem(LauncherTab.ABOUT, selectedTab == LauncherTab.ABOUT, stringResource(R.string.nav_about), R.drawable.forest_mark, onTabSelected)
         }
     }
 
@@ -176,14 +176,14 @@ private fun RowScope.NavItem(
         modifier = Modifier
             .weight(1f)
             .height(48.dp)
-            .clip(androidx.compose.foundation.shape.CutCornerShape(8.dp))
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
             .background(if (selected) LauncherColors.crimson else Color.Transparent)
             .clickable { onTabSelected(tab) },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Image(painterResource(icon),null,Modifier.size(21.dp),
-            colorFilter=if (icon==R.drawable.gow18_badge) null else
+            colorFilter=if (icon==R.drawable.forest_mark) null else
                 androidx.compose.ui.graphics.ColorFilter.tint(if (selected) LauncherColors.gold else LauncherColors.textMuted))
         Text(label, color = if (selected) LauncherColors.textPrimary else LauncherColors.textMuted, fontSize = 9.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, letterSpacing = 0.3.sp, maxLines = 1)
     }

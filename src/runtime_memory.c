@@ -37,6 +37,13 @@ int runtime_memory_configure_retail(int neo, int extended, uint64_t requested) {
     selected_neo = neo;
     return 0;
 }
+/* Called once at load, before any guest mapping. The image already has
+ * physical backing. Only the flexible budget must change, not direct memory. */
+int runtime_charge_image(uint64_t bytes) {
+    if (!selected_direct || bytes > selected_flex) return -1;
+    selected_flex -= bytes;
+    return 0;
+}
 static uint64_t pool_size_bytes(void) {
     if (!selected_direct) {
         const char *env = getenv("GOW3_DMEM_MB");
@@ -455,7 +462,7 @@ void runtime_memory_reserve(void) {
     // R100: FEX or Vulkan can otherwise take the fixed boot page before
     // direct_map. Never replace an existing host mapping to acquire it.
     if (!prt_claim(GOW_FIXED_START,GOW_FIXED_END)) {
-        fprintf(stderr,"GOW2018: PRT fixed scratch busy before CPU init\n");
+        fprintf(stderr,"TLOU2: PRT fixed scratch busy before CPU init\n");
         return;
     }
     fixed_owned=1;
@@ -474,7 +481,7 @@ void runtime_memory_reserve(void) {
             uintptr_t start=base+lo, end=base+hi;
             if(!prt_claim(start,end)) continue;
             early_base=base; early_lo=lo; early_hi=hi;
-            printf("GOW2018: PRT guard early base=%p start=%p end=%p continuous=1 scratch64K=1\n",
+            printf("TLOU2: PRT guard early base=%p start=%p end=%p continuous=1 scratch64K=1\n",
                    (void*)base,(void*)start,(void*)end);
             return;
         }
@@ -557,12 +564,12 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
                 return 0;
             }
             guard_start=start; guard_end=end;
-            printf("GOW2018: PRT guard base=%p start=%p end=%p retries=%u\n",
+            printf("TLOU2: PRT guard base=%p start=%p end=%p retries=%u\n",
                    (void*)at,want,(void*)end,conflicts);
             return at;
         }
     }
-    fprintf(stderr,"GOW2018: PRT guard unavailable retries=%u\n",conflicts);
+    fprintf(stderr,"TLOU2: PRT guard unavailable retries=%u\n",conflicts);
     return 0;
 }
 #endif
@@ -581,7 +588,7 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
             if (!address) return NO_MEMORY;
             *inout=(void *)address;
             prt_aperture=address;
-            printf("GOW2018: sparse PRT reservation %p, %" PRIu64 " bytes\n",*inout,size);
+            printf("TLOU2: sparse PRT reservation %p, %" PRIu64 " bytes\n",*inout,size);
             return 0;
         }
         if (address>=GOW_HOST_END) address=USER_MIN;
@@ -605,7 +612,7 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
      * replace an Android mapping there, even on old kernels. */
     uintptr_t limit=(sparse || guarded || aperture) ? UINT64_C(0x8000000000) : GOW_HOST_END;
     if (address>=limit || size>limit-address) {
-        fprintf(stderr,"GOW2018: map exceeds host range %p size=%" PRIu64 "\n",(void*)address,size);
+        fprintf(stderr,"TLOU2: map exceeds host range %p size=%" PRIu64 "\n",(void*)address,size);
         return NO_MEMORY;
     }
     if (guarded && (address+size>vmas[vi].end || kind==KIND_RESERVED)) return NO_MEMORY;
@@ -616,7 +623,7 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
             (vi<vma_count && address+size>vmas[vi].start))) return NO_MEMORY;
         void *mapped=mmap((void*)address,size,host_prot(prot),MAP_SHARED|MAP_FIXED_NOREPLACE,pool_fd,(off_t)phys);
         if (mapped==MAP_FAILED) {
-            fprintf(stderr,"GOW2018: sparse map rejected %p size=%" PRIu64
+            fprintf(stderr,"TLOU2: sparse map rejected %p size=%" PRIu64
                     " errno=%d offset=%#" PRIxPTR " guard=[%p,%p)\n",
                     (void*)address,size,errno,address-prt_aperture,(void*)guard_start,(void*)guard_end);
             return NO_MEMORY;
@@ -626,7 +633,7 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
     if ((guarded || sparse) && aperture) {
         static unsigned prt_log_count;
         if (prt_log_count++<4 || (address-prt_aperture)==UINT64_C(0x3818800000))
-            printf("GOW2018: sparse mapping %p size=%" PRIu64 " offset=%#" PRIxPTR "\n",(void*)address,size,address-prt_aperture);
+            printf("TLOU2: sparse mapping %p size=%" PRIu64 " offset=%#" PRIxPTR "\n",(void*)address,size,address-prt_aperture);
     }
 #else
     if (host_map(address,size,host_prot(prot),kind==KIND_RESERVED,phys)) return NO_MEMORY;
@@ -988,7 +995,7 @@ static int prt_batch_run(BatchEntry *e, int count, int flags) {
     prt_batch_saved+=n-1;
     static uint64_t next_report=1;
     if (prt_batch_saved>=next_report) {
-        printf("GOW63 PRT host maps omitted=%" PRIu64 "\n",prt_batch_saved);
+        printf("TLOU2 PRT host maps omitted=%" PRIu64 "\n",prt_batch_saved);
         next_report=prt_batch_saved+1024;
     }
     return n;
@@ -1019,7 +1026,7 @@ static ABI int32_t batch_map2(BatchEntry *entries, int count, int *processed, in
     if (result && done<count) {
         static unsigned errors;
         if (__atomic_fetch_add(&errors,1,__ATOMIC_RELAXED)<16)
-            fprintf(stderr,"GOW2018: batch failure %d/%d op=%d address=%p bytes=%" PRIu64 " result=%#x\n",
+            fprintf(stderr,"TLOU2: batch failure %d/%d op=%d address=%p bytes=%" PRIu64 " result=%#x\n",
                     done,count,entries[done].operation,entries[done].start,entries[done].length,(unsigned)result);
     }
     if (processed) *processed=done;
@@ -1073,7 +1080,7 @@ static ABI int32_t set_prt(int id,void *base,uint64_t size) {
     prt[id].address=address;
     prt[id].size=size;
     write_unlock();
-    printf("GOW2018: PRT aperture %d, %" PRIu64 " bytes\n",id,size);
+    printf("TLOU2: PRT aperture %d, %" PRIu64 " bytes\n",id,size);
     return 0;
 }
 /* No PS4 kernel page counters are available on Bionic. */

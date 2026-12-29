@@ -195,10 +195,19 @@ internal object LogArchive {
         file.forEachLine { line ->
             if (line.isNotBlank()) lastLine = line.take(220)
             when {
-                line.startsWith("GOW 2018 | ") -> lastStage = line.take(100)
-                line.startsWith("GOW2018 CUSA") -> lastStage = "eboot checked"
+                line.startsWith("TLOU2 | ") -> lastStage = line.take(100)
+                line.startsWith("TLOU2 R5 profile=") -> { seen=true; lastStage="profile selected"; header.add(line.take(240)) }
+                line.startsWith("Entering original x86-64") -> lastStage="guest entry"
+                line.startsWith("TLOU2 memory:") || line.startsWith("Imports:") ||
+                    line.startsWith("Patches:") -> { seen=true; header.add(line.take(240)) }
+                line.startsWith("Fault (signal") || line.startsWith("Code and Data section") ||
+                    line.startsWith("Warning - RAM Cache") -> {
+                    seen=true
+                    if (windows.size == 80) windows.removeFirst()
+                    windows.addLast(line.take(420))
+                }
                 line.startsWith("Runtime: SystemService: splash screen hidden") -> lastStage = "splash hidden"
-                line.startsWith("GOW2018 SRT: hash=") -> {
+                line.startsWith("TLOU2 SRT: hash=") -> {
                     lastShader = line.substringAfter("hash=").substringBefore(' ').take(20)
                     if (frameReports == 0) lastStage = "shader processing"
                 }
@@ -206,24 +215,24 @@ internal object LogArchive {
                     ++frameReports
                     lastStage = "frame statistics"
                 }
-                line.startsWith("GOW CPU command-thread sampled core residency:") -> ++cpuCoreReports
-                line.startsWith("GOW2018 CPU memory fault window:") ->
+                line.startsWith("Runtime CPU command-thread sampled core residency:") -> ++cpuCoreReports
+                line.startsWith("TLOU2 CPU memory fault window:") ->
                     cpuFaultWindowKiB = Regex("([0-9]+) KiB").find(line)?.groupValues?.get(1)?.toLongOrNull()
-                line.startsWith("GOW2018 buffers:") -> {
+                line.startsWith("TLOU2 buffers:") -> {
                     faultWindowReports++
                     Regex("fusedFaults=([0-9]+)").find(line)?.groupValues?.get(1)?.toLongOrNull()?.let { fusedFaults += it }
                 }
                 line.startsWith("Host fault") || line.startsWith("Guest fault") || line.startsWith("STOP:") -> lastStage = "runtime fault or stop"
             }
             when {
-                line.startsWith("GOW49 ") || line.startsWith("GOW48 ") || line.startsWith("GOW47 ") || line.startsWith("GOW2018 effects:") || line.startsWith("GOW2018 DMA:") || line.startsWith("GOW2018 GPU: dynamic constants=") || line.startsWith("GOW2018 profile:") -> {
+                line.startsWith("Runtime/R49 ") || line.startsWith("Runtime/R48 ") || line.startsWith("Runtime/R47 ") || line.startsWith("TLOU2 effects:") || line.startsWith("TLOU2 DMA:") || line.startsWith("TLOU2 GPU: dynamic constants=") || line.startsWith("TLOU2 profile:") -> {
                     seen = true
                     header.add(line.take(300))
                 }
-                line.startsWith("Bachata S4 ") || line.startsWith("GOW2018 CUSA") ||
+                line.startsWith("Bachata S4 ") || line.startsWith("TLOU2 CUSA") ||
                 line.startsWith("Bionic: driver=") || line.startsWith("Vulkan: Adreno") ||
                 line.startsWith("Pipeline warm-up: ") -> if (header.size < 16) header.add(line.take(300))
-                line.startsWith("GOW2018 SRT:") -> {
+                line.startsWith("TLOU2 SRT:") -> {
                     counts.find(line)?.let { m ->
                         indexed += m.groupValues[1].toLong()
                         val missed = m.groupValues[2].toLong()
@@ -231,15 +240,15 @@ internal object LogArchive {
                         if (missed > 0 && samples.size < 320) samples.add(line.take(300))
                     }
                 }
-                (line.startsWith("GOW2018 bind:") || line.startsWith("GOW2018 table:") || line.startsWith("GOW2018 tables:") || line.startsWith("GOW2018 rejected:")) && samples.size < 640 -> samples.add(line.take(300))
-                line.startsWith("GOW2018 buffers") || line.startsWith("Wait profile:") || line.startsWith("GPU: deferred image") ||
-                line.startsWith("GOW CPU command-thread sampled core residency:") ||
-                line.startsWith("GOW63 ") || line.startsWith("GOW62 ") || line.startsWith("GOW2018 stability:") || line.contains("<Critical>") ||
+                (line.startsWith("TLOU2 bind:") || line.startsWith("TLOU2 table:") || line.startsWith("TLOU2 tables:") || line.startsWith("TLOU2 rejected:")) && samples.size < 640 -> samples.add(line.take(300))
+                line.startsWith("TLOU2 buffers") || line.startsWith("Wait profile:") || line.startsWith("GPU: deferred image") ||
+                line.startsWith("Runtime CPU command-thread sampled core residency:") ||
+                line.startsWith("Runtime/R63 ") || line.startsWith("Runtime/R62 ") || line.startsWith("TLOU2 stability:") || line.contains("<Critical>") ||
                 line.startsWith("Failed allocating image") ||
-                line.startsWith("GOW2018 capture:") || line.startsWith("GOW2018 swizzle:") ||
-                line.startsWith("GOW2018: PRT guard") || line.startsWith("GOW2018: sparse map rejected") ||
-                line.startsWith("GOW2018: batch failure") || line.startsWith("GOW2018: sparse mapping") ||
-                line.startsWith("Exit ") || line.startsWith("GOW2018 window:") || line.startsWith("Frame stats:") ||
+                line.startsWith("TLOU2 capture:") || line.startsWith("TLOU2 swizzle:") ||
+                line.startsWith("TLOU2: PRT guard") || line.startsWith("TLOU2: sparse map rejected") ||
+                line.startsWith("TLOU2: batch failure") || line.startsWith("TLOU2: sparse mapping") ||
+                line.startsWith("Exit ") || line.startsWith("TLOU2 window:") || line.startsWith("Frame stats:") ||
                 line.startsWith("Host fault") || line.startsWith("Guest fault") || line.startsWith("STOP:") -> {
                     if (windows.size == 80) windows.removeFirst()
                     windows.addLast(line.take(420))
@@ -251,7 +260,7 @@ internal object LogArchive {
         if (!seen) return null
         val cpuWindowText = cpuFaultWindowKiB?.let { "$it KiB" } ?: "not recorded"
         return buildString {
-            appendLine("GOW 2018 | GPU | " + file.name)
+            appendLine("TLOU2 | GPU | " + file.name)
             appendLine("Boot | lastStage=$lastStage frameReports=$frameReports lastSrt=$lastShader")
             appendLine("Last log line | $lastLine")
             header.forEach { appendLine(it) }

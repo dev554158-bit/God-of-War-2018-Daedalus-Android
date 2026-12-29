@@ -10,6 +10,9 @@ static int mapped(Segment *s,uint64_t ns,uint64_t at,uint64_t len) {
 #include "retail_budget.h"
 int main(int argc, char **argv) {
     uint64_t n=0;
+    Segment ranges[]={{4*PAGE,1,4},{PAGE,2*PAGE,4},{2*PAGE,3*PAGE,4},{7*PAGE,1,4}};
+    assert(resident_image_bytes(ranges,4)==5*PAGE);
+    unsetenv("DAEDALUS_TLOU2_GPU");
     assert(runtime_memory_configure_retail(1,1,1)<0);
     assert(runtime_memory_configure_retail(1,1,449*ORBIS_MIB)<0);
     if(argc==1) {
@@ -62,5 +65,14 @@ int main(int argc, char **argv) {
     assert(!release_flexible((char*)a+PAGE,PAGE));
     assert(!release_flexible(b,206*ORBIS_MIB-2*PAGE));
     assert(!available_flex(&n) && n==206*ORBIS_MIB);
+    assert(runtime_charge_image(207*ORBIS_MIB)<0);
+    assert(!runtime_charge_image(74*ORBIS_MIB));
+    assert(!available_flex(&n) && n==132*ORBIS_MIB);
+    assert(206*ORBIS_MIB-n-10*ORBIS_MIB <= 73*ORBIS_MIB);
+    assert(direct_size()==expected[2*neo+ext]*ORBIS_MIB);
+    assert(map_flexible(&a,n+PAGE,3,0)==NO_MEMORY);
+    assert(!map_flexible(&a,n,3,0));
+    assert(!release_flexible(a,n));
+    assert(!available_flex(&n) && n==132*ORBIS_MIB);
     printf("neo=%d extended=%d direct=%llu flex=%llu OK\n",neo,ext,(unsigned long long)(direct_size()/ORBIS_MIB),(unsigned long long)(n/ORBIS_MIB));
 }

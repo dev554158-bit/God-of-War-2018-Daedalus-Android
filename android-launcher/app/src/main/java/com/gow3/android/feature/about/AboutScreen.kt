@@ -52,7 +52,7 @@ internal fun AboutScreen() {
         val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Image(painterResource(R.drawable.gow2018_cover), null,
+            Image(painterResource(R.drawable.forest_mark), null,
                 Modifier.size(92.dp).clip(RoundedCornerShape(10.dp)))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("DAEDALUS", color = LauncherColors.gold, fontSize = 11.sp, letterSpacing = 2.sp)

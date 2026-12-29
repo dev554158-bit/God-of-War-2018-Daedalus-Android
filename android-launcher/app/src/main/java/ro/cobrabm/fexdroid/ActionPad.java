@@ -12,10 +12,6 @@ final class ActionPad extends View {
     private static final String[] KEYS={"l1","l2","touchpad","options","r1","r2","dpad",
         "leftstick","rightstick","square","triangle","circle","cross","l3","r3"};
     private static final String[] LABEL={"L1","L2","","","R1","R2","","","","□","△","○","×","L3","R3"};
-    private static final int[] ART={R.drawable.pad_l1,R.drawable.pad_l2,0,
-        R.drawable.pad_options,0,R.drawable.pad_r2,R.drawable.pad_dpad,
-        R.drawable.pad_leftstick,R.drawable.pad_rightstick,0,
-        0,R.drawable.pad_circle,R.drawable.pad_cross,0,0};
     private static final int[][] POS={{134,106,48},{288,106,48},{548,83,36},{640,83,36},
         {1008,150,48},{1164,150,54},{364,267,64},{179,449,76},{890,404,72},
         {1064,303,47},{1198,343,47},{1064,492,47},{1198,492,53},{948,512,39},{748,405,34}};
@@ -36,7 +32,7 @@ final class ActionPad extends View {
     ActionPad(Context c,PadBridge p){
         super(c); pad=p; prefs=c.getSharedPreferences("gow3",0);
         for(int i=0;i<KEYS.length;i++) {
-            images[i]=ART[i]==0?PadSymbols.make(KEYS[i]):BitmapFactory.decodeResource(getResources(),ART[i]);
+            images[i]=PadSymbols.make(KEYS[i]);
         }
         paint.setTypeface(Typeface.DEFAULT_BOLD); paint.setTextAlign(Paint.Align.CENTER);
         load();
@@ -140,7 +136,7 @@ final class ActionPad extends View {
             rect.set(a-r,b-r,a+r,b+r);
             paint.setColor(0xffffefcb);paint.setAlpha(f!=null||editing?255:alpha);
             c.drawBitmap(images[i],null,rect,paint);
-            paint.setTextSize(15*scale);c.drawText(LABEL[i],a,b+r+17*scale,paint);
+            paint.setTextSize(15*scale);
             if(f!=null&&KEYS[i].endsWith("stick")){
                 float dx=f.x-a,dy=f.y-b,t=Math.max(1,(float)Math.hypot(dx,dy)/(.72f*r));
                 paint.setColor(0xafa6e3f2);c.drawCircle(a+dx/t,b+dy/t,.23f*r,paint);

@@ -35,6 +35,7 @@ uintptr_t runtime_fiber_resolve(const char *name);
 uintptr_t runtime_mutex_resolve(const char *name);
 void runtime_mutex_report(void);
 /* Startup only. requested is usable flexible memory in bytes, excluding the 64 MiB base. */
+int runtime_charge_image(uint64_t bytes);
 int runtime_memory_configure_retail(int neo, int extended, uint64_t requested);
 uintptr_t runtime_memory_resolve(const char *name);
 void runtime_memory_report(void);

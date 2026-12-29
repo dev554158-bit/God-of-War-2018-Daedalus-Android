@@ -106,7 +106,7 @@ void link_modules(const std::string& game, const std::string& out_dir, Boot& boo
         std::string fname = filename;
         auto file = path_join(path_join(game, "sce_module"), fname);
         if (fname == "libSceJobManager.prx" && !is_file(file)) {
-            std::puts("GOW2018: libSceJobManager.prx absent; job imports may stop execution");
+            // This module is optional and is not imported by TLOU2.
             continue;
         }
         MappedFile f = read_file(file);

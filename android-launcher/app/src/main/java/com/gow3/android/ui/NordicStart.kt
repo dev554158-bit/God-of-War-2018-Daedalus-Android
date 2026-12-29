@@ -23,7 +23,7 @@ import com.gow3.android.R
 import com.gow3.android.data.*
 import com.gow3.android.ui.components.LauncherColors
 import ro.cobrabm.fexdroid.GpuDriverManager
-import ro.cobrabm.fexdroid.Resolution2018
+
 import java.io.File
 
 @Composable
@@ -45,37 +45,41 @@ internal fun NordicStart(busy:Boolean, play:()->Unit, graphics:()->Unit, driver:
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    val raw=ini["render_resolution"]
-    val output=Resolution2018.output(raw).let { if(it=="native") "1080p" else it }
-    val quality=Resolution2018.quality(raw)
-    val summary=output+(if(quality=="off") "" else " · GSR2")+" · "+(ini["fps_limit"]?:"60")+" FPS"
+    val mobile=title=="CUSA07820" && ini["render_resolution"]!="native"
+    val output=if(mobile) "720p" else if(context.resources.configuration.locales[0].language=="pt") "Nativa" else "Native"
+    val summary=if(title==null) "ARM64   ·   VULKAN" else "$output   ·   30 FPS"
     val colors=LauncherColors
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.backgroundBottom)){
         val hero=maxOf(390.dp,minOf(maxWidth+85.dp,maxHeight-207.dp))
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),horizontalAlignment=Alignment.CenterHorizontally){
             Box(Modifier.fillMaxWidth().height(hero)){
-                Image(painterResource(R.drawable.gow2018_cover),null,Modifier.fillMaxSize().padding(top=42.dp,bottom=54.dp),contentScale=ContentScale.Fit,alignment=Alignment.TopCenter)
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x44051420),Color.Transparent,Color.Transparent,colors.backgroundBottom))))
+                Image(painterResource(R.drawable.rain_valley),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x9907100c),Color.Transparent,Color(0x2605120a),colors.backgroundBottom))))
+                Column(Modifier.align(Alignment.Center).padding(bottom=36.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                    Text("THE LAST OF US",color=Color(0xfff3f1dc),fontFamily=FontFamily.SansSerif,
+                        fontWeight=FontWeight.Black,fontSize=31.sp,letterSpacing=1.sp)
+                    Text("PART II",color=colors.gold,fontWeight=FontWeight.Bold,fontSize=17.sp,letterSpacing=6.sp)
+                }
                 Row(Modifier.fillMaxWidth().padding(22.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                    Text("◇  DAEDALUS",color=colors.gold,letterSpacing=2.sp,fontSize=13.sp,fontWeight=FontWeight.Bold)
+                    Text("DAEDALUS   /   R5",color=colors.gold,letterSpacing=2.sp,fontSize=13.sp,fontWeight=FontWeight.Bold)
                     Text(context.resources.configuration.locales[0].toLanguageTag().uppercase(),color=Color.White,
                         modifier=Modifier.clickable(onClick=language),fontSize=12.sp)
                 }
                 Column(Modifier.align(Alignment.BottomCenter).padding(horizontal=23.dp,vertical=9.dp),horizontalAlignment=Alignment.CenterHorizontally){
                     Text(listOfNotNull(title,summary).joinToString("   ·   "),color=Color.White,fontSize=13.sp,fontWeight=FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
-                    val shape=CutCornerShape(18.dp)
+                    val shape=androidx.compose.foundation.shape.RoundedCornerShape(6.dp)
                     Box(Modifier.fillMaxWidth().height(58.dp).clip(shape)
-                        .background(Brush.verticalGradient(listOf(Color(0xffffebba),Color(0xffc99c5a))))
-                        .border(2.dp,Color(0xffffe4aa),shape)
+                        .background(Brush.verticalGradient(listOf(Color(0xffdef1ca),Color(0xffafc790))))
+                        .border(2.dp,Color(0xffcddcbe),shape)
                         .clickable(enabled=!busy){play()},
                         contentAlignment=Alignment.Center){
                         Text("▶   "+stringResource(R.string.launch_button),
-                            color=Color(0xff142129),fontSize=18.sp,letterSpacing=2.sp,fontWeight=FontWeight.Bold)
+                            color=Color(0xff11231a),fontSize=18.sp,letterSpacing=2.sp,fontWeight=FontWeight.Bold)
                     }
                 }
             }
-            NordicLink(R.drawable.ic_tune,stringResource(R.string.graphics_title),if (quality=="off") output else stringResource(Resolution2018.presets(Resolution2018.output(raw))[if (quality=="q") 1 else 2]),true,graphics)
+            NordicLink(R.drawable.ic_tune,stringResource(R.string.graphics_title),output,true,graphics)
             val selection=GpuDriverManager.selected(context)
             NordicLink(R.drawable.ic_settings,stringResource(R.string.gpu_driver_title),when {
                 selection.startsWith("custom:")->stringResource(R.string.custom_vulkan)
@@ -84,8 +88,7 @@ internal fun NordicStart(busy:Boolean, play:()->Unit, graphics:()->Unit, driver:
                 selection=="auto"->stringResource(R.string.auto_driver_label)
                 else->selection
             },true,driver)
-            NordicLink(R.drawable.ic_frames,stringResource(R.string.warm_title),
-                status?:stringResource(R.string.warm_note),!busy,warm)
+
         }
     }
 }
@@ -99,7 +102,7 @@ private fun NordicLink(icon:Int,name:String,value:String,enabled:Boolean,action:
             Text(name,color=if(enabled) Color.White else LauncherColors.textMuted,fontWeight=FontWeight.Bold,fontSize=16.sp)
             Text(value,color=LauncherColors.textMuted,fontSize=13.sp)
         }
-        Text("›",color=Color(0xffa6e3f2),fontSize=25.sp)
+        Text("›",color=Color(0xffb2ccaa),fontSize=25.sp)
     }
     Box(Modifier.fillMaxWidth(.86f).height(1.dp).background(Color(0x333e7288)))
 }

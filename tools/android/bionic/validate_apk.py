@@ -33,8 +33,8 @@ def validate_payload(payload, expected_hash):
                     'gow3port/arm64/lib/libgow3present.so','gow3port/arm64/lib/libc++_shared.so',
                     'gow3port/arm64/python/bin/python3.13',
                     'gow3port/arm64/python/lib/libpython3.13.so',
-                    'gow3port/scripts/tlou2.py','gow3port/scripts/gow2018.py','gow3port/scripts/gow_r73.py','gow3port/scripts/game_update.py',
-                    'gow3port/scripts/launch_env.py','gow3port/gow3.default.ini']
+                    'gow3port/scripts/tlou2.py','gow3port/scripts/prepare.py','gow3port/scripts/game_update.py',
+                    'gow3port/gow3.default.ini']
         for name in required:
             if name not in members or not members[name].isfile():
                 raise ValueError(f'Missing Bionic runtime file: {name}')

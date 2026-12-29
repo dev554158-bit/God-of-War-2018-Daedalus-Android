@@ -295,7 +295,7 @@ public final class GameActivity extends Activity {
                 XInput.button(1,false);
             return true;
         });
-        status=text("Starting TLOU2 Daedalus…",18,0xffc6ad76); status.setGravity(Gravity.CENTER);
+        status=text("Starting TLOU2 Daedalus…",18,0xffb9cea0); status.setGravity(Gravity.CENTER);
         screen.addView(status,frame(-1,-1,Gravity.CENTER));
         status.setClickable(false);
 
@@ -328,12 +328,12 @@ public final class GameActivity extends Activity {
         // A thin gold edge on the game side.
         LinearLayout body=new LinearLayout(this);
         body.addView(drawerScroll,new LinearLayout.LayoutParams(0,-1,1));
-        View edge=new View(this); edge.setBackgroundColor(0x55c6ad76);
+        View edge=new View(this); edge.setBackgroundColor(0x55b9cea0);
         body.addView(edge,new LinearLayout.LayoutParams(dp(1),-1));
         drawer.addView(body,new LinearLayout.LayoutParams(-1,0,1));
 
         mainMenu=drawerItems;
-        TextView hint=text("◇   TLOU2   /   R4",13,0xffe5c28b);
+        TextView hint=text("◇   TLOU2   /   R5",13,0xffccdfaf);
         hint.setLetterSpacing(.1f);
         hint.setPadding(dp(10),dp(2),0,dp(6));
         drawerItems.addView(hint,new LinearLayout.LayoutParams(-1,-2));
@@ -341,25 +341,8 @@ public final class GameActivity extends Activity {
         TextView heading=text("Game menu",21,0xfff5f2e9);
         heading.setTypeface(Typeface.SERIF);heading.setPadding(dp(10),0,0,dp(12));drawerItems.addView(heading);
         resume=menuItem("ic_play","Resume game",null,() -> closeDrawer());
-        /* Game settings 与 Cheats 两个入口已隐藏（对应 SettingsDialog.showGame()/showCheats() 也已
-         * 注释掉）：它们写的 ini 键在本仓库的启动链路里没有消费方，作弊更是根本没装 hook——Android
-         * 走 FEXCore JIT，probe.c 的 install_cheats() 被 `#if defined(GUEST_CPU_NATIVE)` 编译掉了。
-         * 留着入口只会让玩家以为改了有用。接通后把下面两段取消注释即可。
-        gameSettingsItem=menuItem("ic_settings","Game settings","",() -> {
-            closeDrawer();
-            new SettingsDialog(this,new File(BASE,"gow3.ini"),this::restartGame).showGame();
-        });
-        cheatsItem=menuItem("ic_cheats","Cheats","",() -> {
-            closeDrawer();
-            new SettingsDialog(this,new File(BASE,"gow3.ini"),this::restartGame).showCheats();
-        });
-         */
-        resume.setBackgroundColor(0xff214454);
+        resume.setBackgroundColor(0xff394f3f);
         section("Display and controls");
-        graphicsItem=menuItem("ic_tune","Graphics settings","",() -> {
-            new SettingsDialog(this,new File(BASE,"gow3.ini"),this::restartGame).show();
-        });
-
         if (bionicRuntime()) aspectItem=menuItem("ic_frames",
             getString(com.gow3.android.R.string.display_mode),"",this::toggleAspect);
         hudRow=menuItem("ic_tune","Performance HUD","",this::selectHud);
@@ -436,7 +419,7 @@ public final class GameActivity extends Activity {
 
     /** A small gold heading above a group of menu rows. */
     private void section(String name) {
-        TextView t=text(UiText.get(this,name).toUpperCase(java.util.Locale.ROOT),11,0xffc6ad76);
+        TextView t=text(UiText.get(this,name).toUpperCase(java.util.Locale.ROOT),11,0xffb9cea0);
         t.setLetterSpacing(0.15f); t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setPadding(dp(10),dp(16),0,dp(6));
         drawerItems.addView(t,new LinearLayout.LayoutParams(-1,-2));
@@ -459,7 +442,7 @@ public final class GameActivity extends Activity {
 
         android.widget.ImageView image=new android.widget.ImageView(this);
         int id=getResources().getIdentifier(icon,"drawable",getPackageName());
-        if (id!=0) image.setImageResource(id); image.setColorFilter(0xffe5c28b);
+        if (id!=0) image.setImageResource(id); image.setColorFilter(0xffccdfaf);
         LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(24),dp(24)); ip.rightMargin=dp(14);
         row.addView(image,ip);
 
@@ -493,17 +476,6 @@ public final class GameActivity extends Activity {
         if ("1".equals(setting("cheat_item"))) cheats.add("infinite items");
         setDetail(cheatsItem,cheats.isEmpty() ? "Off" : String.join(" · ",cheats));
          */
-        if (bionicRuntime()) {
-            String res=setting("render_resolution");
-            res=SettingsDialog.resolutionLabel(res);
-            if (res==null || res.isEmpty()) res="720p";
-            setDetail(graphicsItem,res+" · "+("30".equals(setting("fps_limit")) ? "30" : "60")+" FPS");
-        } else {
-            String upscaler=SettingsDialog.resolutionLabel(setting("render_resolution"));
-            String limit=setting("fps_limit");
-            setDetail(graphicsItem,upscaler+" · "+("0".equals(limit) ? "no FPS limit"
-                : (limit==null || !limit.matches("30|60|120|240") ? "30" : limit)+" FPS limit"));
-        }
         setDetail(controllerItem,controllerEnabled() ? "On" : "Off");
         setDetail(swapFaceItem,getSharedPreferences("gow3",MODE_PRIVATE).getBoolean("swap_square_triangle",false) ? "On" : "Off");
     }
@@ -645,7 +617,7 @@ public final class GameActivity extends Activity {
         if (bionicRuntime()) {
             GpuDriverManager.configureEnvironment(this,env);
             String mode=setting("render_resolution");
-            boolean full="native".equals(Resolution2018.output(mode));
+            boolean full="native".equals(mode);
             env.put("GOW3_SCREEN_W",full?"1920":"1280"); env.put("GOW3_SCREEN_H",full?"1080":"720");
             env.put("PATH","/system/bin"); env.put("TMPDIR",BASE+"/tmp"); env.put("XDG_RUNTIME_DIR",BASE+"/tmp");
             env.put("LD_LIBRARY_PATH",BASE+"/arm64/lib:"+BASE+"/arm64/python/lib");
@@ -912,6 +884,14 @@ public final class GameActivity extends Activity {
         if (!temporary.renameTo(result)) android.util.Log.e("TLOU2 Daedalus","text answer: rename failed");
     }
     /** The last value of a gow3.ini setting (as run-gow3.sh reads it), or null. */
+    // Preserve the shared renderer revision number for matching its diagnostics.
+    private static String runtimeLabel(String line) {
+        if (!line.startsWith("GOW")) return line;
+        if (line.startsWith("GOW2018 ") || line.startsWith("GOW2018:")) return "TLOU2"+line.substring(7);
+        if (line.startsWith("GOW ")) return "Runtime"+line.substring(3);
+        if (line.length()>3 && Character.isDigit(line.charAt(3))) return "Runtime/R"+line.substring(3);
+        return line;
+    }
     private String setting(String key) {
         String value=null;
         try (BufferedReader r=new BufferedReader(new java.io.FileReader(new File(BASE,"gow3.ini")))) {
@@ -926,7 +906,7 @@ public final class GameActivity extends Activity {
         new File(BASE,"ime.request").delete(); new File(BASE,"ime.request.result").delete();
         try {
             File session=Diagnostics.nextRun(this);
-            Diagnostics.record(this,"Launching runtime. update="+(updateDir!=null)+" driver="+setting("gpu_driver"));
+            Diagnostics.record(this,"Launching runtime. update="+(updateDir!=null)+" driver="+GpuDriverManager.selected(this));
             Process launched=bionicRuntime() ? process("/system/bin/sh",BASE+"/run-bionic.sh","game")
                 : process(ROOT+"/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
                     ROOT+"/bin/sh",BASE+"/run-gow3.sh","game"); game=launched;
@@ -935,7 +915,7 @@ public final class GameActivity extends Activity {
                 try (BufferedReader r=new BufferedReader(new InputStreamReader(launched.getInputStream()));
                      PrintWriter out=new PrintWriter(session)) {
                     String line; while ((line=r.readLine())!=null) {
-                        out.println(line); out.flush();
+                        out.println(runtimeLabel(line)); out.flush();
                     }
                     int code=launched.waitFor();
                     out.println("Exit "+code);
@@ -973,7 +953,7 @@ public final class GameActivity extends Activity {
                 try (BufferedReader r=new BufferedReader(new InputStreamReader(launched.getInputStream()));
                      PrintWriter out=new PrintWriter(session)) {
                     String line;
-                    while ((line=r.readLine())!=null) { out.println(line); out.flush(); }
+                    while ((line=r.readLine())!=null) { out.println(runtimeLabel(line)); out.flush(); }
                     int code=launched.waitFor();
                     String report=readPrecompileReport(resultFile);
                     Diagnostics.record(this,"Offline pipeline compilation exit="+code+" "+report);

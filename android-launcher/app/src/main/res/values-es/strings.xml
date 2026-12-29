@@ -20,11 +20,11 @@
     <string name="hud_compact">Compacto</string>
     <string name="hud_full">Completo</string>
     <string name="hud_only">Solo FPS</string>
-    <string name="nordic_credit">Android · Bionic · Vulkan · GSR2</string>
+    <string name="nordic_credit">ARM64 · Bionic · Vulkan · R5</string>
     <string name="gow_ubo_vertex">Vértices</string>
     <string name="gow_ubo_both">Vértices y fragmentos</string>
     <string name="gow_ubo_desc">Usa búferes uniformes en shaders compatibles. Reinicia para cambiar de caché.</string>
-    <string name="param_render_resolution_desc">Resolución de salida. GSR2 está disponible en 720p y 1080p.</string>
+    <string name="param_render_resolution_desc">720p · CUSA07820 1.09</string>
     <string name="nav_home">INICIO</string>
     <string name="nav_mods">GRÁFICOS</string>
     <string name="nav_settings">AJUSTES</string>

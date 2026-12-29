@@ -28,7 +28,7 @@ import com.gow3.android.R
 import com.gow3.android.ui.components.ActionButton
 import com.gow3.android.ui.components.LauncherColors
 
-private const val GITHUB_URL = "https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android"
+private const val GITHUB_URL = "https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/tree/tlou2-android"
 private const val ISSUES_URL = "https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/issues"
 
 /** 求 Star 与问题反馈，跳转到作者的 GitHub 仓库 / Issues 页面。 */
