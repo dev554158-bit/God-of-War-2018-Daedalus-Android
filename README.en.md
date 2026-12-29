@@ -1,60 +1,38 @@
-# God of War III — Daedalus Fork · Bionic
+# God of War (2018) Daedalus Android
 
-**Version: 3.0.0 - Bionic**
+Experimental **God of War (2018) port for Android ARM64**, maintained by [Erick Mendes · Daedalus Emulator](https://github.com/erickmendes22). The app prepares your own PS4 files on the device, translates x86-64 code with FEX and renders through Vulkan.
 
-[Source for version 3.0.0](https://github.com/erickmendes22/gow3_android_daedalus_fork/tree/ab63209f53442e7e7f025fd09d06198e0c46e102)
+[Releases](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/releases) · [Builds](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/actions/workflows/launcher.yml) · [Report a problem](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/issues) · [YouTube](https://www.youtube.com/@daedalusemulator) · [Português](README.md)
 
-[Português (Brasil)](README.md) | **English**
+## [♥ Donate to Daedalus](https://erickmendes22.github.io/Daedalus-Emulator/)
 
-Fork maintained by **erickmendes22 — [Daedalus Emulator](https://www.youtube.com/@daedalusemulator)**, based on [zFitness's Android project](https://github.com/zFitness/gow3_android) and the work of upstream contributors.
+Support for device testing and development is voluntary. The page selects Pix in Brazil and Wise elsewhere. You can switch methods or languages.
 
-## Native Android/Bionic runtime
+## Getting started · 0.1.0
 
-This version uses **Bionic, Android's native system library**, with **AHardwareBuffer** presentation and Vulkan integration for system or custom drivers.
+1. Use an ARM64 device running Android 11 or later with Vulkan. Install a signed APK. CI smoke builds use a temporary certificate.
+2. Choose your own complete PS4 game folder containing `eboot.bin`, `sce_sys`, `sce_module` and the game data. Keep a backup of your saves.
+3. Check the title and update. The launcher recognizes CUSA07408, CUSA07410, CUSA07411 and CUSA07412 with 01.35. CUSA07410 also accepts a compatible 01.36 executable. Patches depend on the binary.
+4. Start at 720p. Use offline preparation before playing. First visits to new areas can still cause stutter.
 
-The game's original **x86-64 code is compiled locally to native ARM64 ahead of time (AOT)**, replacing FEX in this release. The launcher displays compilation progress and starts the game only after the compiled code has been validated. Compatible cached code is reused when possible. The shadPS4-based renderer translates graphics to Vulkan.
+## Features
 
-A single APK includes independent Snapdragon/Adreno and supported Mali/PanVK rendering paths, selected automatically according to the device.
+- Turnip R73 for supported Adreno devices. Mali and Exynos use the system driver.
+- Resolution and GSR2 options, frame rate controls, graphics patches and touch controls.
+- Automatic launcher rotation. Gameplay stays in landscape.
+- Export diagnostics from Files. Include your device, driver, game version and steps to reproduce when reporting issues. Keep game files, shader dumps and private logs out of public issues.
 
-The project is dedicated to **God of War III Remastered**.
+## Building
 
-## Main features
-
-- **Driver selection:** system Vulkan, bundled Turnip, compatible PanVK alternatives or custom drivers.
-- **Selectable render resolutions**, including 720p, 900p and 1080p.
-- **CPU and GPU optimizations**, including uniform buffers (UBO), shader execution, descriptor management, memory allocation and graphics synchronization.
-- **Texture cache coherence fixes** in the renderer.
-- **Optional graphics patches**, with regional executable validation and additional MSAA 1x and texture LOD options on compatible Adreno devices.
-- **Direct PKG installation**, including updates for the selected game.
-- **Unified FPS selection:** 30, 60, 120 or 240 FPS, with frame pacing designed to decouple rendering from the display refresh rate.
-- **Customizable performance HUD:** FPS, GPU and CPU information, position and size.
-- **Switchable Actions and Classic touchscreen controls**, with independent editable layouts.
-- **Redesigned English and Brazilian Portuguese interface**, including in-game settings, with automatic system language detection and English fallback.
-- **Portuguese game language selection** based on the edition and languages available in the installed files.
-- **Save management and log export.**
-
-The actual frame rate depends on hardware, drivers and game settings; the selected FPS is a target, not a guaranteed result.
-
-## Requirements
-
-- **Android 11 or later.**
-- **ARM64 — arm64-v8a** device with a CPU meeting the runtime's ARMv8.2 requirements; no root required.
-- GPU and driver supporting the Vulkan features required by the runtime. The dedicated Mali/PanVK path requires a compatible Mali CSF GPU and Android 15 or later.
-- Your own copy of **God of War III Remastered**.
-
-Patches depend on the game edition and executable version. Regional patch discovery and validation are performed against the installed game; unsupported patches are not applied blindly.
-
-## Installation
-
-1. Download and install the APK from [Releases](https://github.com/erickmendes22/gow3_android_daedalus_fork/releases).
-2. Grant the file access permission requested on first launch.
-3. Select a folder containing the extracted game or use **Install PKG**.
-4. Configure your preferred resolution, patches and driver.
-5. Launch the game. On first use or after changes affecting the executable, wait for automatic ARM64 compilation and validation to finish.
-
-Performance varies with the device, driver, resolution and selected effects.
+The [launcher workflow](.github/workflows/launcher.yml) verifies native inputs and reuses the signed 0.1.0 runtime. The aligned APK requires offline signing. If the baseline expires or native code changes, refresh the baseline from a verified native build before using this workflow.
 
 ## Credits
+
+
+- [Daedalus · GOW 2018](https://github.com/erickmendes22/gow3_android_daedalus_fork/tree/a787280a99171f16abb3cbfae5948749dcc64c6b) · [FEX-Emu](https://github.com/FEX-Emu/FEX) · [Mesa / Turnip](https://gitlab.freedesktop.org/mesa/mesa) · [Qualcomm GSR2](android-launcher/app/src/main/assets/licenses/Snapdragon-GSR2.txt).
+- [illusion & TL431](https://github.com/illusionyy/PS-Game-Patch/blob/main/patches/xml/GodOfWar-Orbis.xml) — FPS, TAA, resolution.
+- [vjt](https://github.com/vjt/shadPS4) — CUSA07410. [Bachata S4](https://github.com/JICA98/Bachata-S4) — GodOfWar2018.xml, CUSA07408.
+- [TLOU Remastered](https://github.com/erickmendes22/tlou-remastered-android) · [Driveclub](https://github.com/erickmendes22/driveclub-recomp-Arm64-Aot-) · [GOW2018.md](GOW2018.md).
 
 - **erickmendes22 / Daedalus Emulator** — fork maintenance and Android adaptations.
 - **[zFitness/gow3_android](https://github.com/zFitness/gow3_android)** — Android project used as the base.
@@ -62,24 +40,14 @@ Performance varies with the device, driver, resolution and selected effects.
 - **[FelipePrado0/gow3_pc](https://github.com/FelipePrado0/gow3_pc)** and **[R-V-L/gow3_pc](https://github.com/R-V-L/gow3_pc)** — upstream projects and port improvements.
 - **[deadinside28/bloodborne_pc](https://github.com/deadinside28/bloodborne_pc)** — project underlying the chain of ports.
 - **[cuesta4/shadPS4](https://github.com/cuesta4/shadPS4)** and **[the shadPS4 team](https://github.com/shadps4-emu/shadPS4)** — renderer and graphics fixes.
-- **[FEX-Emu](https://github.com/FEX-Emu/FEX)** — dynamic x86-64 to ARM64 translation used in earlier versions; retained here as historical attribution.
 - **[fexdroid](https://github.com/cobrabm12/fexdroid)** — Android infrastructure used by the original project.
 - **kvicken, cuesta4 and illusion0001** — patches and work underlying the resolution, texture, video and frame rate adaptations.
 - **[Alpish08/gow3_android_daedalus_fork](https://github.com/Alpish08/gow3_android_daedalus_fork)** — reference implementation for read-only shader uniform buffers (UBO), adapted from [commit 8290c9f](https://github.com/Alpish08/gow3_android_daedalus_fork/commit/8290c9faa91e6997439fa6e5592e87570cd0bce6).
 - **[contatg/PistonPort-Android](https://github.com/contatg/PistonPort-Android)** — reference port for Mali performance work, especially on-demand shader indexing and lazy loading of compatible shader metadata.
 - **[JICA98/Bachata-S4](https://github.com/JICA98/Bachata-S4)** and **[zenithblue-oss/shadps4-arm64](https://github.com/zenithblue-oss/shadps4-arm64)** — Mali/PanVK compatibility references, including descriptor-set fallbacks, image operations and shader resource handling.
-- **[ducvd89/Bloodborne-android-rebuild-tool](https://github.com/ducvd89/Bloodborne-android-rebuild-tool)** — original ARM64 AOT recompiler; the local compiler and native CPU backend in this release build on the adaptations used in [The Last of Us Remastered Android](https://github.com/erickmendes22/tlou-remastered-android).
-- **[JICA98/panvk-kbase-android](https://github.com/JICA98/panvk-kbase-android)**, **[MineGraph-bilibili/panvk-Android](https://github.com/MineGraph-bilibili/panvk-Android)** and **[JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk)** — PanVK driver development and bundled alternatives.
 - **StevenMXZ, WinNative-Emu and Mesa/Turnip contributors** — bundled drivers and their fixes.
 
 Further attribution is available in the [Bionic runtime notices](tools/android/bionic/NOTICE.txt) and the licenses of the included components.
-
-## Support
-
-**YouTube:** [@daedalusemulator](https://www.youtube.com/@daedalusemulator)  
-**Issues and suggestions:** [GitHub Issues](https://github.com/erickmendes22/gow3_android_daedalus_fork/issues)
-
-When reporting a problem, include your device, driver, game version and logs exported by the app.
 
 ## License
 

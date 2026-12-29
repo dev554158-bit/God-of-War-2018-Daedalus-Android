@@ -1,54 +1,38 @@
-# God of War III — Daedalus Fork · Bionic
+# God of War (2018) Daedalus Android
 
-**Versão: 2.1.6-daedalus.4-bionic**
+Port experimental de **God of War (2018) para Android ARM64**, mantido por [Erick Mendes · Daedalus Emulator](https://github.com/erickmendes22). O app prepara os arquivos da sua cópia de PS4 no aparelho, traduz o código x86-64 com FEX e renderiza em Vulkan.
 
-**Português (Brasil)** | [English](README.en.md)
+[Versões publicadas](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/releases) · [Compilações](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/actions/workflows/launcher.yml) · [Relatar problema](https://github.com/erickmendes22/God-of-War-2018-Daedalus-Android/issues) · [Canal Daedalus Emulator](https://www.youtube.com/@daedalusemulator) · [English](README.en.md)
 
-Fork mantido por **erickmendes22 — [Daedalus Emulator](https://www.youtube.com/@daedalusemulator)**, baseado no [projeto Android de zFitness](https://github.com/zFitness/gow3_android) e no trabalho dos colaboradores dos projetos de origem.
+## [♥ Donate · Apoie a Daedalus](https://erickmendes22.github.io/Daedalus-Emulator/)
 
-## Runtime nativo Android/Bionic
+O apoio é voluntário e ajuda a testar mais aparelhos. A página seleciona Pix no Brasil e Wise no exterior. Você pode trocar o idioma e a forma de apoio.
 
-Esta versão utiliza **Bionic, a biblioteca de sistema nativa do Android**, com apresentação gráfica por **AHardwareBuffer** e integração Vulkan para drivers do sistema ou personalizados.
+## Como jogar · 0.1.0
 
-O código original do jogo continua sendo traduzido de **x86-64 para ARM64 pelo FEXCore**, enquanto o renderizador baseado no shadPS4 traduz os gráficos para Vulkan.
+1. Use um aparelho ARM64 com Android 11 ou superior e Vulkan. Instale um APK assinado. As builds internas de teste usam um certificado temporário.
+2. Selecione a pasta completa da sua cópia de PS4 com `eboot.bin`, `sce_sys`, `sce_module` e os dados do jogo. Mantenha uma cópia dos seus saves.
+3. Confira a região e a atualização. O launcher reconhece CUSA07408, CUSA07410, CUSA07411 e CUSA07412 com a versão 01.35. A CUSA07410 também aceita o executável compatível da 01.36. Os patches dependem do binário.
+4. Comece em 720p e use a preparação offline antes de jogar. Ainda podem ocorrer travadas na primeira visita a uma área.
 
-O projeto é dedicado a **God of War III Remastered**.
+## Recursos
 
-## Principais recursos
+- Turnip R73 em Adreno compatível. Mali e Exynos usam o driver do sistema.
+- Opções de resolução, GSR2, limite de FPS, patches gráficos e controles por toque.
+- Rotação automática do launcher. O jogo permanece na horizontal.
+- Exportação de diagnóstico na aba Arquivos. Ao abrir uma issue, informe aparelho, driver, versão do jogo e como reproduzir o problema. Mantenha arquivos do jogo, shaders e logs privados fora das issues públicas.
 
-- **Seleção de drivers:** driver do sistema, Turnip integrado ou driver personalizado.
-- **Resoluções de renderização selecionáveis**, incluindo 720p, 900p e 1080p.
-- **Melhorias de desempenho e sincronização gráfica**, com otimizações de shaders, cache e transferências de dados.
-- **Correções de coerência do cache de texturas** no renderizador.
-- **Patches opcionais** para efeitos gráficos, sombras, vídeos e correção de texturas corrompidas.
-- **Instalação direta de PKG**, incluindo atualizações para o jogo selecionado.
-- **Contador de FPS configurável:** visibilidade, posição e tamanho.
-- **Interface em inglês e português brasileiro**, incluindo as configurações durante o jogo.
-- **Seleção de português no jogo** conforme a edição e os idiomas disponíveis nos arquivos instalados.
-- **Gerenciamento de saves e exportação de logs.**
+## Compilação
 
-A versão atual utiliza **renderização direta, sem FSR e sem LSFG**.
-
-## Requisitos
-
-- **Android 11 ou superior.**
-- Dispositivo **ARM64 — arm64-v8a**, sem necessidade de root.
-- GPU e driver compatíveis com os recursos Vulkan exigidos pelo runtime.
-- Sua própria cópia de **God of War III Remastered**.
-
-Os patches dependem da edição e da versão do executável. Os patches disponíveis no catálogo são voltados à atualização **01.02**.
-
-## Instalação
-
-1. Baixe e instale o APK em [Releases](https://github.com/erickmendes22/gow3_android_daedalus_fork/releases).
-2. Conceda a permissão de acesso aos arquivos solicitada na primeira abertura.
-3. Selecione uma pasta com o jogo já extraído ou utilize **Instalar PKG**.
-4. Configure a resolução, os patches e o driver desejados.
-5. Inicie o jogo.
-
-O desempenho varia conforme o aparelho, o driver, a resolução e os efeitos selecionados.
+O [fluxo do launcher](.github/workflows/launcher.yml) confere os arquivos nativos e reutiliza o runtime da base assinada 0.1.0. O APK alinhado requer assinatura offline. Se a base expirar ou o código nativo mudar, atualize a referência com uma compilação nativa verificada.
 
 ## Créditos
+
+
+- [Daedalus · GOW 2018](https://github.com/erickmendes22/gow3_android_daedalus_fork/tree/a787280a99171f16abb3cbfae5948749dcc64c6b) · [FEX-Emu](https://github.com/FEX-Emu/FEX) · [Mesa / Turnip](https://gitlab.freedesktop.org/mesa/mesa) · [Qualcomm GSR2](android-launcher/app/src/main/assets/licenses/Snapdragon-GSR2.txt).
+- [illusion & TL431](https://github.com/illusionyy/PS-Game-Patch/blob/main/patches/xml/GodOfWar-Orbis.xml) — FPS, TAA, resolução.
+- [vjt](https://github.com/vjt/shadPS4) — CUSA07410. [Bachata S4](https://github.com/JICA98/Bachata-S4) — GodOfWar2018.xml, CUSA07408.
+- [TLOU Remastered](https://github.com/erickmendes22/tlou-remastered-android) · [Driveclub](https://github.com/erickmendes22/driveclub-recomp-Arm64-Aot-) · [GOW2018.md](GOW2018.md).
 
 - **erickmendes22 / Daedalus Emulator** — manutenção desta fork e adaptações para Android.
 - **[zFitness/gow3_android](https://github.com/zFitness/gow3_android)** — projeto Android usado como base.
@@ -56,19 +40,14 @@ O desempenho varia conforme o aparelho, o driver, a resolução e os efeitos sel
 - **[FelipePrado0/gow3_pc](https://github.com/FelipePrado0/gow3_pc)** e **[R-V-L/gow3_pc](https://github.com/R-V-L/gow3_pc)** — projetos de origem e melhorias do port.
 - **[deadinside28/bloodborne_pc](https://github.com/deadinside28/bloodborne_pc)** — projeto que fundamentou a cadeia de ports.
 - **[cuesta4/shadPS4](https://github.com/cuesta4/shadPS4)** e **[equipe do shadPS4](https://github.com/shadps4-emu/shadPS4)** — renderizador e correções gráficas.
-- **[FEX-Emu](https://github.com/FEX-Emu/FEX)** — tradução dinâmica do código x86-64 para ARM64.
 - **[fexdroid](https://github.com/cobrabm12/fexdroid)** — infraestrutura Android utilizada pelo projeto de origem.
 - **kvicken, cuesta4 e illusion0001** — patches e trabalhos que deram origem às adaptações de resolução, texturas, vídeos e taxa de quadros.
+- **[Alpish08/gow3_android_daedalus_fork](https://github.com/Alpish08/gow3_android_daedalus_fork)** — implementação de referência para uniform buffers (UBO) de leitura dos shaders, adaptada a partir do [commit 8290c9f](https://github.com/Alpish08/gow3_android_daedalus_fork/commit/8290c9faa91e6997439fa6e5592e87570cd0bce6).
+- **[contatg/PistonPort-Android](https://github.com/contatg/PistonPort-Android)** — port de referência para melhorias de desempenho na Mali, especialmente indexação de shaders sob demanda e carregamento tardio de metadados de shaders compatíveis.
+- **[JICA98/Bachata-S4](https://github.com/JICA98/Bachata-S4)** e **[zenithblue-oss/shadps4-arm64](https://github.com/zenithblue-oss/shadps4-arm64)** — referências de compatibilidade Mali/PanVK, incluindo alternativas de descriptor sets, operações de imagem e gerenciamento de recursos dos shaders.
 - **StevenMXZ, WinNative-Emu e colaboradores do Mesa/Turnip** — drivers integrados e respectivas correções.
 
 Mais atribuições estão nos [avisos do runtime Bionic](tools/android/bionic/NOTICE.txt) e nas licenças dos componentes utilizados.
-
-## Suporte
-
-**YouTube:** [@daedalusemulator](https://www.youtube.com/@daedalusemulator)  
-**Problemas e sugestões:** [GitHub Issues](https://github.com/erickmendes22/gow3_android_daedalus_fork/issues)
-
-Ao relatar um problema, informe o aparelho, o driver, a versão do jogo e anexe os logs exportados pelo aplicativo.
 
 ## Licença
 

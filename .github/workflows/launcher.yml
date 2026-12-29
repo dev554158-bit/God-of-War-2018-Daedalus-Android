@@ -1,0 +1,91 @@
+name: GOW 2018 • Launcher ARM64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android-launcher/**'
+      - '.github/workflows/launcher.yml'
+      - 'tools/android/bionic/test_gow2018_ui.py'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: launcher-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOW3_BUILD_TOOLS: '36.0.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject stale native inputs
+        run: |
+          digest=$(git ls-files -s -- . ':!android-launcher' ':!tests' ':!*.md' ':!.github' ':!tools/android/bionic/test_gow2018_ui.py' | sha256sum | cut -d' ' -f1)
+          test "$digest" = 2559d69e3af6e60751963e387a95cf1c12e219d5732c29f2d324bffe940a86d4 || { echo 'Native inputs changed. Refresh baseline before packaging.'; exit 1; }
+      - uses: actions/cache@v4
+        id: native
+        with:
+          path: baseline
+          key: gow2018-native-d86110625cd3e4c8805359178dd33894bb766b9ac20ef5e24adda31b270ead48
+      - uses: actions/download-artifact@v4
+        if: steps.native.outputs.cache-hit != 'true'
+        with:
+          repository: erickmendes22/gow3_android_daedalus_fork
+          run-id: 52448988988
+          name: GOW2018-Bionic-arm64
+          github-token: ${{ github.token }}
+          path: baseline
+      - run: python3 tools/android/bionic/launcher_payload.py
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
+      - name: Assemble launcher only and verify all native bytes
+        run: |
+          bash android-launcher/gradlew -p android-launcher :app:assembleRelease -Pgow3Bionic=true --build-cache --no-daemon --max-workers=2
+          bash tools/android/bionic/sign_apk.sh
+          python3 tools/android/bionic/launcher_payload.py out/release/GOW2018-Android-*.apk
+          mkdir -p staging
+          cp out/release/bionic-aligned.apk staging/
+          cp out/release/GOW2018-Android-*.apk staging/smoke.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Launcher-for-offline-signing
+          path: staging/bionic-aligned.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Internal-smoke-only
+          path: staging/smoke.apk
+          retention-days: 1
+  launcher-smoke:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Internal-smoke-only
+          path: out/release
+      - run: sudo chown "$USER" /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: python3 tools/android/bionic/test_gow2018_ui.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: GOW2018-launcher-screens
+          path: screen-*.png
+

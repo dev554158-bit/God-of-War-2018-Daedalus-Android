@@ -61,7 +61,8 @@ class MainActivity : ComponentActivity() {
 
     /** 按 LanguageManager 的语言覆盖（或系统语言）为 MainActivity 注入 Locale 配置。 */
     private fun applyLanguage(base: Context): Context {
-        val config = Configuration(base.resources.configuration)
+        // Override only the language. Let Android update orientation and window dimensions.
+        val config = Configuration().apply { fontScale = 0f }
         config.setLocale(LanguageManager.resolve(base))
         return base.createConfigurationContext(config)
     }

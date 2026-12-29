@@ -56,6 +56,24 @@ try:
     print(shell('am','start','-W','-n','com.daedalus.gow2018/com.gow3.android.MainActivity'))
     time.sleep(4)
     capture('initial')
+    # Check the actual foreground activity and content bounds, not just display rotation.
+    for rotation in (1, 0):
+        shell('wm','user-rotation','lock',str(rotation))
+        for attempt in range(8):
+            time.sleep(1)
+            shell('uiautomator','dump','/sdcard/window.xml')
+            window=ET.fromstring(shell('cat','/sdcard/window.xml'))
+            app=window.find(".//node[@package='com.daedalus.gow2018']")
+            if app is None:
+                continue
+            x,y,right,bottom=map(int,re.findall(r'\d+',app.get('bounds')))
+            if (right-x>bottom-y)==bool(rotation):
+                print("Launcher rotation",rotation,app.get('bounds'),flush=True)
+                capture('landscape' if rotation else 'portrait')
+                break
+        else:
+            raise AssertionError('Launcher rotation failed '+str(rotation))
+    shell('wm','user-rotation','free')
     tap('FILES|ARQUIVOS')
     tap('EXPORT LOGS|EXPORTAR LOGS')
     capture('document')
