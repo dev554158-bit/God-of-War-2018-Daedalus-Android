@@ -2,7 +2,8 @@
 import subprocess as sp, sys, tempfile
 from pathlib import Path
 source = (Path(sys.argv[1])/'candidate/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp').read_text()
-start = source.index('Frame* Presenter::GetRenderFrame()')
+timeline='void Presenter::WaitFrame156(' in source
+start = source.index('Frame* Presenter::GetRenderFrame(')
 body = source[start:source.index('\n}', start)+2]
 host = r'''
 #include <bits/stdc++.h>
@@ -31,7 +32,7 @@ struct Device {
 struct Frame {
     int id,present_done,width=1280,height=720;
     bool is_hdr=false;
-    u64 generation145{},ready_tick{},blit145{},returned145{};
+    u64 generation145{},ready_tick{},blit145{},returned145{},recycle156{};
 };
 struct Presenter {
     struct {vk::Device GetDevice(){return {};}} instance;
@@ -67,6 +68,51 @@ int main(){
     }
 }
 '''
+if timeline:
+    start=source.index('void Presenter::WaitFrame156(')
+    body=source[start:source.index('\n}',source.index('Frame* Presenter::GetRenderFrame('))+2]
+    submit=source[source.index('    if (late156) {'):source.index('    const auto before145 =')]
+    host=host.replace('    Frame* GetRenderFrame();',r'''
+    struct Timeline {
+        u64 waited{},known{};
+        bool IsFree(u64 t){return known>=t;}
+        void Wait(u64 t){waited=t;}
+        int Handle(){return 88;}
+        Timeline* GetWorkSemaphore(){return this;}
+    } present_scheduler;
+    struct Info {int id{};u64 tick{};void AddWait(int h,u64 t){assert(!tick);id=h;tick=t;}};
+    Frame* GetRenderFrame(bool* =nullptr);
+    void WaitFrame156(Frame*);
+    void finish(bool late156,Frame* frame,Info& info,bool pair156=true){
+''' +submit+'    }')
+    checks=checks.rstrip()[:-1]+r'''
+    for(unsigned m=0;m<64;++m) {
+        Presenter p;Frame a{0,0},b{1,1};
+        a.generation145=m&1?0:1;
+        a.recycle156=123;
+        p.free_queue={&a,&b};p.last_submit_frame=m&2?&a:&b;
+        if(m&4)a.width=960;
+        if(m&8)a.is_hdr=true;
+        D::waits=0;D::probes[0]=0;
+        bool deferred=false;
+        assert(p.GetRenderFrame(m&16?nullptr:&deferred)==&a);
+        assert(deferred==!(m&31));
+        assert(!D::waits && !D::probes[0]);
+        assert(p.present_scheduler.waited==(deferred?0:123));
+        p.present_scheduler.known=m&32?123:122;
+        Presenter::Info info;
+        p.finish(deferred,&a,info);
+        if(deferred && !(m&32))assert(info.tick==123 && info.id==88);
+        else assert(!info.tick);
+    }
+}
+'''
+    host=host.replace('RecreateFrame(Frame*,int,int){abort();}', 'RecreateFrame(Frame*,int,int){assert(present_scheduler.waited==123);}')
+    assert 'WaitFrame156(frame);' in source.split('Frame* Presenter::PrepareLastFrame()')[1].split('auto& scheduler')[0]
+    assert 'present_scheduler.Flush(completion);\n        frame->recycle156 = 0;' in source
+    assert 'scheduler.Flush(info);\n    frame->recycle156 = recycle ? blit_tick : 0;' in source
+    assert 'if (!recycle) info.AddSignal(frame->present_done);' in source
+    print('R156 timeline, replay, resize, HDR and dependency tests passed')
 with tempfile.TemporaryDirectory() as tmp:
     cpp=Path(tmp)/'test.cpp'
     cpp.write_text(host+body+checks)

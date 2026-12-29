@@ -277,14 +277,12 @@ void main()
     rectboxmax = min(rectboxmax, boxmax);
     rectboxmin = max(rectboxmin, boxmin);
 
+    // The old blend selected either the clamped sample or an in-range
+    // copy of that same sample. Reuse it and preserve the alpha limit.
     vec3 clampedcolor = clamp(HistoryColor, rectboxmin, rectboxmax);
-    float startLerpValue = 0.0; //0.0; //MinLerpContribution;
-    if ((abs(mda.x) + abs(mda.y)) > 0.000001) startLerpValue = 0.0;
-    float lerpcontribution = (any(greaterThan(rectboxmin, HistoryColor)) || any(greaterThan(HistoryColor, rectboxmax))) ? startLerpValue : 1.0f;
-
-    HistoryColor = mix(clampedcolor, HistoryColor, clamp(lerpcontribution, 0.0, 1.0));
-    float basemin = min(basealpha, 0.1f);
-    basealpha = mix(basemin, basealpha, clamp(lerpcontribution, 0.0, 1.0));
+    bool clipped = any(lessThan(HistoryColor, rectboxmin)) || any(greaterThan(HistoryColor, rectboxmax));
+    HistoryColor = clampedcolor;
+    basealpha = clipped ? min(basealpha, 0.1f) : basealpha;
 
     ////blend color
     float alphasum = max(EPSILON, basealpha + Upsampledcw.w);

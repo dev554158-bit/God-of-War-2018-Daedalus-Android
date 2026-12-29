@@ -70,7 +70,8 @@ struct Replay:Schedule{
     void DrainDrawPipe(u32 why){pipe.Drain(why,false,6);cmd.forbidden=false;}
     bool IndependentPoll142(u64 addr){return !dependent && addr==16384;}
     bool PrefixReady145(){return false;}
-    bool TryPrefix140(u64){abort();}
+    bool TryPrefix140(u64 pos){return pipe.TryPrefix140(pos);}
+    bool TryRelease156(u64 pos){return pipe.TryPrefix140(pos);}
     bool PendingFenceValue(u64,u32&){return false;}
     bool ForwardRelease86(const PM4CmdWaitRegMem&,Pending,unsigned,u64){return false;}
     void push(){

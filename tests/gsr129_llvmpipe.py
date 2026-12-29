@@ -66,8 +66,9 @@ RGBA = 0x1908
 Source = fun('glShaderSource', None, U, I, P, P)
 Compile = fun('glCompileShader', None, U)
 
-def program(name):
-    code = Path('gpu/shadps4/video_core/host_shaders/gsr2/sgsr2_' + name + '.comp').read_text().replace('push_constant, std430', 'binding=0, std140').replace('layout(binding = 0) uniform writeonly', 'layout(binding = 0, rgba16f) uniform writeonly').encode()
+def program(name, reference=None):
+    path = reference or Path('gpu/shadps4/video_core/host_shaders/gsr2/sgsr2_' + name + '.comp')
+    code = path.read_text().replace('push_constant, std430', 'binding=0, std140').replace('layout(binding = 0) uniform writeonly', 'layout(binding = 0, rgba16f) uniform writeonly').encode()
     v = S(code)
     sid = glCreateShader(0x91b9)
     Source(sid, 1, c.byref(v), None)
@@ -88,6 +89,9 @@ def program(name):
     return pid
 os.chdir(Path(__file__).resolve().parents[1])
 programs = list(map(program, ['convert', 'upscale']))
+# Optional R155 baseline, supplied as a local path to sgsr2_upscale.comp.
+reference = os.environ.get('GOW156_REFERENCE')
+original = program('upscale', Path(reference)) if reference else None
 for w, h in [(854, 480), (754, 424), (640, 360), (960, 540)]:
     ow, oh = (1280, 720)
     t = (U * 8)()
@@ -170,6 +174,22 @@ for w, h in [(854, 480), (754, 424), (640, 360), (960, 540)]:
     store(0, a)
     im = run(7, 0, 0, (1, 1), 1)
     assert np.max(abs(im - [0, 1, 0, 1])) < 0.004
+    if original is not None:
+        rng = np.random.default_rng(156)
+        candidate = programs[1]
+        store(0, rng.random(a.shape, dtype='f'))
+        store(1, rng.random(a.shape, dtype='f'))
+        store(5, rng.random((oh, ow, 4), dtype='f') - 0.15)
+        for case in ('reset', 'moving', 'static', 'out_of_bounds'):
+            scale = {'static': 0., 'out_of_bounds': 3.}.get(case, 0.05)
+            store(2, (rng.random(a.shape, dtype='f') - 0.5) * scale)
+            results = []
+            for variant in (original, candidate):
+                programs[1] = variant
+                output = run(0, .25, -.13, (1, 1), int(case == 'reset'))
+                results.append((output, read(6)))
+            for before, after in zip(*results):
+                assert np.array_equal(before, after), (w, case, np.max(abs(before-after)))
     print(w, h, 'OK', flush=True)
     glDeleteTextures(8, t)
     glDeleteBuffers(1, c.byref(cb))

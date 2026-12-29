@@ -16,6 +16,7 @@
         const unsigned vqid=queue;
         const Label152 value{++issued,addr};
         bool queued_label=false,paired143=false,chained152=false;
+        [[maybe_unused]] bool prefix156=false;
         if(!pipe.Idle()){
             if(mode&4){
 #include "gate151.inc"

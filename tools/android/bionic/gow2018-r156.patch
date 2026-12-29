@@ -1,0 +1,632 @@
+diff --git a/gpu/shadps4/video_core/amdgpu/gow138_wait.h b/gpu/shadps4/video_core/amdgpu/gow138_wait.h
+index e25031c..1615668 100644
+--- a/gpu/shadps4/video_core/amdgpu/gow138_wait.h
++++ b/gpu/shadps4/video_core/amdgpu/gow138_wait.h
+@@ -189,6 +189,32 @@ struct Flow143 {
+ // Do not replace a live guard for a different word, even across queues.
+ struct Release152 {
+     unsigned accepted{}, issued{}, foreign{}, gaps{}, partial{}, occupied{}, invalid{};
++    unsigned internal156{}, tail156{}, noMatch156{}, tried156{}, retired156{}, queued156{};
++    // A gap may contain arbitrary draws or dispatches. Never infer a
++    // dependency from its size. Retire a completed prefix only when there
++    // is still other work behind it. Do not cross a non-release fence.
++    template<class Fences, class Probe, class Reached>
++    bool Retire156(Fences& p, unsigned q, std::uint64_t addr, unsigned bytes,
++                   std::uint64_t head, Probe probe, Reached reached) {
++        if (p.empty() || p.size()>4 || !p.back().position || p.back().position>=head)
++            return false;
++        std::uint64_t last=0;
++        bool alias=false;
++        for (const auto& f:p) {
++            if (!f.release || f.source_queue!=q || f.position<=last ||
++                f.before140<last || f.before140>=f.position) return false;
++            if (f.address==addr && f.num_bytes==bytes) alias=true;
++            last=f.position;
++        }
++        if (!alias) return false;
++        ++tried156;
++        // The producer is single threaded. Recheck completion with acquire
++        // semantics before dropping any entry. Never forward a pending value.
++        if (!probe(last) || !reached(last)) return false;
++        p.clear();
++        ++retired156;
++        return !reached(head);
++    }
+     template<class Fences,class Reached>
+     bool CanAppend(const Fences& p, unsigned q, std::uint64_t addr, unsigned bytes,
+                    std::uint64_t head, const Flow143& guard, Reached reached) {
+@@ -211,6 +237,7 @@ struct Release152 {
+                 return false;
+             }
+             if (!f.position || f.position<=f.before140 || (last && f.before140!=last)) {
++                ++internal156;
+                 ++gaps;
+                 return false;
+             }
+@@ -229,6 +256,7 @@ struct Release152 {
+             }
+         }
+         if (last!=head || !match) {
++            if (last!=head) ++tail156; else ++noMatch156;
+             ++gaps;
+             return false;
+         }
+diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.cpp b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+index ff515f8..d967154 100644
+--- a/gpu/shadps4/video_core/amdgpu/liverpool.cpp
++++ b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+@@ -326,6 +326,9 @@ void Liverpool::Process(std::stop_token stoken) {
+                 std::fprintf(stderr,"GOW152 release accepted=%u issued=%u foreign=%u gaps=%u partial=%u occupied=%u invalid=%u\n",
+                     release152.accepted,release152.issued,release152.foreign,release152.gaps,
+                     release152.partial,release152.occupied,release152.invalid);
++                std::fprintf(stderr,"GOW156 release internal=%u tail=%u noMatch=%u probes=%u retired=%u queued=%u\n",
++                    release152.internal156, release152.tail156, release152.noMatch156,
++                    release152.tried156, release152.retired156, release152.queued156);
+                 release152 = {};
+                 w151 = {};
+                 w145 = {};
+@@ -1849,7 +1852,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             opcode != PM4ItOpcode::WaitRegMem;
+         const bool busy = inspect && rasterizer && !rasterizer->DrawPipeIdle();
+         bool queued_label = false;
+-        bool paired143 = false, chained152 = false;
++        bool paired143 = false, chained152 = false, prefix156 = false;
+         if (opcode == PM4ItOpcode::ReleaseMem && labels) {
+             if (!busy) GowGraphicsLog::labelIdle.fetch_add(1, std::memory_order_relaxed);
+             else if ((header->type3.NumWords() + 1) * sizeof(u32) < sizeof(PM4CmdReleaseMem))
+@@ -1882,6 +1885,16 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                             [this](u64 pos){return rasterizer->DrawPipeReached(pos);})) {
+                         queued_label = paired143 = chained152 = true;
+                     }
++                    static const bool retry156 = !std::getenv("GOW156_NO_RELEASE");
++                    if (!queued_label && retry156 && batch138 && extend142 && pair143 && chain152 &&
++                        release152.Retire156(pending_fences,vqid,address,bytes,
++                            rasterizer->DrawPipeHead(),
++                            [this](u64 pos){return rasterizer->TryRelease156(pos);},
++                            [this](u64 pos){return rasterizer->DrawPipeReached(pos);})) {
++                        // The preceding label is visible. This is now the first
++                        // queued label, with normal write tracking and IRQ delivery.
++                        queued_label = prefix156 = true;
++                    }
+                 }
+             }
+         }
+@@ -2323,6 +2336,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                                               rasterizer->DrawPipeHead(), true, static_cast<u32>(vqid), before140, label.signal});
+                     rasterizer->NotePendingGpuWrite(label.address, label.bytes);
+                     if (chained152) ++release152.issued;
++                    if (prefix156) ++release152.queued156;
+                     if (paired143)
+                         flow143.Published(label.address,label.bytes,rasterizer->DrawPipeHead());
+                     GowGraphicsLog::queuedLabels.fetch_add(1, std::memory_order_relaxed);
+diff --git a/gpu/shadps4/video_core/buffer_cache/memory_tracker.h b/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
+index e58b331..9032e59 100644
+--- a/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
++++ b/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
+@@ -6,6 +6,8 @@
+ #include "video_core/gow140_trace.h"
+ #include <algorithm>
+ #include <deque>
++#include <cstdlib>
++#include <cstdio>
+ #include <mutex>
+ #include <type_traits>
+ #include <vector>
+@@ -209,8 +211,28 @@ public:
+                              auto&& func, auto&& on_upload) {
+         std::vector<std::unique_lock<LockType>> locks;
+         RegionManager* previous = nullptr;
+-        for (auto [offset, length] : ranges) {
+-            IteratePages<true>(base + offset, length, [&](RegionManager* manager, u64 at, size_t size) {
++        // ForEachModifiedRange rounds both ends to pages. Combine only
++        // requests whose page sets touch. Never protect or upload a hole.
++        // Keep the byte-exact GPU writer list below, including light masks.
++        static const bool join156 = !std::getenv("GOW156_NO_PROTECT");
++        static thread_local u64 joined156{};
++        for (size_t i=0; i<ranges.size();) {
++            const auto [offset, length] = ranges[i++];
++            const VAddr start = base + offset;
++            VAddr end = start + length;
++            if (join156 && length) {
++                while (i < ranges.size()) {
++                    const auto [next, count] = ranges[i];
++                    const VAddr at = base + next;
++                    if (!count || at < end || at / TRACKER_BYTES_PER_PAGE >
++                        (end-1) / TRACKER_BYTES_PER_PAGE + 1) break;
++                    end = at + count;
++                    ++i;
++                    if ((++joined156 & 65535u)==1)
++                        std::fprintf(stderr,"GOW156 joinedPageRanges=%llu\n",(unsigned long long)joined156);
++                }
++            }
++            IteratePages<true>(start, end-start, [&](RegionManager* manager, u64 at, size_t size) {
+                 if (manager != previous) {
+                     locks.emplace_back(manager->lock);
+                     previous = manager;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+index fd7312d..3d8090d 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -352,21 +352,7 @@ Frame* Presenter::PrepareLastFrame() {
+ 
+     Frame* frame = last_submit_frame;
+ 
+-    while (true) {
+-        vk::Result result = instance.GetDevice().waitForFences(frame->present_done, false,
+-                                                               std::numeric_limits<u64>::max());
+-        if (result == vk::Result::eSuccess) {
+-            break;
+-        }
+-        if (result == vk::Result::eTimeout) {
+-            continue;
+-        }
+-        if (result != vk::Result::eTimeout) Gow140::Stop("present fence", int(result), frame->ready_tick, 0);
+-        ASSERT_MSG(result == vk::Result::eTimeout,
+-                   "Frame wait failed: {} producer={} present={} extent={}x{}",
+-                   vk::to_string(result), frame->ready_tick, present_scheduler.CurrentTick(),
+-                   frame->width, frame->height);
+-    }
++    WaitFrame156(frame);
+ 
+     auto& scheduler = flip_scheduler;
+     scheduler.EndRendering();
+@@ -486,7 +472,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     }
+     draw_scheduler.KickRecording(true);
+     const auto acquire141 = Gow140::Now();
+-    Frame* frame = GetRenderFrame();
++    bool late156 = false;
++    static const bool overlap156 = !std::getenv("GOW156_NO_OVERLAP");
++    const bool canRecord = overlap156 && upscaled && !frame_dump && !display.capture106;
++    Frame* frame = GetRenderFrame(canRecord ? &late156 : nullptr);
+     const auto blocked141 = Gow140::Now() - acquire141;
+     if (blocked141 >= 500000)
+         std::fprintf(stderr,"GOW141 framePool tick=%llu waitNs=%llu\n",
+@@ -513,10 +502,12 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+ 
+     if (!early145) draw_scheduler.EndRendering();
+     const auto cmdbuf = draw_scheduler.CommandBuffer();
+-    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+-        .imageMemoryBarrierCount = 1,
+-        .pImageMemoryBarriers = &pre_barrier,
+-    });
++    static const bool batch156 = !std::getenv("GOW156_NO_BARRIER_PAIR");
++    const bool pair156 = batch156 && upscaled && display.image != frame->image;
++    if (!pair156) {
++        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
++            .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &pre_barrier});
++    }
+ 
+     VideoCore::ImageViewInfo view_info{};
+     view_info.format = GetFrameViewFormat(attribute.attrib.pixel_format);
+@@ -549,7 +540,15 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+             .image = display.image,
+             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+         };
+-        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
++        if (pair156) {
++            // Independent source and destination. Both transitions and all
++            // access masks survive; only one Vulkan dependency command.
++            const std::array barriers156{pre_barrier, to_read};
++            cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 2,
++                                    .pImageMemoryBarriers = barriers156.data()});
++        } else {
++            cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
++        }
+     } else {
+         auto& image = texture_cache.GetImage(image_id);
+         if (frame_dump) {
+@@ -634,6 +633,22 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     frame->ready_semaphore = draw_scheduler.GetWorkSemaphore()->Handle();
+     frame->ready_tick = draw_scheduler.CurrentTick();
+     SubmitInfo info{};
++    if (late156) {
++        // Present has already submitted the blit before handing ownership
++        // back. Only this submission overwrites the image. A previously
++        // published timeline value proves completion without a driver call.
++        auto* done = present_scheduler.GetWorkSemaphore();
++        const bool pending = !done->IsFree(frame->recycle156);
++        if (pending) info.AddWait(done->Handle(), frame->recycle156);
++        static thread_local u64 count{}, waits{}, pairs{};
++        waits += pending;
++        pairs += pair156;
++        if ((++count & 255u)==0) {
++            std::fprintf(stderr,"GOW156 output frames=256 timelineWaits=%llu alreadyDone=%llu paired=%llu\n",
++                (unsigned long long)waits, (unsigned long long)(256-waits), (unsigned long long)pairs);
++            waits = pairs = 0;
++        }
++    }
+     const auto before145 = Gow140::Now();
+     Gow140::stage152.prepareStart = prepareStart152;
+     Gow140::stage152.prepareKick = kick145;
+@@ -831,6 +846,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+         completion.AddWait(frame->ready_semaphore, frame->ready_tick);
+         completion.AddSignal(frame->present_done);
+         present_scheduler.Flush(completion);
++        frame->recycle156 = 0;
+         static thread_local unsigned skipped = 0;
+         if ((++skipped & 255u) == 1)
+             std::fprintf(stderr,"GOW114 skipped=%u reason=%s producer=%llu\n",skipped,reason,
+@@ -861,11 +877,21 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+         }
+     }
+ 
+-    // Only reset with a matching signal submission, including the skip path above.
+-    const auto reset_result = instance.GetDevice().resetFences(frame->present_done);
+-    if (reset_result != vk::Result::eSuccess) Gow140::Stop("present reset", int(reset_result), frame->ready_tick, 0);
+-    ASSERT_MSG(reset_result == vk::Result::eSuccess,
+-               "Unexpected error resetting present done fence: {}", vk::to_string(reset_result));
++    // The present scheduler already publishes a timeline tick for every
++    // successful blit. A skipped or replayed frame keeps the original fence.
++#ifdef __ANDROID__
++    static const bool timeline156 = std::getenv("GOW109_SURFACES") &&
++                                    !std::getenv("GOW156_NO_OVERLAP");
++    const bool recycle = timeline156 && is_game_frame && !is_reusing_frame &&
++                         !frame->is_hdr && std::getenv("GOW2018_FSR");
++#else
++    constexpr bool recycle = false;
++#endif
++    if (!recycle) {
++        const auto reset_result = instance.GetDevice().resetFences(frame->present_done);
++        if (reset_result != vk::Result::eSuccess)
++            Gow140::Stop("present reset", int(reset_result), frame->ready_tick, 0);
++    }
+ 
+     // gow3: the game frame is blitted (letterboxed) straight into the swapchain image.
+     const vk::Image swapchain_image = swapchain.Image();
+@@ -1013,17 +1039,18 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+     AddImageAcquiredWait(info, swapchain.GetImageAcquiredSemaphore());
+     info.AddWait(frame->ready_semaphore, frame->ready_tick);
+     info.AddSignal(swapchain.GetPresentReadySemaphore());
+-    info.AddSignal(frame->present_done);
++    if (!recycle) info.AddSignal(frame->present_done);
+     const auto blit_tick = scheduler.CurrentTick();
+     frame->blit145 = blit_tick;
+     scheduler.Flush(info);
++    frame->recycle156 = recycle ? blit_tick : 0;
+     // Flush submitted the present-ready signal synchronously; no GPU completion wait.
+ 
+     // AHB only exports a submitted signal and sends an IPC message. No
+     // vkQueuePresentKHR on this path. Do not hold the queue lock across IPC.
+ #ifdef __ANDROID__
+     // Only the submitted blit references the source frame. GetRenderFrame
+-    // still waits for its present_done fence. The AHB and its release FD
++    // preserves the blit dependency. The AHB and its release FD
+     // stay with the presentation thread until the Android client releases it.
+     static const bool early142 = !std::getenv("GOW142_NO_FRAME");
+     if (early142) free_frame();
+@@ -1049,7 +1076,34 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+     }
+ }
+ 
+-Frame* Presenter::GetRenderFrame() {
++void Presenter::WaitFrame156(Frame* frame) {
++    if (frame->recycle156) {
++        present_scheduler.GetWorkSemaphore()->Wait(frame->recycle156);
++        return;
++    }
++    const vk::Device device = instance.GetDevice();
++    vk::Result result{};
++
++    const auto wait = [&]() {
++        result = device.waitForFences(frame->present_done, false, std::numeric_limits<u64>::max());
++        return result;
++    };
++
++    // Wait for the presentation to be finished so all frame resources are free
++    while (wait() != vk::Result::eSuccess) {
++        if (result != vk::Result::eTimeout) Gow140::Stop("present fence", int(result), frame->ready_tick, 0);
++        ASSERT_MSG(result == vk::Result::eTimeout,
++                   "Frame wait failed: {} producer={} present={} extent={}x{}",
++                   vk::to_string(result), frame->ready_tick, present_scheduler.CurrentTick(),
++                   frame->width, frame->height);
++        // Retry if the waiting times out
++        if (result == vk::Result::eTimeout) {
++            continue;
++        }
++    }
++}
++
++Frame* Presenter::GetRenderFrame(bool* defer156) {
+     // Wait for free presentation frames
+     const auto pool142 = Gow140::Now();
+     Frame* frame;
+@@ -1064,13 +1118,18 @@ Frame* Presenter::GetRenderFrame() {
+         frame = free_queue.front();
+         depth145 = free_queue.size();
+         free_queue.pop_front();
++        if (defer156) {
++            *defer156 = frame->recycle156 && frame != last_submit_frame && frame->generation145 &&
++                        frame->width == expected_frame_width && frame->height == expected_frame_height &&
++                        !frame->is_hdr && !swapchain.GetHDR();
++        }
+         // Observe only. The last frame can be replayed and is never probed.
+         // Recheck the head after a hit to exclude completion during the scan.
+         static const bool every = std::getenv("GOW145_PROBE");
+         static const bool off = std::getenv("GOW145_NO_PROBE");
+         static thread_local unsigned sample145{};
+         const bool probe = !off && (every || (++sample145 & 15u) == 0);
+-        if (probe && frame != last_submit_frame && !free_queue.empty()) {
++        if (probe && !frame->recycle156 && frame != last_submit_frame && !free_queue.empty()) {
+             const auto busy = [&](Frame* f) {
+                 const auto status = instance.GetDevice().getFenceStatus(f->present_done);
+                 if (status != vk::Result::eSuccess && status != vk::Result::eNotReady)
+@@ -1080,7 +1139,7 @@ Frame* Presenter::GetRenderFrame() {
+             if (busy(frame)) {
+                 probe145 = -2;
+                 for (auto* other : free_queue) {
+-                    if (other == last_submit_frame || other->width != expected_frame_width ||
++                    if (other->recycle156 || other == last_submit_frame || other->width != expected_frame_width ||
+                         other->height != expected_frame_height || other->is_hdr != swapchain.GetHDR()) continue;
+                     probe145 = 0;
+                     if (!busy(other)) { probe145 = busy(frame) ? 1 : -3; break; }
+@@ -1090,26 +1149,7 @@ Frame* Presenter::GetRenderFrame() {
+     }
+     const auto fence142 = Gow140::Now();
+ 
+-    const vk::Device device = instance.GetDevice();
+-    vk::Result result{};
+-
+-    const auto wait = [&]() {
+-        result = device.waitForFences(frame->present_done, false, std::numeric_limits<u64>::max());
+-        return result;
+-    };
+-
+-    // Wait for the presentation to be finished so all frame resources are free
+-    while (wait() != vk::Result::eSuccess) {
+-        if (result != vk::Result::eTimeout) Gow140::Stop("present fence", int(result), frame->ready_tick, 0);
+-        ASSERT_MSG(result == vk::Result::eTimeout,
+-                   "Frame wait failed: {} producer={} present={} extent={}x{}",
+-                   vk::to_string(result), frame->ready_tick, present_scheduler.CurrentTick(),
+-                   frame->width, frame->height);
+-        // Retry if the waiting times out
+-        if (result == vk::Result::eTimeout) {
+-            continue;
+-        }
+-    }
++    if (!defer156 || !*defer156) WaitFrame156(frame);
+ 
+     const auto ready142 = Gow140::Now();
+     ++frame->generation145;
+@@ -1123,6 +1163,10 @@ Frame* Presenter::GetRenderFrame() {
+                      unsigned(frame->id),(fence142-pool142)/1000,(ready142-fence142)/1000);
+     if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
+         frame->is_hdr != swapchain.GetHDR()) {
++        if (defer156 && *defer156) {
++            WaitFrame156(frame);
++            *defer156 = false;
++        }
+         RecreateFrame(frame, expected_frame_width, expected_frame_height);
+     }
+ 
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h
+index bcb2966..dc1b0ce 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h
+@@ -36,6 +36,7 @@ struct Frame {
+     vk::Semaphore ready_semaphore;
+     u64 ready_tick{};
+     u64 generation145{}, blit145{}, returned145{};
++    u64 recycle156{}; // submitted present timeline value; zero selects present_done
+     bool is_hdr{false};
+     u8 id{};
+     vk::Format source_format{vk::Format::eUndefined};
+@@ -106,7 +107,8 @@ public:
+     Frame* PrepareLastFrame();
+ 
+ private:
+-    Frame* GetRenderFrame();
++    Frame* GetRenderFrame(bool* defer156 = nullptr);
++    void WaitFrame156(Frame* frame);
+ 
+     void RecreateFrame(Frame* frame, u32 width, u32 height);
+ 
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+index f08f071..669c0ac 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -802,6 +802,28 @@ namespace {
+ std::unordered_map<const char*, std::unordered_map<u32, u64>> drain_sites;
+ } // namespace
+ 
++bool Rasterizer::TryRelease156(u64 position) {
++    if (!draw_pipe || !OnStageA()) return false;
++    static const bool park = !std::getenv("GOW138_NO_PARK");
++    static const bool shorter = std::getenv("GOW140_SHORT_RELEASE");
++    if (!park) return draw_pipe->Reached(position);
++    // Spend at most the first part of the existing drain spin on the
++    // last conflicting label. A miss leaves the park path intact.
++    const unsigned allowance = shorter ? 3u : 12u;
++    const u64 start = Common::FencedRDTSC();
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(allowance);
++    bool done;
++    do {
++        done = draw_pipe->TryPrefix140(position);
++    } while (!done && std::chrono::steady_clock::now() < deadline);
++    const u64 elapsed = Common::FencedRDTSC()-start;
++    draw_pipe->drain_cycles += elapsed;
++    draw_pipe->cycles_by_reason[static_cast<u32>(AmdGpu::PM4ItOpcode::ReleaseMem)] += elapsed;
++    Gow140::stage152.releaseTicks += elapsed;
++    spent156 = done ? 0u : allowance;
++    return done;
++}
++
+ void Rasterizer::DrainDrawPipe(u32 reason, u32 line, const char* function) {
+     if (!draw_pipe || !OnStageA()) {
+         return;
+@@ -822,7 +844,9 @@ void Rasterizer::DrainDrawPipe(u32 reason, u32 line, const char* function) {
+     const unsigned budget = !allow_park138 ? 0u :
+                             reason == static_cast<u32>(AmdGpu::PM4ItOpcode::ReleaseMem) ? DrawPipe::Budget140(true, short_rel) :
+                             reason == static_cast<u32>(AmdGpu::PM4ItOpcode::WaitRegMem) ? DrawPipe::Budget140(false, short_reg) : 0u;
+-    draw_pipe->Drain(reason, indirect, budget);
++    const unsigned used = spent156;
++    spent156 = 0;
++    draw_pipe->Drain(reason, indirect, budget > used ? budget-used : budget);
+     RetireWrites132(committed);
+     if (const u64 waited = draw_pipe->drain_cycles - before; stats && waited) {
+         if (reason == static_cast<u32>(AmdGpu::PM4ItOpcode::ReleaseMem))
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
+index a68a53f..69e4333 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
+@@ -120,6 +120,7 @@ public:
+     [[nodiscard]] bool PrefixReady145() const {
+         return draw_pipe && OnStageA() && !scheduler.HasDeferredSignals();
+     }
++    [[nodiscard]] bool TryRelease156(u64 position);
+     [[nodiscard]] bool TryPrefix140(u64 position) const {
+         if (!draw_pipe || !OnStageA()) return false;
+         return draw_pipe->TryPrefix140(position);
+@@ -574,6 +575,7 @@ private:
+     /// Submissions (prepared draws) kept alive until stage B reaches the position.
+     std::deque<std::pair<u64, std::shared_ptr<const void>>> pipe_keepalive;
+     std::unique_ptr<DrawPipe> draw_pipe;
++    unsigned spent156{}; // producer only, consumed by the immediate fallback drain
+ };
+ 
+ } // namespace Vulkan
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+index 7d2b857..bc837f0 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+@@ -4,6 +4,8 @@
+ #include <boost/container/small_vector.hpp>
+ #include "gow3_toggles.h"
+ #include "gow125_copy.h"
++#include <cstdio>
++#include <cstdlib>
+ #include "video_core/buffer_cache/buffer.h"
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+@@ -133,17 +135,29 @@ void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer*
+ 
+     bool needs_flush{};
+     if (bounded) {
+-#if defined(GOW125_TEST_SPARSE_COPY)
+-        needs_flush = Gow125::CopyConflict(
+-            copies, IsBufferAccessed(src, src_min, src_max - src_min),
+-            [&](const auto& c) { return IsBufferAccessed(src, c.srcOffset, c.size); }) ||
+-            Gow125::CopyConflict(
+-                copies, IsBufferAccessed(dst, dst_min, dst_max - dst_min, true),
+-                [&](const auto& c) { return IsBufferAccessed(dst, c.dstOffset, c.size, true); });
+-#else
+-        needs_flush = IsBufferAccessed(src, src_min, src_max - src_min) ||
+-                      IsBufferAccessed(dst, dst_min, dst_max - dst_min, true);
+-#endif
++        // Reject false RAW/WAR/WAW dependencies on padding only. Keep the
++        // original bounding access registrations below. Costs at most 16
++        // exact probes per side and only on a positive, sparse broad phase.
++        static const bool exact156 = !std::getenv("GOW156_NO_SPARSE");
++        bool avoided156 = false;
++        const auto conflict = [&](const auto* buffer, u64 first, u64 end, bool write) {
++            if (!IsBufferAccessed(buffer, first, end-first, write)) return false;
++            if (!exact156 || copies.size()>16 || src==dst) return true;
++            u64 used=0;
++            for (const auto& c:copies) used += c.size;
++            if (used >= end-first) return true;
++            const bool hit = Gow125::CopyConflict(copies, true, [&](const auto& c) {
++                return IsBufferAccessed(buffer, write ? c.dstOffset : c.srcOffset, c.size, write);
++            });
++            if (!hit) avoided156 = true;
++            return hit;
++        };
++        needs_flush = conflict(src,src_min,src_max,false) || conflict(dst,dst_min,dst_max,true);
++        if (!needs_flush && avoided156) {
++            static thread_local u64 saved156{};
++            if ((++saved156 & 4095u) == 1)
++                std::fprintf(stderr,"GOW156 sparseFlushesAvoided=%llu\n",(unsigned long long)saved156);
++        }
+     } else {
+         for (const auto& copy : copies) {
+             if (needs_flush) break;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+index 7faa329..a0f6a31 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+@@ -180,6 +180,12 @@ void StagingBufferPool::TickFrame() {
+         for (const auto& cache : large_caches)
+             for (const auto& entry : cache) bytes += entry.buffer->SizeBytes();
+         reclaim138 = profile.reclaim(reclaim138, bytes);
++        // Do not shorten idle times for a one-off burst or while only
++        // hysteresis keeps reclamation active. Retain all upload floors.
++        static const bool enable156 = !std::getenv("GOW156_NO_PRESSURE");
++        const bool high = enable156 && profile.reclaim(false,bytes);
++        highSamples156 = high ? std::min(8u,highSamples156+1) : 0;
++        pressure156 = highSamples156 == 8;
+     }
+     const bool trim = Gow118::enabled() &&
+                       (reclaim138 || Gow118::trim.load(std::memory_order_relaxed));
+@@ -193,6 +199,10 @@ void StagingBufferPool::TickFrame() {
+         for (auto& cache : large_caches) {
+             TrimLarge(cache, trim);
+         }
++        if (trim && frame % 512 == 0) {
++            std::fprintf(stderr,"GOW156 staging sustained=%d acceleratedMiB=%llu\n",
++                int(pressure156),(unsigned long long)(accelerated156 >> 20));
++        }
+     }
+     // At low FPS a frame-only timeout can retain idle allocations for
+     // minutes. Never add destruction to the normal maintenance frame.
+@@ -221,13 +231,16 @@ void StagingBufferPool::TrimRing(Ring& ring, bool trim) {
+     // Reclaim only excess blocks after sustained pressure. Preserve the
+     // configured floor, completed tick check and bounded destruction rate.
+     const auto idle = trim ? (ring.blocks.size() > floor + 8 ? 240u : 480u) : RING_IDLE_FRAMES;
++    const bool excess = trim && pressure156 && ring.blocks.size() > floor + 8;
+     auto& blocks = ring.blocks;
+     for (size_t i = blocks.size(); i-- > 0;) {
+         const Block& block = blocks[i];
+-        if (blocks.size() <= floor || frame - block.last_used_frame < idle ||
++        if (blocks.size() <= floor || (trim && i==ring.current) ||
++            frame - block.last_used_frame < (excess ? 160u : idle) ||
+             !scheduler.IsFree(block.buffer->LastTick())) {
+             continue;
+         }
++        if (excess && frame-block.last_used_frame < idle) accelerated156 += BLOCK_SIZE;
+         blocks.erase(blocks.begin() + i);
+         if (i < ring.current) {
+             --ring.current;
+@@ -246,13 +259,23 @@ void StagingBufferPool::TrimRing(Ring& ring, bool trim) {
+ 
+ void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, bool trim) {
+     if (trim) {
+-        for (auto it = cache.begin(); it != cache.end(); ++it) {
+-            const auto age138 = it->buffer->SizeBytes() >= (32ull << 20) ? 360u : 720u;
+-            if (it->held || frame - it->last_used_frame < age138 || !scheduler.IsFree(it->tick))
+-                continue;
+-            trimmed += it->buffer->SizeBytes();
+-            cache.erase(it);
+-            break;
++        auto best=cache.end();
++        for (auto it=cache.begin(); it!=cache.end(); ++it) {
++            const bool big = it->buffer->SizeBytes() >= (32ull << 20);
++            const auto age = frame - it->last_used_frame;
++            const auto normal = big ? 360u : 720u;
++            if (it->held || age < (pressure156 ? normal*2/3 : normal)) continue;
++            if (best!=cache.end() && best->last_used_frame <= it->last_used_frame) continue;
++            if (!scheduler.IsFree(it->tick)) continue;
++            best=it;
++            if (!pressure156) break;
++        }
++        if (best!=cache.end()) {
++            const auto bytes=best->buffer->SizeBytes();
++            if (frame-best->last_used_frame < (bytes >= (32ull<<20) ? 360u : 720u))
++                accelerated156 += bytes;
++            trimmed += bytes;
++            cache.erase(best);
+         }
+         return;
+     }
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.h b/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.h
+index 358c798..6b2163a 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.h
+@@ -92,6 +92,9 @@ private:
+     u64 trimmed = 0;
+     u64 cold_reuses146 = 0;
+     bool reclaim138 = false;
++    bool pressure156 = false;
++    unsigned highSamples156{};
++    u64 accelerated156{};
+ };
+ 
+ } // namespace Vulkan
