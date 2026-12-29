@@ -376,11 +376,13 @@ fi
 # Detect the merged title before any game-specific version check or WAD tooling.
 title_profile=$("$python" "$base/scripts/tlou2.py" "$game")
 launch_title="God of War (2018)"
-unset DAEDALUS_TLOU2_LIGHTS
+unset DAEDALUS_TLOU2_LIGHTS DAEDALUS_TLOU2_GPU
 if [ "$title_profile" = mobile ] || [ "$title_profile" = workers ] || [ "$title_profile" = native ]; then
     launch_title="The Last of Us Part II"
     out="$base/out-tlou2"
-    export GOW3_GPU_USER_DIR="$out/gpu" MESA_SHADER_CACHE_DIR="$out/mesa"
+    export DAEDALUS_TLOU2_GPU=1
+    # Compiled shaders from the first profile still read the fog metadata buffer.
+    export GOW3_GPU_USER_DIR="$out/gpu-r2" MESA_SHADER_CACHE_DIR="$out/mesa-r2"
     mkdir -p "$GOW3_GPU_USER_DIR" "$MESA_SHADER_CACHE_DIR"
     mkdir -p "$out"
     profile59=0

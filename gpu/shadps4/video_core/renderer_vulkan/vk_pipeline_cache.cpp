@@ -18,6 +18,7 @@
 #include "gow3_threads.h"
 
 #include "common/hash.h"
+#include "shader_recompiler/tlou2_gpu.h"
 #include "common/thread.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
@@ -1067,6 +1068,11 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
             continue;
         }
 
+        if (Shader::Tlou2::Enabled() &&
+            LiverpoolToVK::TrySurfaceFormat(col_buf.GetDataFmt(), col_buf.GetNumberFmt()) ==
+                vk::Format::eUndefined) {
+            return false;
+        }
         // Fill color target information
         auto& color_buffer = key.color_buffers[cb];
         color_buffer.data_format = col_buf.GetDataFmt();
@@ -1316,8 +1322,11 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
             ASSERT_MSG(vertex_binding < MaxVertexBufferCount,
                        "Vertex attribute binding count exceeded limit: {} >= {}", vertex_binding,
                        MaxVertexBufferCount);
-            key.vertex_buffer_formats[vertex_binding++] =
-                Vulkan::LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
+            const auto format = Shader::Tlou2::Enabled()
+                ? LiverpoolToVK::TrySurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt())
+                : LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
+            if (Shader::Tlou2::Enabled() && format == vk::Format::eUndefined) return false;
+            key.vertex_buffer_formats[vertex_binding++] = format;
         }
     }
 

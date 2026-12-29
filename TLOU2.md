@@ -16,3 +16,13 @@ The merged game directory determines the title and version. TLOU2 skips the GOW 
 The reference is [Bachata S4 v0.2.8](https://github.com/JICA98/Bachata-S4/releases/tag/v0.2.8), including TheLastOfUsPartII_Resolution720.xml, the Mobile 720p preset and the behavior of ApplyLastOfUs2JobWorkerSleep and GetTableSharp. This is an independent adaptation to Daedalus. The release source revision 6196df92e was unavailable for a source comparison. Memory accounting follows the public [ARM64 core](https://github.com/zenithblue-oss/shadps4-arm64/tree/be6bc2e9c60799e071dd2fafa6216e8d80ec619c). Integer comparison dispatch extends the existing Daedalus translator.
 
 Run `bash tests/tlou2/check.sh .` from the repository root on Linux with Python 3, GCC and C++20. The suite uses synthetic images, memory maps, flag combinations and a CPU model of shader comparisons. It cannot validate Android execution. Before distribution, check the actual imports, memory budget, applied group counts, first frame and lighting on device.
+
+## R2 GPU compatibility
+
+The Bionic launcher selects DAEDALUS_TLOU2_GPU and fresh gpu-r2 and mesa-r2 caches for the TLOU2 profile. The reference APK is Bachata S4 v0.2.8 (SHA-256 484c11d66e236a62b2e88e9c6013bd4eaa50dcf1793ad62594aad9bfadab3b9f).
+
+- The fog shader matches the upper hash word 0x68c5b04e. Before resource tracking, replace its scalar U32, scalar F32 and formatted F32 buffer reads with the full-range HTile encoding 0xfffc000f. The formatted vector has zeroes in the remaining lanes. HTile fills use the same encoding throughout this profile.
+- The list guard matches the lower hash word 0x4418b57b. Skip that compute dispatch only with at least two user words and a captured word 16 above 128.
+- Reject unsupported color and vertex formats. The Daedalus draw path also keeps a copy of the checked vertex descriptors through recording and uses the runtime fault handler for indirect descriptor loads. Rejected work can cause missing geometry or effects. Check those cases on device.
+
+Run `bash tests/tlou2/check_gpu.sh` on Linux with GCC 14, the GPU dependencies and initialized submodules. Pass extra include paths as absolute -I arguments. Set FMT_SOURCE to the absolute path of fmt/src/format.cc to build fmt from source. The harness uses the real IR and vertex fetch code with both profile states. On Linux x86-64 it also tests an inaccessible descriptor page. It does not execute Vulkan or verify which shader variants the game submits.

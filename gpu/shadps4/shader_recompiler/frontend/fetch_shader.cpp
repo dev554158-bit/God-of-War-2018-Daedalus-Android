@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstring>
+#include "shader_recompiler/frontend/tlou2_vertex.h"
 #include <unordered_map>
 #include <vector>
 #include "gow3_toggles.h"
@@ -25,7 +26,12 @@ AmdGpu::Buffer VertexAttribute::GetSharp(const Shader::Info& info) const noexcep
         }
         UNREACHABLE_MSG("Fetch attribute missing from compiler snapshot");
     }
-    auto buffer = info.ReadUdReg<AmdGpu::Buffer>(sgpr_base, dword_offset);
+    AmdGpu::Buffer buffer{};
+    if (Tlou2::Enabled()) {
+        if (!Tlou2::ReadVertex(info, sgpr_base, dword_offset, buffer)) return {};
+    } else {
+        buffer = info.ReadUdReg<AmdGpu::Buffer>(sgpr_base, dword_offset);
+    }
     buffer.base_address += inst_offset;
     if (data_format) {
         buffer.data_format = data_format;

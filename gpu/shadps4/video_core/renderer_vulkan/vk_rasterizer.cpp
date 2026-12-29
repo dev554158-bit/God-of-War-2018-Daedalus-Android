@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include "shader_recompiler/frontend/tlou2_vertex.h"
 #include <xxhash.h>
 #include <chrono>
 #include "gow_flash_scan.h"
@@ -1316,6 +1317,15 @@ bool Rasterizer::FilterDrawPasses() const {
     return !(depth_copy || stencil_copy);
 }
 
+static bool CheckTLOU2Inputs(const GraphicsPipeline& pipeline, Shader::Tlou2::VertexScope& scope) {
+    if (!Shader::Tlou2::Enabled() || !pipeline.GetFetchShader()) return true;
+    const auto& vs = pipeline.GetStage(Shader::SwStage::Vertex);
+    return scope.Capture(vs, *pipeline.GetFetchShader(), [](const AmdGpu::Buffer& buffer) {
+        return LiverpoolToVK::TrySurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()) !=
+               vk::Format::eUndefined;
+    });
+}
+
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* prepared) {
     RENDERER_TRACE;
     Gow3Stats::draws.fetch_add(1, std::memory_order_relaxed);
@@ -1363,6 +1373,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         scheduler.PopPendingOperations();
     }
     const auto& regs = Regs();
+    Shader::Tlou2::VertexScope tlou2_inputs;
+    if (!CheckTLOU2Inputs(*pipeline, tlou2_inputs)) return;
     // gow3: the pass copying a finished frame to a display buffer; the previous draw's
     // target is that frame.
     if (camera_motion->Enabled() && regs.color_buffers[0] &&
@@ -1643,6 +1655,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         FrameCapture::Poll();
         scheduler.PopPendingOperations();
     }
+    Shader::Tlou2::VertexScope tlou2_inputs;
+    if (!CheckTLOU2Inputs(*pipeline, tlou2_inputs)) return;
     const VAddr count_address = indirect.count;
     const u32 stride = indirect.stride;
     const u32 max_count = indirect.max_count;
@@ -2126,6 +2140,16 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         return false;
     }
 
+    if (pipeline->IsCompute() && Shader::Tlou2::Enabled()) {
+        const auto& cs = pipeline->GetStage(Shader::SwStage::Compute);
+        if (Shader::Tlou2::InvalidList(cs.pgm_hash, cs.UserData().size(), cs.FlatUserData())) {
+            static std::atomic<unsigned> rejected{};
+            if (rejected.fetch_add(1, std::memory_order_relaxed) < 4)
+                std::fprintf(stderr, "TLOU2: skipped invalid compute list length=%u\n",
+                             cs.FlatUserData()[16]);
+            return false;
+        }
+    }
     set_write_index = 0;
     set_writes.clear();
     buffer_infos.clear();
@@ -2362,7 +2386,8 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     // Inputs a draw-preparation worker read from the same registers and (verified) user data.
     const auto& fetch = pipeline->GetFetchShader();
     const PreparedVertexInputs* ready =
-        prepared && prepared->vertex.valid && instance.IsVertexInputDynamicState() && fetch &&
+        !Shader::Tlou2::Enabled() && prepared && prepared->vertex.valid &&
+        instance.IsVertexInputDynamicState() && fetch &&
                 fetch->attributes.size() == prepared->vertex.count && !FrameCapture::Active() &&
                 !Gow3Toggle::Disabled(Gow3Toggle::PreparedResources)
             ? &prepared->vertex
