@@ -10,6 +10,8 @@
 #include "common/div_ceil.h"
 #include "common/hash.h"
 #include "common/scope_exit.h"
+#include "shader_recompiler/tlou2_gpu.h"
+#include "video_core/texture_cache/tlou2_htile.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -721,6 +723,9 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         // When creating a depth buffer through overlap resolution don't clear it on first use.
         new_image.info.meta_info.htile_clear_mask = 0;
         runtime.CopyColorAndDepth(&cache_image, &new_image);
+        if (Shader::Tlou2::Enabled()) {
+            Tlou2::TransferHtile(cache_image, new_image, surface_metas);
+        }
 
         // Free the cache image.
         FreeImage(cache_image_id);
@@ -1011,6 +1016,9 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
 
     RefreshImage(new_image);
     runtime.CopyImage(&src_image, &new_image);
+    if (Shader::Tlou2::Enabled()) {
+        Tlou2::TransferHtile(src_image, new_image, surface_metas);
+    }
 
     if (src_image.binding.is_bound || src_image.binding.is_target) {
         src_image.binding.needs_rebind = 1u;
@@ -1300,6 +1308,11 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
 
     // Register meta data for this depth buffer
     if (desc.info.meta_info.htile_addr) {
+        const auto previous = image.info.meta_info.htile_addr;
+        if (Shader::Tlou2::Enabled() && previous && previous != desc.info.meta_info.htile_addr) {
+            ReleaseMeta(previous, image.image_uid);
+            image.info.meta_info.htile_clear_mask = desc.info.meta_info.htile_clear_mask;
+        }
         RegisterMeta(desc.info.meta_info.htile_addr,
                               MetaDataInfo{.type = MetaType::HTile,
                                            .clear_mask = image.info.meta_info.htile_clear_mask, .owner_uid = image.image_uid});

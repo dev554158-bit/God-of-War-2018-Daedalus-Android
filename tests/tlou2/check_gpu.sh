@@ -11,3 +11,6 @@ trap 'rm -rf "$tmp"' EXIT
     shim/common/{assert,logging/log}.cpp "${FMT_SOURCE:--lfmt}" -Wl,--gc-sections -o "$tmp/test"
 DAEDALUS_TLOU2_GPU=0 "$tmp/test"
 DAEDALUS_TLOU2_GPU=1 "$tmp/test" active
+"${CXX:-c++}" -std=c++23 -O2 -Ishadps4 "$@" -UNDEBUG ../tests/tlou2/htile.cpp -o "$tmp/htile"
+"$tmp/htile"
+echo "HTile ownership OK"

@@ -26,3 +26,7 @@ The Bionic launcher selects DAEDALUS_TLOU2_GPU and fresh gpu-r2 and mesa-r2 cach
 - Reject unsupported color and vertex formats. The Daedalus draw path also keeps a copy of the checked vertex descriptors through recording and uses the runtime fault handler for indirect descriptor loads. Rejected work can cause missing geometry or effects. Check those cases on device.
 
 Run `bash tests/tlou2/check_gpu.sh` on Linux with GCC 14, the GPU dependencies and initialized submodules. Pass extra include paths as absolute -I arguments. Set FMT_SOURCE to the absolute path of fmt/src/format.cc to build fmt from source. The harness uses the real IR and vertex fetch code with both profile states. On Linux x86-64 it also tests an inaccessible descriptor page. It does not execute Vulkan or verify which shader variants the game submits.
+
+## R3 depth metadata
+
+Bachata's HandOverHtileMeta preserves HTile ownership during an alias swap. In Daedalus the TLOU2 profile transfers the live slice mask and ownership after a depth overlap copy or image expansion, before the old image is freed. The guest image address must match, the destination HTile address must match or be unset, and the source must still own the record. Rebinding to a different HTile address releases the previous owned record. The GPU suite tests the transfer using a robin map, including conflicting addresses, stale owners and partially cleared slices. Device validation still needs a scene that reuses depth memory.
