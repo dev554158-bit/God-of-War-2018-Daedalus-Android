@@ -20,7 +20,7 @@
     <string name="hud_compact">Compacto</string>
     <string name="hud_full">Completo</string>
     <string name="hud_only">Solo FPS</string>
-    <string name="nordic_credit">ARM64 · Bionic · Vulkan · R5</string>
+    <string name="nordic_credit">ARM64 · Bionic · Vulkan</string>
     <string name="gow_ubo_vertex">Vértices</string>
     <string name="gow_ubo_both">Vértices y fragmentos</string>
     <string name="gow_ubo_desc">Usa búferes uniformes en shaders compatibles. Reinicia para cambiar de caché.</string>

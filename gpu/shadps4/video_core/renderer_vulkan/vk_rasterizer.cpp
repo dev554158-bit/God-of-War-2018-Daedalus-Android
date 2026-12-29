@@ -2620,7 +2620,8 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
         for (const auto& desc : info.buffers) {
             const VAddr address = desc.GetSharp(info).base_address;
             if (!desc.IsSpecial() && desc.is_written && texture_cache.ClearMeta(address)) {
-                // Assume all slices were updates
+                // TLOU2 also needs the shader writes. Track every target and keep the dispatch.
+                if (Shader::Tlou2::Enabled()) continue;
                 LOG_TRACE(Render_Vulkan, "Metadata update skipped");
                 return true;
             }

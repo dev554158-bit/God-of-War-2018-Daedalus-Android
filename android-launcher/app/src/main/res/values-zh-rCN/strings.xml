@@ -180,7 +180,7 @@
     <string name="hud_compact">精简</string>
     <string name="hud_full">完整</string>
     <string name="hud_only">仅 FPS</string>
-    <string name="nordic_credit">ARM64 · Bionic · Vulkan · R5</string>
+    <string name="nordic_credit">ARM64 · Bionic · Vulkan</string>
     <string name="gow_ubo_vertex">顶点</string>
     <string name="gow_ubo_both">顶点和片段</string>
     <string name="gow_ubo_desc">为兼容的着色器使用统一缓冲区。重启后切换缓存。</string>

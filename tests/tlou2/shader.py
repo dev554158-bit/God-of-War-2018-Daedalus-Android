@@ -64,3 +64,53 @@ with tempfile.TemporaryDirectory() as tmp:
     exe=tmp+'/shader'
     subprocess.run(['c++','-std=c++20','-O2','-x','c++','-','-o',exe],text=True,input=cpp,check=True)
     subprocess.run([exe],check=True)
+
+# Exercise the real decision with two metadata outputs and a non-metadata buffer.
+raster=(root.parent.parent/'video_core/renderer_vulkan/vk_rasterizer.cpp').read_text()
+body=raster.split('bool Rasterizer::IsComputeMetaClear',1)[1].split('\n}',1)[0]
+test=r"""
+#include <cassert>
+#include <vector>
+#include "shader_recompiler/tlou2_gpu.h"
+namespace Shader { enum class SwStage { Compute }; }
+using VAddr=unsigned long;
+struct Info;
+struct Desc {
+    VAddr base_address;
+    bool is_written=true;
+    bool IsSpecial() const {return false;}
+    Desc GetSharp(const Info&) const {return *this;}
+};
+struct Info {std::vector<Desc> buffers; bool has_bitwise_xor=false;};
+struct Pipeline {
+    Info info;
+    bool IsCompute() const {return true;}
+    const Info& GetStage(Shader::SwStage) const {return info;}
+};
+struct {
+    int hits=0;
+    bool IsMeta(VAddr a){return a==1||a==2;}
+    bool ClearMeta(VAddr a){if(!IsMeta(a)) return false; ++hits; return true;}
+} texture_cache;
+#define LOG_TRACE(...)
+bool skip""" + body + r"""
+}
+int main(int argc,char**) {
+    Pipeline p{{{{3},{1},{2}}}};
+    bool active=argc>1;
+    assert(skip(&p)==!active);
+    assert(texture_cache.hits==(active?2:1));
+    texture_cache.hits=0;
+    p.info.buffers[2].is_written=false;
+    assert(!skip(&p) && !texture_cache.hits);
+    p.info.buffers[2].is_written=true;
+    p.info.has_bitwise_xor=true;
+    assert(!skip(&p) && !texture_cache.hits);
+}
+"""
+import os
+with tempfile.TemporaryDirectory() as folder:
+    exe=Path(folder)/'metadata'
+    subprocess.run(['c++','-std=c++20','-I'+str(root.parent.parent),'-x','c++','-','-o',exe],input=test,text=True,check=True)
+    for mode in ('0','1'):
+        subprocess.run([exe]+(['active'] if mode=='1' else []),env=dict(os.environ,DAEDALUS_TLOU2_GPU=mode),check=True)

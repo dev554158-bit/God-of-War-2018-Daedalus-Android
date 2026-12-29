@@ -283,7 +283,7 @@
     <string name="hud_compact">Compact</string>
     <string name="hud_full">Full</string>
     <string name="hud_only">FPS only</string>
-    <string name="nordic_credit">ARM64 · Bionic · Vulkan · R5</string>
+    <string name="nordic_credit">ARM64 · Bionic · Vulkan</string>
     <string name="display_mode">Screen mode</string>
     <string name="normal_aspect">Normal · 16:9</string>
     <string name="driver_remove">Remove</string>

@@ -45,3 +45,8 @@ This is independent of linear image downloads. Daedalus handles a CPU read fault
 through PageManager, Rasterizer::ReadMemory and BufferCache::ReadMemory. Confirm
 GPU completion, stalls and first frame on a device. Audio3D and Vdecsw imports
 remain unresolved and may stop execution if called.
+
+The reference meta_write_run path also updates metadata clear state without
+consuming the dispatch. R6 keeps that compute work for TLOU2 and visits every
+written metadata target. The CPU harness checks both profile states, two
+outputs, metadata reads and the existing XOR exclusion.
