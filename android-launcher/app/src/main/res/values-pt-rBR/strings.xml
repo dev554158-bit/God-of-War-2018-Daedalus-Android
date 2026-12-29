@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">God of War (2018) — Daedalus Fork</string>
+    <string name="app_name">TLOU2 Daedalus — Daedalus Fork</string>
     <string name="gow2018_title">GOD OF WAR (2018)</string>
     <string name="title_remastered">2018</string>
     <string name="launch_button">JOGAR</string>
@@ -16,7 +16,7 @@
     <string name="game_folder_hint">Toque para escolher outra pasta</string>
     <string name="update_folder_label">Pasta da atualização</string>
     <string name="update_folder_not_set">Não definida (usar apenas o jogo base)</string>
-    <string name="update_folder_description">Opcional: pasta da atualização, como CUSA07408-patch. Aplicada sobre o jogo ao iniciar.</string>
+    <string name="update_folder_description">Opcional: pasta da atualização, como CUSA07820-patch. Aplicada sobre o jogo ao iniciar.</string>
     <string name="change_button">ALTERAR  ›</string>
     <string name="launch_parameters_footer">As alterações são salvas imediatamente e aplicadas na próxima abertura do jogo.</string>
     <string name="param_group_display">IMAGEM</string>
@@ -70,7 +70,7 @@
     <string name="param_desc_vsync">Sincroniza os quadros do jogo com a tela para evitar cortes na imagem.</string>
     <string name="param_desc_frames_queued">Quantidade de quadros preparados antecipadamente. Menos quadros reduzem a latência; mais quadros podem melhorar a fluidez.</string>
     <string name="param_desc_free_camera">Permite mover a câmera livremente pelo cenário para explorar e testar.</string>
-    <string name="about_title">God of War (2018)</string>
+    <string name="about_title">TLOU2 Daedalus</string>
     <string name="about_version_fmt">Versão %1$s</string>
     <string name="about_description">Port independente da Daedalus para Android. O jogo é executado no aparelho em ARM64 com gráficos Vulkan. Use os arquivos da sua própria cópia do jogo.</string>
     <string name="about_third_party_licenses">Licenças de terceiros</string>
@@ -107,7 +107,7 @@
     <string name="github_issue_description">Relate bugs, falhas ou sugestões na página de issues.</string>
     <string name="github_open">ABRIR</string>
     <string name="mods_title">MODS E PATCHES</string>
-    <string name="mods_description">Gerencie modificações de arquivos e patches shadPS4 para God of War (2018).</string>
+    <string name="mods_description">Gerencie modificações de arquivos e patches shadPS4 para TLOU2 Daedalus.</string>
     <string name="mods_empty_title">NENHUM MOD INSTALADO</string>
     <string name="mods_empty_description">Seus mods e patches aparecerão aqui.</string>
     <string name="no_file_picker_fmt">Nenhum seletor de arquivos disponível (%1$s).</string>
@@ -130,11 +130,11 @@
     <string name="save_archive_unsafe_path_fmt">O arquivo contém um caminho inseguro: %1$s</string>
     <string name="save_archive_duplicate_fmt">O arquivo contém um caminho duplicado: %1$s</string>
     <string name="save_archive_wrong_layout_fmt">A estrutura do arquivo não corresponde a saves: %1$s</string>
-    <string name="save_archive_title_fmt">O título não corresponde a God of War (2018) (%2$s): %1$s</string>
+    <string name="save_archive_title_fmt">O título não corresponde a TLOU2 Daedalus (%2$s): %1$s</string>
     <string name="storage_permission_title">Permissão de armazenamento necessária</string>
-    <string name="storage_permission_message">God of War (2018) precisa de acesso ao armazenamento para ler a pasta do jogo.</string>
-    <string name="not_a_game_folder">Não é uma pasta de God of War (2018)</string>
-    <string name="not_a_game_update_folder">Não é uma pasta de atualização de God of War (2018)</string>
+    <string name="storage_permission_message">TLOU2 Daedalus precisa de acesso ao armazenamento para ler a pasta do jogo.</string>
+    <string name="not_a_game_folder">Não é uma pasta de TLOU2 Daedalus</string>
+    <string name="not_a_game_update_folder">Não é uma pasta de atualização de TLOU2 Daedalus</string>
     <string name="choose_again">Escolher novamente</string>
     <string name="no_eboot">O local não contém eboot.bin.</string>
     <string name="no_eboot_path_fmt">%1$s não contém eboot.bin.</string>
@@ -143,8 +143,8 @@
     <string name="folder_eyebrow_update">ATUALIZAÇÃO DO JOGO</string>
     <string name="folder_title_game">Escolha a pasta do jogo</string>
     <string name="folder_title_update">Escolha a pasta da atualização</string>
-    <string name="folder_message_update">Opcional: pasta da atualização, como CUSA07408-patch. Seus arquivos são sobrepostos ao jogo ao iniciar, sem modificar o jogo base.</string>
-    <string name="folder_message_game">Selecione a pasta extraída de God of War (2018), como CUSA07408, CUSA07410, CUSA07411 ou CUSA07412, ou a pasta que a contém. A pasta do jogo deve conter eboot.bin.</string>
+    <string name="folder_message_update">Opcional: pasta da atualização, como CUSA07820-patch. Seus arquivos são sobrepostos ao jogo ao iniciar, sem modificar o jogo base.</string>
+    <string name="folder_message_game">Selecione a pasta extraída de TLOU2 Daedalus, como CUSA07820, CUSA10249, CUSA13986 ou CUSA14006, ou a pasta que a contém. A pasta do jogo deve conter eboot.bin.</string>
     <string name="folder_current_selection_fmt">\n\nSeleção atual:\n%1$s</string>
     <string name="folder_choose_update">ESCOLHER PASTA DA ATUALIZAÇÃO</string>
     <string name="folder_choose_game">ESCOLHER PASTA DO JOGO</string>
@@ -152,7 +152,7 @@
     <string name="language_pt">Português (Brasil)</string>
     <string name="pkg_install">Instalar PKG</string>
     <string name="pkg_update">Instalar atualização PKG</string>
-    <string name="setup_title">Configurar God of War (2018)</string>
+    <string name="setup_title">Configurar TLOU2 Daedalus</string>
     <string name="setup_message">Escolha o PKG do jogo e a pasta onde o app criará GOW 18. Depois, você poderá instalar a atualização. Se o jogo já foi extraído, selecione a pasta dele.</string>
     <string name="setup_folder">Selecionar pasta</string>
     <string name="param_group_fps">HUD DE FPS</string>

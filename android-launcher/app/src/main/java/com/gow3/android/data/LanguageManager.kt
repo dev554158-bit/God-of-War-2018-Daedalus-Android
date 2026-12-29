@@ -54,7 +54,7 @@ internal object LanguageManager {
         val update = prefs.getString("update_dir",null)
         return when (resolve(context).language) {
             PT -> GameSfo.portugueseLanguage(base,update)
-            ES -> if (GameSfo.title(base) == "CUSA07408") "20" else "3"
+            ES -> if (GameSfo.title(base) == "CUSA07820") "20" else "3"
             ZH -> "11"
             else -> "1"
         }

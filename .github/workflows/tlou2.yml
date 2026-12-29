@@ -1,0 +1,98 @@
+name: TLOU2 Android test
+
+on:
+  push:
+    branches: [tlou2-android]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: bionic-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/tlou2-android' && !contains(github.event.head_commit.message, '[presets]') && !contains(github.event.head_commit.message, '[ui-test]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      GOW3_JOBS: '2'
+      GOW3_BUILD_TOOLS: '36.0.0'
+      GOW3_BIONIC_DRIVER_ZIP: tools/android/bionic/drivers/Turnip_V41_GOW2018_R73.zip
+      GOW3_BIONIC_DRIVER_MANIFEST: tools/android/bionic/driver.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;29.0.14206865'
+      - uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          targets: aarch64-linux-android
+      - name: TLOU2 compatibility tests
+        run: |
+          bash tests/tlou2/check.sh .
+          bash tools/android/bionic/build_prepare.sh host
+          python -m unittest discover -s tests -p 'test_bionic_prepare.py'
+      - name: Fetch native dependencies
+        run: git submodule update --init --recursive --jobs 4
+      - name: Build Android Python
+        run: GOW3_NDK="$ANDROID_HOME/ndk/29.0.14206865" bash tools/android/bionic/build_python.sh
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: ci/environment.yml
+          cache-environment: true
+          init-shell: bash
+      - name: Host headers and native tools
+        shell: bash -el {0}
+        run: |
+          bash ci/setup-deps.sh "$CONDA_PREFIX"
+          echo "GOW3_BIONIC_HEADERS=$CONDA_PREFIX" >> "$GITHUB_ENV"
+          echo "GOW3_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .local-deps/android/bionic-prefix
+            .local-deps/android/bionic-src
+          key: gow2018-deps-ndk29-v1-${{ hashFiles('tools/android/bionic/build_deps.sh', 'ci/environment.yml', 'ci/setup-deps.sh') }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/gow2018-ccache
+          key: tlou2-ndk29-${{ github.sha }}
+          restore-keys: |
+            tlou2-ndk29-
+            gow2018-objects-ndk29-v2-
+            gow2018-objects-ndk29-v1-
+      - name: Build changed renderer or full runtime
+        shell: bash -el {0}
+        run: |
+          if command -v ccache || (sudo apt-get update -qq && sudo apt-get install -y ccache); then
+            export CCACHE_DIR="$HOME/.cache/gow2018-ccache" CCACHE_MAXSIZE=1200M CCACHE_COMPILERCHECK=content
+            export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+          fi
+          bash tools/android/bionic/build_runtime.sh
+      - name: Package and verify test APK
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bash tools/android/bionic/build_pkg.sh
+          bash tools/android/bionic/build_apk.sh --package-only
+          cd out/release
+          mv GOW2018-Android-v0.1.0-bionic-arm64.apk TLOU2-R4-arm64.apk
+          sha256sum TLOU2-R4-arm64.apk > TLOU2-R4-arm64.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TLOU2-R4-arm64
+          path: out/release/TLOU2-R4-arm64.apk*
+          if-no-files-found: error

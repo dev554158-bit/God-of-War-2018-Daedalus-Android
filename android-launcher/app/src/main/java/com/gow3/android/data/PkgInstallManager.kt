@@ -25,7 +25,7 @@ import ro.cobrabm.fexdroid.RuntimeInstaller
 /**
  * Direct, zero-copy PKG installation.
  *
- * Base game: select a PKG and a parent for GOW 18. Updates: select a
+ * Base game: select a PKG and a parent for TLOU2. Updates: select a
  * PKG and install directly into the already selected game folder after title validation.
  * orbis-pkg-util opens the original local file and creates the unpacked files
  * inside that folder. The PKG is never duplicated; there is no staging folder
@@ -49,7 +49,7 @@ internal class PkgInstallManager(
         const val REQUEST_UPDATE_DIRECTORY = 1011
         const val REQUEST_ALL_FILES_ACCESS = 1012
         const val REQUEST_STORAGE = 1014
-        private val SUPPORTED_TITLES = setOf("CUSA07408", "CUSA07410", "CUSA07411", "CUSA07412")
+        private val SUPPORTED_TITLES = setOf("CUSA07820", "CUSA10249", "CUSA13986", "CUSA14006")
     }
 
     private data class Selection(val pkg: Uri, val update: Boolean)
@@ -269,8 +269,8 @@ internal class PkgInstallManager(
             throw IOException(localized("Original PKG unavailable: ${pkg.path}", "PKG original indisponível: ${pkg.path}"))
         if (!parent.isDirectory || !parent.canWrite())
             throw IOException(localized("No write access to the selected folder", "Sem permissão de escrita na pasta escolhida"))
-        val dest = if (update || parent.name.equals("GOW 18", ignoreCase = true)) parent
-                   else File(parent, "GOW 18")
+        val dest = if (update || parent.name.equals("TLOU2", ignoreCase = true)) parent
+                   else File(parent, "TLOU2")
         if (dest.canonicalFile != dest.absoluteFile)
             throw IOException(localized("Invalid destination", "Destino inválido"))
         val base = preferences.getString("game_dir", null)?.let(::File)
@@ -313,11 +313,11 @@ internal class PkgInstallManager(
         // A parent may contain other games or the original PKG.
         val created = !update && !dest.exists()
         if (created && !dest.mkdir())
-            throw IOException(localized("Cannot create GOW 18", "Não foi possível criar GOW 18"))
+            throw IOException(localized("Cannot create TLOU2", "Não foi possível criar TLOU2"))
         if (!update && (dest.canonicalFile != dest.absoluteFile || !dest.canWrite() ||
                 dest.list()?.isEmpty() != true))
-            throw IOException(localized("GOW 18 is occupied or inaccessible. Select the existing game or another location.",
-                "GOW 18 já contém arquivos ou está inacessível. Selecione o jogo existente ou outro local."))
+            throw IOException(localized("TLOU2 is occupied or inaccessible. Select the existing game or another location.",
+                "TLOU2 já contém arquivos ou está inacessível. Selecione o jogo existente ou outro local."))
 
         // After title validation, update files replace their counterparts in
         // the selected game folder. The base files absent from the PKG remain.
@@ -342,17 +342,14 @@ internal class PkgInstallManager(
         if (!edit.commit())
             throw IOException(localized("Content extracted, but the folder could not be selected", "Conteúdo extraído, mas não foi possível selecionar a pasta"))
         val version = ParamSfoTitle.readVersion(File(dest, "sce_sys/param.sfo"))
-        val supported = if (title == "CUSA07410") "1.35 / 1.36" else "1.35"
+        val supported = "1.09"
         val note = when {
-            title == "CUSA07410" && version in listOf("01.36", "1.36") -> localized(
-                "1.36 installed. The executable and patch locations will be checked at launch.",
-                "1.36 instalada. O executável e os endereços dos patches serão verificados ao iniciar.")
             version in listOf("01.00", "1.00") -> localized(
                 "Base 1.00 installed. Install update $supported for $title before playing.",
                 "Base 1.00 instalada. Instale a atualização $supported de $title antes de jogar.")
-            version in listOf("01.35", "1.35") -> localized(
-                "1.35 installed. Patches will be checked at launch.",
-                "1.35 instalada. Os patches serão verificados ao iniciar.")
+            version in listOf("01.09", "1.09") -> localized(
+                "1.09 installed. Patches will be checked at launch.",
+                "1.09 instalada. Os patches serão verificados ao iniciar.")
             else -> localized("Check the version. Supported update: $supported.",
                 "Confira a versão. Update compatível: $supported.")
         }

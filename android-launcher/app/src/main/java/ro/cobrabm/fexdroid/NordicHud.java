@@ -78,7 +78,7 @@ final class NordicHud extends View {
                 return value;
             }
             @Override public void run(){
-                long frames="com.daedalus.gow2018".equals(getContext().getPackageName())?Gow3Present.framesIfLoaded():DisplayBridge.directFrames(),now=SystemClock.elapsedRealtime();
+                long frames="com.daedalus.tlou2".equals(getContext().getPackageName())?Gow3Present.framesIfLoaded():DisplayBridge.directFrames(),now=SystemClock.elapsedRealtime();
                 final int f=last<0||last>frames||now<=stamp?-1:Math.round(1000f*(frames-last)/(now-stamp));
                 last=frames;stamp=now;
                 int c=-1,g=-1,r=-1;String t="—";

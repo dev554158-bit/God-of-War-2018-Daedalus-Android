@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">God of War (2018) — Daedalus Fork</string>
+    <string name="app_name">TLOU2 Daedalus — Daedalus Fork</string>
 
     <!-- 品牌与关键动作按钮：双语同值，不翻译 -->
     <string name="gow2018_title">GOD OF WAR (2018)</string>
@@ -24,7 +24,7 @@
     <string name="game_folder_hint">Tap to choose a different folder</string>
     <string name="update_folder_label">Update folder</string>
     <string name="update_folder_not_set">Not set (use the game folder as-is)</string>
-    <string name="update_folder_description">Optional: the game\'s update (patch) folder, e.g. CUSA07408-patch. Laid over the game at start.</string>
+    <string name="update_folder_description">Optional: the game\'s update (patch) folder, e.g. CUSA07820-patch. Laid over the game at start.</string>
     <string name="change_button">CHANGE  ›</string>
     <string name="launch_parameters_footer">Changes are saved immediately and take effect at the next launch.</string>
     <string name="param_group_display">DISPLAY</string>
@@ -93,7 +93,7 @@
     <!-- 帧生成卡片 -->
 
     <!-- About 页 -->
-    <string name="about_title">God of War (2018)</string>
+    <string name="about_title">TLOU2 Daedalus</string>
     <string name="about_version_fmt">Version %1$s</string>
     <string name="about_description">An independent Android port by Daedalus. The app runs locally on ARM64 and renders with Vulkan. Supply your own game files.</string>
     <string name="about_third_party_licenses">Third-party licenses</string>
@@ -106,7 +106,7 @@
     <string name="save_data_title">SAVE DATA</string>
     <string name="saves_found">Saves found</string>
     <string name="no_saves_yet">No saves yet</string>
-    <string name="save_data_description">Back up your God of War (2018) saves to a .zip file, or restore a backup. The game\'s savedata lives in the app\'s private folder.</string>
+    <string name="save_data_description">Back up your TLOU2 Daedalus saves to a .zip file, or restore a backup. The game\'s savedata lives in the app\'s private folder.</string>
     <string name="save_export">EXPORT SAVE</string>
     <string name="save_import">IMPORT SAVE</string>
     <string name="save_import_footer">Importing replaces the current saves, but the existing ones are backed up first into the app\'s private folder.</string>
@@ -115,7 +115,7 @@
     <string name="log_runtime_logs">RUNTIME LOGS</string>
     <string name="logs_found">Logs found</string>
     <string name="no_logs_yet">No logs yet</string>
-    <string name="log_description">Export the God of War (2018) runtime logs to a .zip file for troubleshooting. The game\'s log (android-game.log) lives in the app\'s private folder.</string>
+    <string name="log_description">Export the TLOU2 Daedalus runtime logs to a .zip file for troubleshooting. The game\'s log (android-game.log) lives in the app\'s private folder.</string>
     <string name="log_export">EXPORT LOGS</string>
     <string name="log_export_footer">Exporting only reads the runtime log files; it never modifies them or grabs the system logcat.</string>
 
@@ -140,7 +140,7 @@
 
     <!-- Mods 页 -->
     <string name="mods_title">MOD &amp; PATCH</string>
-    <string name="mods_description">Manage game file mods and third-party shadPS4 patches for God of War (2018).</string>
+    <string name="mods_description">Manage game file mods and third-party shadPS4 patches for TLOU2 Daedalus.</string>
     <string name="mods_empty_title">NO MODS INSTALLED</string>
     <string name="mods_empty_description">Your mod and patch list will appear here.</string>
 
@@ -165,13 +165,13 @@
     <string name="save_archive_unsafe_path_fmt">The archive contains an unsafe path: %1$s</string>
     <string name="save_archive_duplicate_fmt">The archive contains a duplicate path: %1$s</string>
     <string name="save_archive_wrong_layout_fmt">The archive layout is not a savedata layout: %1$s</string>
-    <string name="save_archive_title_fmt">The archive title does not match God of War (2018) (%2$s): %1$s</string>
+    <string name="save_archive_title_fmt">The archive title does not match TLOU2 Daedalus (%2$s): %1$s</string>
 
     <!-- 游戏目录管理器 -->
     <string name="storage_permission_title">Storage permission required</string>
-    <string name="storage_permission_message">God of War (2018) needs storage access to read the game folder.</string>
-    <string name="not_a_game_folder">Not a God of War (2018) folder</string>
-    <string name="not_a_game_update_folder">Not a God of War (2018) update folder</string>
+    <string name="storage_permission_message">TLOU2 Daedalus needs storage access to read the game folder.</string>
+    <string name="not_a_game_folder">Not a TLOU2 Daedalus folder</string>
+    <string name="not_a_game_update_folder">Not a TLOU2 Daedalus update folder</string>
     <string name="choose_again">Choose again</string>
     <string name="no_eboot">That location has no eboot.bin.</string>
     <string name="no_eboot_path_fmt">%1$s has no eboot.bin.</string>
@@ -180,8 +180,8 @@
     <string name="folder_eyebrow_update">GAME UPDATE</string>
     <string name="folder_title_game">Choose your game folder</string>
     <string name="folder_title_update">Choose the game update folder</string>
-    <string name="folder_message_update">Optional: the update (patch) folder of the game, e.g. CUSA07408-patch. Its eboot.bin and sce_sys are laid over the game at start; the game files are never changed. Leave it empty to use the game folder as-is.</string>
-    <string name="folder_message_game">Select the extracted God of War (2018) folder, such as CUSA07408, CUSA07410, CUSA07411 or CUSA07412, or its parent folder. The selected location must contain eboot.bin.</string>
+    <string name="folder_message_update">Optional: the update (patch) folder of the game, e.g. CUSA07820-patch. Its eboot.bin and sce_sys are laid over the game at start; the game files are never changed. Leave it empty to use the game folder as-is.</string>
+    <string name="folder_message_game">Select the extracted TLOU2 Daedalus folder, such as CUSA07820, CUSA10249, CUSA13986 or CUSA14006, or its parent folder. The selected location must contain eboot.bin.</string>
     <string name="folder_current_selection_fmt">\n\nCurrent selection:\n%1$s</string>
     <string name="folder_choose_update">CHOOSE UPDATE FOLDER</string>
     <string name="folder_choose_game">CHOOSE GAME FOLDER</string>
@@ -189,7 +189,7 @@
     <string name="language_pt">Português (Brasil)</string>
     <string name="pkg_install">Install PKG</string>
     <string name="pkg_update">Install update PKG</string>
-    <string name="setup_title">Set up God of War (2018)</string>
+    <string name="setup_title">Set up TLOU2 Daedalus</string>
     <string name="setup_message">Choose the game PKG and a location for the new GOW 18 folder. You can add an update next. If the game is already extracted, select its folder.</string>
     <string name="setup_folder">Select folder</string>
     <string name="param_group_fps">FPS HUD</string>

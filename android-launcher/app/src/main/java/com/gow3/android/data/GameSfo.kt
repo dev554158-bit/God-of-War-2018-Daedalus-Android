@@ -124,7 +124,7 @@ internal object GameSfo {
             mask or (sfo["SUPPORTED_LANGUAGES"]?.toLongOrNull() ?: 0L)
         }
         val preferred = when (baseTitle) {
-            "CUSA07408" -> return "17" // Brazilian Portuguese
+            "CUSA07820" -> return "17" // Brazilian Portuguese
             "CUSA01715", "CUSA01725" -> 7 // Portuguese (Portugal)
             else -> if (supported and (1L shl 7) != 0L) 7 else 17
         }
