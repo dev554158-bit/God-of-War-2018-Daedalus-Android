@@ -91,6 +91,97 @@ void runtime_file_configure(const char *app0,const char *user) {
         runtime_file_mount(guest,path);
     }
 }
+#ifdef __linux__
+#include <strings.h>
+// A merged view lives on case-sensitive private storage, even if both
+// sources are on case-insensitive storage. Index only this flat asset
+// directory, once before starting guest threads. Never rewrite either dump.
+static char wad_root[512], wad_dir[1024];
+static struct dirent **wad_entries;
+static int wad_count;
+
+static int wad_order(const struct dirent **a,const struct dirent **b) {
+    return strcasecmp((*a)->d_name,(*b)->d_name);
+}
+
+static const char *wad_name(const char *name) {
+    int lo=0,hi=wad_count;
+    while (lo<hi) {
+        int mid=lo+(hi-lo)/2;
+        if (strcasecmp(wad_entries[mid]->d_name,name)<0) lo=mid+1;
+        else hi=mid;
+    }
+    if (lo==wad_count || strcasecmp(wad_entries[lo]->d_name,name)) return name;
+    // Duplicate spellings must be resolved by an exact filesystem lookup.
+    if (lo+1<wad_count && !strcasecmp(wad_entries[lo+1]->d_name,name)) return name;
+    return wad_entries[lo]->d_name;
+}
+
+static int wad_child(const char *name) {
+    size_t n=strlen(wad_dir);
+    if (n+strlen(name)+2>sizeof(wad_dir)) return ENAMETOOLONG;
+    wad_dir[n++]='/';
+    strcpy(wad_dir+n,name);
+    struct stat st;
+    if (!stat(wad_dir,&st)) return S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
+    if (errno!=ENOENT) return errno;
+    wad_dir[n-1]=0;
+    DIR *d=opendir(wad_dir);
+    if (!d) return errno;
+    int result=ENOENT;
+    struct dirent *e;
+    while ((e=readdir(d))) {
+        if (strcasecmp(e->d_name,name)) continue;
+        if (!result) { result=EEXIST; break; }
+        wad_dir[n-1]='/';
+        strcpy(wad_dir+n,e->d_name);
+        result=0;
+    }
+    closedir(d);
+    return result;
+}
+
+// Called only at startup. A missing/empty WAD is an installation error,
+// not a failed Vulkan device. Do not enter the guest exception path.
+int runtime_check_wad(const char *root,int overlay) {
+    const char *dirs[]={"exec","wad","ORBIS_LE"};
+    const char *file="R_System.wad";
+    char path[1024];
+    for (int i=0;i<wad_count;++i) free(wad_entries[i]);
+    free(wad_entries);
+    wad_entries=NULL;
+    wad_count=0;
+    wad_root[0]=0;
+    if (strlen(root)>=sizeof(wad_root)) return ENAMETOOLONG;
+    snprintf(path,sizeof(path),"%s/exec/wad/ORBIS_LE/%s",root,file);
+    if (overlay || access(path,R_OK)) {
+        strcpy(wad_dir,root);
+        for (unsigned i=0;i<3;++i) {
+            int error=wad_child(dirs[i]);
+            if (error) return error;
+        }
+        int count=scandir(wad_dir,&wad_entries,NULL,wad_order);
+        if (count<0) { wad_entries=NULL; return errno; }
+        wad_count=count;
+        strcpy(wad_root,root);
+        if ((size_t)snprintf(path,sizeof(path),"%s/%s",wad_dir,wad_name(file))>=sizeof(path))
+            return ENAMETOOLONG;
+    }
+    int fd=open(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK);
+    if (fd<0) return errno;
+    struct stat st;
+    unsigned char byte;
+    int error=0;
+    if (fstat(fd,&st)) error=errno;
+    else if (!S_ISREG(st.st_mode) || st.st_size<=0) error=EINVAL;
+    else if (read(fd,&byte,1)!=1) error=EIO;
+    close(fd);
+    if (!error) fprintf(stderr,"GOW155 R_System.wad readable overlay=%d indexed=%d\n",overlay,wad_count);
+    return error;
+}
+#endif
+
+
 /* Resolve a guest path to a host path; returns 0 or a host errno. */
 static int translate(const char *guest,char *out,size_t size) {
     if (!guest || !*guest) return ENOENT;
@@ -107,6 +198,15 @@ static int translate(const char *guest,char *out,size_t size) {
     }
     int result=0;
     if (!m) result=ENOENT;
+#ifdef __linux__
+    else if (wad_root[0] && (!strcmp(m->guest,"/app0") || !strcmp(m->guest,"/hostapp")) &&
+             !strcmp(wad_root,m->host) &&
+             !strncasecmp(buffer+best,"/exec/wad/ORBIS_LE/",sizeof("/exec/wad/ORBIS_LE/")-1)) {
+        const char *name=buffer+best+sizeof("/exec/wad/ORBIS_LE/")-1;
+        if ((size_t)snprintf(out,size,"%s/%s",wad_dir,wad_name(name))>=size)
+            result=ENAMETOOLONG;
+    }
+#endif
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
     pthread_mutex_unlock(&lock);
     if (result==ENOENT) fprintf(stderr,"Runtime: no mount for guest path %s\n",guest);

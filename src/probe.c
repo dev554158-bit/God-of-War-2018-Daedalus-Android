@@ -748,6 +748,16 @@ int main(int argc, char **argv) {
         runtime_content_configure(values);
     }
     if (app0) {
+#ifdef __ANDROID__
+        if (getenv("GOW109_SURFACES") && !getenv("GOW3_PRECOMPILE_ONLY")) {
+            const char *patch=getenv("GOW3_PATCH_DIR");
+            int error=runtime_check_wad(app0,patch && *patch);
+            if (error) {
+                fprintf(stderr,"GOW155 cannot read /app0/exec/wad/ORBIS_LE/R_System.wad errno=%d. Check the base game and update folders.\n",error);
+                return 87;
+            }
+        }
+#endif
         runtime_file_configure(app0, user_dir ? user_dir : "user");
         char sfo[4096], id[16]="";
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);

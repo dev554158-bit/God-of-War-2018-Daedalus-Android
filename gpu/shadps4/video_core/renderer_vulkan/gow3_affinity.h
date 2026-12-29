@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <mutex>
 #include <map>
+#include <string_view>
 #endif
 
 namespace Gow3Affinity {
@@ -124,9 +125,29 @@ struct Registration {
         owners.workers.erase(tid);
     }
 };
-inline void Audit(int tid, const char* name, int last, bool active) {
+// Owned by the /proc sampler, not by the renderer. Some Android kernels
+// return success but leave the entire cpuset unchanged. Probe again after
+// 1, 2, 4, then 8 seconds instead of writing every thread mask at 4 Hz.
+struct AuditRetry {
+    unsigned skip{}, failures{};
+    bool due() {
+        if (!skip) return true;
+        --skip;
+        return false;
+    }
+    void rejected() {
+        if (failures<4) ++failures;
+        skip=(2u<<failures)-1;
+    }
+};
+inline bool Outside(const cpu_set_t& actual,const cpu_set_t& target) {
+    for (int i=0;i<CPU_SETSIZE;++i)
+        if (CPU_ISSET(i,&actual) && !CPU_ISSET(i,&target)) return true;
+    return false;
+}
+inline void Audit(int tid, const char* name, int last, bool active, AuditRetry& retry) {
     static const int profile = SelectedProfile();
-    if (!profile) return;
+    if (!profile || !retry.due()) return;
     auto& owners = Registry();
     std::lock_guard guard(owners.mutex);
     auto it = owners.workers.find(tid);
@@ -142,15 +163,17 @@ inline void Audit(int tid, const char* name, int last, bool active) {
         auto request = Requested(profile, it->second);
         for (unsigned i=0; i<request.count; ++i) CPU_SET(request.cpus[i], &target);
     }
-    bool violation = false;
-    for (int i=0; i<CPU_SETSIZE; ++i) {
-        if (CPU_ISSET(i,&current) && !CPU_ISSET(i,&target)) { violation=true; break; }
-    }
+    const bool violation=Outside(current,target);
+    if (!violation) retry={};
     int error=0;
     if (violation && sched_setaffinity(tid,sizeof(target),&target)) error=errno;
     if (violation || (active && last==6 && !CPU_ISSET(6,&target))) {
         cpu_set_t after{};
         const int readError = sched_getaffinity(tid,sizeof(after),&after) ? errno : 0;
+        if (violation && (error || readError || Outside(after,target))) {
+            retry.rejected();
+            if (retry.failures>1) return;
+        } else retry={};
         std::fprintf(stderr,"GOW79 audit tid=%d name=%s last=%d before6=%d before7=%d repair=%d errno=%d readError=%d after6=%d after7=%d\n",
             tid,name,last,!!CPU_ISSET(6,&current),!!CPU_ISSET(7,&current),int(violation),error,readError,!!CPU_ISSET(6,&after),!!CPU_ISSET(7,&after));
     }
@@ -225,7 +248,8 @@ inline void Apply(Worker worker) {
     CPU_ZERO(&effective);
     if (sched_getaffinity(0, sizeof(effective), &effective) == 0) {
         FormatCpus(effective, effective_text, sizeof(effective_text));
-    }
+    } else if (!set_errno && profile>0) status="readback-failed";
+    if (status == std::string_view("applied") && Outside(effective,candidate)) status="mask-not-honored";
     std::fprintf(stderr,
                  "GOW affinity profile=%d thread=%s requested=%s inherited=%s target=%s effective=%s cpu_now=%d status=%s errno=%d\n",
                  profile, WorkerName(worker), requested_text, before_text, candidate_text,

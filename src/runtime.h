@@ -67,6 +67,9 @@ uintptr_t runtime_services_resolve(const char *name);
 void runtime_file_report(void);
 void runtime_stream_report(uintptr_t src);
 void runtime_file_configure(const char *app0, const char *user);
+#ifdef __linux__
+int runtime_check_wad(const char *root,int overlay);
+#endif
 int runtime_file_mount(const char *guest, const char *host);
 void runtime_file_unmount(const char *guest);
 int runtime_file_translate(const char *guest, char *out, size_t size);

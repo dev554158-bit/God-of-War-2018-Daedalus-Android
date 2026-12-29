@@ -1,6 +1,8 @@
 package com.gow3.android.data
 
 import android.Manifest
+import com.gow3.android.R
+import ro.cobrabm.fexdroid.RuntimeFailure
 import android.app.Activity
 import android.app.Dialog
 import android.graphics.Typeface
@@ -61,7 +63,17 @@ internal class PkgInstallManager(
     private val preferences get() = activity.getSharedPreferences("gow3", Activity.MODE_PRIVATE)
 
     private fun localized(en: String, pt: String): String =
-        if (LanguageManager.read(activity) == LanguageManager.PT) pt else en
+        if (LanguageManager.resolve(activity).language == LanguageManager.PT) pt else en
+
+    private fun showInstallError(reason: Int, cause: Exception? = null) {
+        val message = activity.getString(reason)
+        ro.cobrabm.fexdroid.Diagnostics.record(activity, "PKG: "+(cause?.toString() ?: message))
+        onState(false, message)
+        if (!activity.isFinishing && !activity.isDestroyed) {
+            InstallPanel(activity, activity.getString(R.string.failure_install_title), message)
+                .action("OK").show()
+        }
+    }
 
     fun pickBasePkg() = pick(false)
     fun pickUpdatePkg() = pick(true)
@@ -75,7 +87,7 @@ internal class PkgInstallManager(
         if (update) {
             val base = preferences.getString("game_dir", null)?.let(::File)
             if (base == null || !File(base, "eboot.bin").isFile) {
-                error(localized("Select or install the base game before the update", "Selecione ou instale o jogo base antes do update"))
+                showInstallError(R.string.failure_base)
                 return
             }
         }
@@ -89,11 +101,15 @@ internal class PkgInstallManager(
                 Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_STORAGE)
             return
         }
-        activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }, if (update) REQUEST_UPDATE_PKG else REQUEST_BASE_PKG)
+        try {
+            activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, if (update) REQUEST_UPDATE_PKG else REQUEST_BASE_PKG)
+        } catch (e: Exception) {
+            showInstallError(R.string.failure_access, e)
+        }
     }
 
     fun onPermissionResult(request: Int, grantResults: IntArray) {
@@ -103,7 +119,7 @@ internal class PkgInstallManager(
         if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
             pick(update)
         } else {
-            error(localized("Storage permission was not granted. Installation has not started.", "Permissão de armazenamento não concedida. A instalação não foi iniciada."))
+            showInstallError(R.string.failure_access)
         }
     }
 
@@ -117,7 +133,7 @@ internal class PkgInstallManager(
                     val base = preferences.getString("game_dir", null)?.let(::File)
                     if (base == null || !File(base, "eboot.bin").isFile) {
                         clearSelection()
-                        error(localized("Select or install the base game before the update", "Selecione ou instale o jogo base antes do update"))
+                        showInstallError(R.string.failure_base)
                         return true
                     }
                     // Internal URI only: updates use the selected game folder.
@@ -133,7 +149,7 @@ internal class PkgInstallManager(
                     }, if (update) REQUEST_UPDATE_DIRECTORY else REQUEST_BASE_DIRECTORY)
                 } catch (e: Exception) {
                     selected = null
-                    error(localized("Could not open the folder picker: ${e.message}", "Não foi possível abrir o seletor de pastas: ${e.message}"))
+                    showInstallError(R.string.failure_access, e)
                 }
                 return true
             }
@@ -167,7 +183,7 @@ internal class PkgInstallManager(
                                     REQUEST_ALL_FILES_ACCESS)
                             } catch (e: Exception) {
                                 clearSelection()
-                                error(localized("Could not request file access: ${e.message}", "Não foi possível solicitar acesso aos arquivos: ${e.message}"))
+                                showInstallError(R.string.failure_access, e)
                             }
                         }
                         .action(localized("Cancel", "Cancelar")) { clearSelection() }
@@ -181,7 +197,7 @@ internal class PkgInstallManager(
             REQUEST_ALL_FILES_ACCESS -> {
                 if (needsAllFilesAccess()) {
                     clearSelection()
-                    error(localized("Storage permission denied: installation cancelled", "Permissão de armazenamento negada: instalação cancelada"))
+                    showInstallError(R.string.failure_access)
                 } else {
                     startSelectedInstall()
                 }
@@ -234,13 +250,21 @@ internal class PkgInstallManager(
                 dialog.dismiss()
                 val message = result.fold(
                     onSuccess = { it },
-                    onFailure = { localized("PKG not installed: ${it.message ?: it.javaClass.simpleName}", "PKG não instalado: ${it.message ?: it.javaClass.simpleName}") },
+                    onFailure = {
+                        ro.cobrabm.fexdroid.Diagnostics.record(activity, "PKG failed: $it")
+                        val reason = when (it) {
+                            is InstallFailure -> it.reason
+                            is SecurityException -> R.string.failure_access
+                            else -> RuntimeFailure.install(it.toString())
+                        }
+                        activity.getString(reason)
+                    },
                 )
                 onState(false, message)
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 val panel = InstallPanel(activity,
                     if (result.isSuccess) localized("PKG installed", "PKG instalado")
-                    else localized("PKG installation incomplete", "Instalação PKG não concluída"), message)
+                    else activity.getString(R.string.failure_install_title), message)
                 if (result.isSuccess && !choice.update) {
                     panel.action(activity.getString(com.gow3.android.R.string.pkg_update)) { pickUpdatePkg() }
                         .action(localized("Not now", "Agora não"))
@@ -250,74 +274,71 @@ internal class PkgInstallManager(
         }
     }
 
+    private class InstallFailure(val reason: Int) : IOException()
     private fun install(sourceUri: Uri, targetUri: Uri, update: Boolean): String {
         val helper = File(activity.filesDir, "gow3port/arm64/bin/orbis-pkg-util")
         val bionic = File(activity.filesDir,"gow3port/run-bionic.sh").isFile
         val loader = if (bionic) File("/system/bin/linker64") else File(activity.filesDir,
             "rootfs/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1")
         if (!helper.isFile || !helper.canExecute() || !loader.isFile)
-            throw IOException(localized("The runtime does not contain the ARM64 PKG extractor", "O runtime não contém o extrator PKG ARM64"))
+            throw InstallFailure(R.string.failure_runtime)
 
         // Resolve local primary/removable-storage document IDs. Never use
         // OpenInputStream -> temporary PKG; the extractor needs random access.
         val pkg = localDocumentFile(sourceUri, directory = false)
-            ?: throw IOException(localized("The PKG must be on accessible local storage. ", "O PKG precisa estar num armazenamento local acessível. ") +
-                localized("Remote or cloud files cannot be extracted directly without copying them.", "Não é possível extrair diretamente um arquivo remoto/cloud sem duplicá-lo."))
+            ?: throw InstallFailure(R.string.failure_local)
         val parent = localDocumentFile(targetUri, directory = true)
-            ?: throw IOException(localized("The destination is not an accessible local folder", "Pasta de destino não é um diretório local acessível"))
+            ?: throw InstallFailure(R.string.failure_access)
         if (!pkg.isFile || !pkg.canRead())
-            throw IOException(localized("Original PKG unavailable: ${pkg.path}", "PKG original indisponível: ${pkg.path}"))
+            throw InstallFailure(R.string.failure_access)
         if (!parent.isDirectory || !parent.canWrite())
-            throw IOException(localized("No write access to the selected folder", "Sem permissão de escrita na pasta escolhida"))
+            throw InstallFailure(R.string.failure_access)
         val dest = if (update || parent.name.equals("GOW 18", ignoreCase = true)) parent
                    else File(parent, "GOW 18")
         if (dest.canonicalFile != dest.absoluteFile)
-            throw IOException(localized("Invalid destination", "Destino inválido"))
+            throw InstallFailure(R.string.failure_pkg)
         val base = preferences.getString("game_dir", null)?.let(::File)
         val replacingUpdate = update && base?.canonicalFile == dest.canonicalFile
         if (update && !replacingUpdate)
-            throw IOException(localized("The update destination must be the selected game folder", "O destino da atualização deve ser a pasta do jogo selecionado"))
+            throw InstallFailure(R.string.failure_overlay)
         if (!update && base != null && (base.canonicalFile == dest.canonicalFile ||
                 isNested(dest.canonicalFile, base.canonicalFile)))
-            throw IOException(localized("Do not extract an update inside the base game folder", "Não extraia uma atualização dentro da pasta do jogo base"))
+            throw InstallFailure(R.string.failure_occupied)
         val updateDir = preferences.getString("update_dir", null)?.let(::File)
         if (!update && updateDir != null && updateDir.canonicalFile == dest.canonicalFile)
-            throw IOException(localized("The selected folder is registered as an update", "A pasta escolhida está registrada como atualização"))
+            throw InstallFailure(R.string.failure_overlay)
 
         FileInputStream(pkg).use { stream ->
             val magic = ByteArray(4)
             if (stream.read(magic) != 4 ||
                 !magic.contentEquals(byteArrayOf(0x7f, 0x43, 0x4e, 0x54)))
-                throw IOException(localized("The file does not have a PS4 PKG signature", "Arquivo não possui assinatura PKG PS4"))
+                throw InstallFailure(R.string.failure_pkg)
         }
         val metadata = execute(loader, helper, listOf("info", pkg.canonicalPath), parent)
         val title = Regex("(?im)^\\s*Title ID:\\s*(CUSA[0-9]{5})\\s*$")
             .find(metadata)?.groupValues?.get(1)?.uppercase()
-            ?: throw IOException(localized("TITLE_ID missing from the PKG header", "TITLE_ID ausente no cabeçalho PKG"))
+            ?: throw InstallFailure(R.string.failure_pkg)
         if (title !in SUPPORTED_TITLES)
-            throw IOException(localized("Unsupported game $title. Supported IDs: $SUPPORTED_TITLES",
-                "Jogo $title incompatível. IDs aceitos: $SUPPORTED_TITLES"))
+            throw InstallFailure(R.string.failure_unsupported)
         if (!update && base != null && File(base, "eboot.bin").isFile &&
             ParamSfoTitle.readTitleId(File(base, "sce_sys/param.sfo")) == title)
-            throw IOException(localized("Game ${title} is already installed in ${base.path}; ", "O jogo ${title} já está instalado em ${base.path}; ") +
-                localized("select that game folder.", "selecione essa pasta do jogo."))
+            throw InstallFailure(R.string.failure_occupied)
         if (update) {
             if (base == null || !File(base, "eboot.bin").isFile)
-                throw IOException(localized("Select or install the base game before the update", "Selecione ou instale o jogo base antes do update"))
+                throw InstallFailure(R.string.failure_base)
             val baseTitle = ParamSfoTitle.readTitleId(File(base, "sce_sys/param.sfo"))
-                ?: throw IOException(localized("Base game TITLE_ID unavailable", "TITLE_ID do jogo base indisponível"))
+                ?: throw InstallFailure(R.string.failure_base)
             if (baseTitle != title)
-                throw IOException(localized("Update ${title} does not match game ${baseTitle}", "Atualização ${title} não corresponde ao jogo ${baseTitle}"))
+                throw InstallFailure(R.string.failure_region)
         }
 
         // A parent may contain other games or the original PKG.
         val created = !update && !dest.exists()
         if (created && !dest.mkdir())
-            throw IOException(localized("Cannot create GOW 18", "Não foi possível criar GOW 18"))
+            throw InstallFailure(R.string.failure_access)
         if (!update && (dest.canonicalFile != dest.absoluteFile || !dest.canWrite() ||
                 dest.list()?.isEmpty() != true))
-            throw IOException(localized("GOW 18 is occupied or inaccessible. Select the existing game or another location.",
-                "GOW 18 já contém arquivos ou está inacessível. Selecione o jogo existente ou outro local."))
+            throw InstallFailure(R.string.failure_folder)
 
         // After title validation, update files replace their counterparts in
         // the selected game folder. The base files absent from the PKG remain.
@@ -327,9 +348,9 @@ internal class PkgInstallManager(
             if (replacingUpdate) arguments.add("--force")
             execute(loader, helper, arguments, dest)
             val extractedTitle = ParamSfoTitle.readTitleId(File(dest, "sce_sys/param.sfo"))
-                ?: throw IOException(localized("Incomplete extraction: invalid sce_sys/param.sfo", "Extração incompleta: sce_sys/param.sfo inválido"))
+                ?: throw InstallFailure(R.string.failure_pkg)
             if (extractedTitle != title || !File(dest, "eboot.bin").isFile)
-                throw IOException(localized("Extracted content does not match the PKG or is incomplete", "Conteúdo extraído não corresponde ao PKG ou está incompleto"))
+                throw InstallFailure(R.string.failure_pkg)
         } catch (failure: Exception) {
             // Never clean a selected directory or a previously installed game.
             if (created && dest.canonicalFile == dest.absoluteFile) dest.deleteRecursively()
@@ -340,7 +361,7 @@ internal class PkgInstallManager(
         // update on top of it on the next launch; keep those files untouched.
         edit.remove("update_dir")
         if (!edit.commit())
-            throw IOException(localized("Content extracted, but the folder could not be selected", "Conteúdo extraído, mas não foi possível selecionar a pasta"))
+            throw InstallFailure(R.string.failure_access)
         val version = ParamSfoTitle.readVersion(File(dest, "sce_sys/param.sfo"))
         val supported = if (title == "CUSA07410") "1.35 / 1.36" else "1.35"
         val note = when {
@@ -445,12 +466,15 @@ internal class PkgInstallManager(
         val output = StringBuilder()
         process.inputStream.bufferedReader().useLines { lines ->
             lines.forEach { line ->
-                if (output.length < 24_000) output.appendLine(line)
+                if (args.firstOrNull() != "info" || output.length < 24_000) output.appendLine(line)
+                if (output.length > 24_000) output.delete(0,output.length-24_000)
             }
         }
         val status = process.waitFor()
-        if (status != 0)
-            throw IOException(localized("Extraction failed (${status}): ", "Extração falhou (${status}): ") + output.takeLast(1600))
+        if (status != 0) {
+            ro.cobrabm.fexdroid.Diagnostics.record(activity, "PKG exit=$status "+output.takeLast(1600))
+            throw InstallFailure(RuntimeFailure.install(output.toString()))
+        }
         return output.toString()
     }
 }

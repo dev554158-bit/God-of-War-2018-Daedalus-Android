@@ -8,6 +8,7 @@
 #include <bit>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -175,6 +176,16 @@ void StagingBufferPool::TickFrame() {
             TrimLarge(cache, trim);
         }
     }
+    // At low FPS a frame-only timeout can retain idle allocations for
+    // minutes. Never add destruction to the normal maintenance frame.
+    static const bool wall155 = [] {
+        const char* enabled = std::getenv("GOW155_STAGING");
+        return enabled && enabled[0] == '1';
+    }();
+    if (wall155 && trim && frame % 4 == 2 && Gow118::trim.load(std::memory_order_relaxed)) {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        TrimPressure155(std::chrono::duration_cast<std::chrono::seconds>(now).count());
+    }
     if (trim && frame % 512 == 0) {
         u64 bytes = 0;
         for (const auto& ring : rings) bytes += ring.blocks.size() * BLOCK_SIZE;
@@ -228,6 +239,55 @@ void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, bool trim) {
         return !entry.held && frame - entry.last_used_frame >= LARGE_IDLE_FRAMES &&
                scheduler.IsFree(entry.tick);
     });
+}
+
+void StagingBufferPool::TrimPressure155(u64 now) {
+    auto& stamp = history155[now % history155.size()];
+    if (!stamp.frame || stamp.seconds != now) stamp = {now,frame};
+    u64 cutoff = 0;
+    for (const auto& sample : history155) {
+        if (sample.frame && now >= sample.seconds + 13 && frame >= sample.frame + 16)
+            cutoff = std::max(cutoff,sample.frame);
+    }
+    if (!cutoff) return;
+    u64 bytes = 0;
+    for (const auto& ring : rings) bytes += ring.blocks.size() * BLOCK_SIZE;
+    for (const auto& cache : large_caches)
+        for (const auto& entry : cache) bytes += entry.buffer->SizeBytes();
+    if (bytes < (1024ull << 20)) return;
+
+    // Retire at most one completed allocation. Recheck the live tick and
+    // preserve all deferred readbacks, upload floors and active ring heads.
+    const auto note = [&](u64 size) {
+        trimmed += size;
+        const u64 prior = early_bytes155;
+        early_bytes155 += size;
+        if (!prior || (prior >> 28) != (early_bytes155 >> 28))
+            std::fprintf(stderr,"GOW155 staging releasedMiB=%llu remainingMiB=%llu\n",
+                (unsigned long long)(early_bytes155 >> 20),
+                (unsigned long long)((bytes-size) >> 20));
+    };
+    for (auto& cache : large_caches) {
+        for (auto it=cache.begin(); it!=cache.end(); ++it) {
+            if (it->held || it->last_used_frame >= cutoff || !scheduler.IsFree(it->tick)) continue;
+            note(it->buffer->SizeBytes());
+            cache.erase(it);
+            return;
+        }
+    }
+    for (auto& ring : rings) {
+        const bool upload = &ring == &rings[u32(MemoryType::HostUncached)];
+        if (ring.blocks.size() <= Gow118::floor_blocks(upload,keep_blocks)) continue;
+        for (size_t i=ring.blocks.size(); i-- > 0;) {
+            const auto& block = ring.blocks[i];
+            if (i == ring.current || block.last_used_frame >= cutoff ||
+                !scheduler.IsFree(block.buffer->LastTick())) continue;
+            ring.blocks.erase(ring.blocks.begin()+i);
+            if (i < ring.current) --ring.current;
+            note(BLOCK_SIZE);
+            return;
+        }
+    }
 }
 
 void StagingBufferPool::PublishStats() const {

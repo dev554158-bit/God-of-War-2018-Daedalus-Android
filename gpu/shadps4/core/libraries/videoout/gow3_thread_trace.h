@@ -24,6 +24,7 @@
 #ifdef __ANDROID__
 #include "../../../video_core/renderer_vulkan/gow3_affinity.h"
 #endif
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -157,6 +158,9 @@ public:
 
 private:
     struct Task {
+#ifdef __ANDROID__
+        Gow3Affinity::AuditRetry retry{};
+#endif
         std::string name;
         std::uint64_t previous_ticks{};
         bool primed{};
@@ -190,12 +194,40 @@ private:
         while (!stop.stop_requested()) {
             const auto start = ThreadCpuNs();
             SampleTasks();
+            if (sample155++%20==0) Memory155();
             const auto end = ThreadCpuNs();
             if (end >= start) {
                 sampler_cpu_ns.fetch_add(end - start, std::memory_order_relaxed);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
+    }
+
+    // Sample on the diagnostics worker, outside its mutex. Negative fields
+    // indicate counters the OS did not expose. Faults here are process totals,
+    // not the renderer's tracked write faults.
+    void Memory155() {
+        long available=-1, swap_free=-1, rss=-1, swap=-1;
+        const auto read = [](const char* path,const char* a,long& x,const char* b,long& y) {
+            auto* file=std::fopen(path,"r");
+            if (!file) return;
+            char line[192];
+            while ((x<0 || y<0) && std::fgets(line,sizeof(line),file)) {
+                const std::string_view field{line};
+                if (field.starts_with(a)) std::sscanf(line,"%*s %ld",&x);
+                if (field.starts_with(b)) std::sscanf(line,"%*s %ld",&y);
+            }
+            std::fclose(file);
+        };
+        read("/proc/meminfo","MemAvailable:",available,"SwapFree:",swap_free);
+        read("/proc/self/status","VmRSS:",rss,"VmSwap:",swap);
+        struct rusage usage{};
+        const bool ok=getrusage(RUSAGE_SELF,&usage)==0;
+        const auto now=std::chrono::steady_clock::now().time_since_epoch();
+        std::fprintf(stderr,"GOW155 memory monoMs=%lld availableKiB=%ld swapFreeKiB=%ld "
+            "rssKiB=%ld swapKiB=%ld minorTotal=%ld majorTotal=%ld\n",
+            (long long)std::chrono::duration_cast<std::chrono::milliseconds>(now).count(),
+            available,swap_free,rss,swap,ok?long(usage.ru_minflt):-1L,ok?long(usage.ru_majflt):-1L);
     }
 
     void SampleTasks() {
@@ -225,8 +257,10 @@ private:
             }
             auto& task = tasks[static_cast<int>(tid_value)];
 #ifdef __ANDROID__
+            if (!task.primed || task.name!=parsed.name || parsed.cpu_ticks<task.previous_ticks)
+                task.retry={};
             Gow3Affinity::Audit(static_cast<int>(tid_value), parsed.name.c_str(), parsed.processor,
-                                task.primed && parsed.cpu_ticks > task.previous_ticks);
+                                task.primed && parsed.cpu_ticks > task.previous_ticks, task.retry);
 #endif
             task.name = std::move(parsed.name);
             if (task.primed && parsed.cpu_ticks >= task.previous_ticks) {
@@ -246,6 +280,7 @@ private:
         closedir(directory);
     }
 
+    unsigned sample155{};
     bool enabled{};
     std::uint64_t ticks_per_second{100};
     std::mutex mutex;

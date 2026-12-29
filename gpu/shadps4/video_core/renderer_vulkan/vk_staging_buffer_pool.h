@@ -77,6 +77,10 @@ private:
     void TrimLarge(std::vector<LargeBuffer>& cache, bool trim);
 
     void PublishStats() const;
+    void TrimPressure155(u64 now);
+    struct Stamp155 { u64 seconds{}, frame{}; };
+    std::array<Stamp155,16> history155{};
+    u64 early_bytes155{};
 
     const Instance& instance;
     Scheduler& scheduler;

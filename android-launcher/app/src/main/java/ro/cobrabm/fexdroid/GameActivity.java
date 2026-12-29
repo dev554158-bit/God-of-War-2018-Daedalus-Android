@@ -1,5 +1,6 @@
 package ro.cobrabm.fexdroid;
 
+import com.gow3.android.R;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -217,7 +218,7 @@ public final class GameActivity extends Activity {
                 });
             } catch (Exception ex) {
                 main.post(() -> startingX=false);
-                error(ex.toString());
+                runtimeError(ex);
             }
         });
     }
@@ -229,7 +230,7 @@ public final class GameActivity extends Activity {
             Diagnostics.record(this,"Opening display bridge");
             String result=Gow3Present.start(holder,BASE+"/present.sock","1".equals(setting("android_fullscreen")));
             Diagnostics.record(this,result);
-            if (!result.startsWith("bridge running:")) throw new java.io.IOException(result);
+            if (!result.startsWith("bridge running:")) { error(getString(R.string.failure_display)); return; }
             if (precompileOnly && game==null && !startingX) {
                 startingX=true;
                 worker.execute(() -> startPipelinePrecompile());
@@ -238,13 +239,13 @@ public final class GameActivity extends Activity {
                 worker.execute(() -> {
                     Diagnostics.record(this,"Starting audio");
                     if (audio!=null) audio.start();
-                    if (audio==null || !audio.awaitReady(5000)) { error("Android audio bridge could not start"); return; }
+                    if (audio==null || !audio.awaitReady(5000)) { error(getString(R.string.failure_audio)); return; }
                     startGame();
                 });
             }
             if (!framePolling) pollFrames();
             if (!imePolling) { imePolling=true; pollIme(); }
-        } catch (Exception | LinkageError ex) { error(android.util.Log.getStackTraceString(ex)); }
+        } catch (Exception | LinkageError ex) { runtimeError(ex); }
     }
 
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
@@ -280,7 +281,7 @@ public final class GameActivity extends Activity {
             @Override public void surfaceCreated(SurfaceHolder h) {
                 if (!hasGame()) {
                     pendingHolder=h;
-                    error("Game folder is unavailable. Return to the launcher and choose it again.");
+                    error(getString(R.string.failure_base));
                 } else startRuntime(h);
             }
             @Override public void surfaceChanged(SurfaceHolder h,int format,int w,int height) {}
@@ -298,6 +299,7 @@ public final class GameActivity extends Activity {
         status=text("Starting God of War (2018)…",18,0xffc6ad76); status.setGravity(Gravity.CENTER);
         screen.addView(status,frame(-1,-1,Gravity.CENTER));
         status.setClickable(false);
+        status.setPadding(dp(32),dp(16),dp(32),dp(16));
 
         controllerOverlay=new ControllerHost();
         controllerOverlay.setVisibility(controllerEnabled() ? View.VISIBLE : View.GONE);
@@ -707,13 +709,13 @@ public final class GameActivity extends Activity {
                     catch (Exception ignored) {} },"X11-log");
                 drain.setDaemon(true); drain.start();
             }
-        } catch (Exception ex) { error(ex.toString()); }
+        } catch (Exception ex) { runtimeError(ex); }
     }
     private void attach(SurfaceHolder holder) {
         if (destroyed || !holder.getSurface().isValid()) return;
         String result=DisplayBridge.start(holder.getSurface(),ROOT+"/tmp/.fxshm/sock",shmid,60,ROOT+"/tmp/fxpresent.sock");
         android.util.Log.i("God of War (2018)",result);
-        if (!result.startsWith("bridge running:")) { error(result); return; }
+        if (!result.startsWith("bridge running:")) { Diagnostics.record(this,result); error(getString(R.string.failure_display)); return; }
         XInput.connect(0);
         if (!displayOnly && game==null) worker.execute(() -> startGame());
         pollFrames();
@@ -747,7 +749,7 @@ public final class GameActivity extends Activity {
             .setPositiveButton(UiText.get(this, "Choose folder"),(d,w) -> {
                 Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                 try { startActivityForResult(pick,REQUEST_FOLDER); }
-                catch (Exception ex) { error("No folder picker: "+ex); }
+                catch (Exception ex) { Diagnostics.record(this,ex.toString()); error(getString(R.string.failure_access)); }
             })
             .setNegativeButton(UiText.get(this, change ? "Cancel" : "Quit"),(d,w) -> { if (!change) finish(); })
             .setCancelable(change).show();
@@ -757,7 +759,7 @@ public final class GameActivity extends Activity {
         if (code!=REQUEST_STORAGE) return;
         if (results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED) {
             if (hasGame()) startPending(); else askGameFolder(false);
-        } else error("God of War (2018) needs storage access to read the game folder.");
+        } else error(getString(R.string.failure_access));
     }
     private boolean gpuRequested;
     private void captureNotice(String text) {
@@ -932,9 +934,11 @@ public final class GameActivity extends Activity {
                     ROOT+"/bin/sh",BASE+"/run-gow3.sh","game"); game=launched;
             if (destroyed) { stopGame(); return; }
             Thread log=new Thread(() -> {
+                RuntimeFailure failure=new RuntimeFailure();
                 try (BufferedReader r=new BufferedReader(new InputStreamReader(launched.getInputStream()));
                      PrintWriter out=new PrintWriter(session)) {
                     String line; while ((line=r.readLine())!=null) {
+                        failure.accept(line);
                         out.println(line); out.flush();
                     }
                     int code=launched.waitFor();
@@ -943,23 +947,20 @@ public final class GameActivity extends Activity {
                     Diagnostics.record(this,"Runtime exit="+code);
                     if (game==launched) {
                         game=null;
-                        // run-gow3.sh exits 4 when Vulkan/Turnip cannot initialize: the driver
-                        // failure must not be reported as validated texture integrity.
-                        if (code==4) error("Graphics initialization failed (Vulkan/Turnip). See logs/android-game.log.");
-                        else error("Game stopped ("+code+"). Open the menu to restart.");
+                        if (code!=0) error(getString(failure.message(code,false)));
                     }
                 } catch (Exception ex) {
                     // A restart (settings, cheats) kills this process on purpose: its reader is
                     // interrupted then, after the next game started. Only the current game's errors show.
-                    if (!destroyed && game==launched) error(ex.toString());
+                    if (!destroyed && game==launched) runtimeError(ex);
                 }
             },"God of War (2018)-log"); log.setDaemon(true); log.start();
-        } catch (Exception ex) { error(ex.toString()); }
+        } catch (Exception ex) { runtimeError(ex); }
     }
     /** Rebuilds the device-local saved Vulkan pipelines before any guest EBOOT code is entered. */
     private void startPipelinePrecompile() {
         if (destroyed) return;
-        if (!bionicRuntime()) { error("Offline pipeline compilation requires the Bionic runtime."); return; }
+        if (!bionicRuntime()) { error(getString(R.string.failure_runtime)); return; }
         hadError=false;
         File resultFile=new File(FILES,"diagnostics/pipeline-precompile.result");
         resultFile.delete();
@@ -970,10 +971,11 @@ public final class GameActivity extends Activity {
             game=launched;
             if (destroyed) { stopGame(); return; }
             Thread log=new Thread(() -> {
+                RuntimeFailure failure=new RuntimeFailure();
                 try (BufferedReader r=new BufferedReader(new InputStreamReader(launched.getInputStream()));
                      PrintWriter out=new PrintWriter(session)) {
                     String line;
-                    while ((line=r.readLine())!=null) { out.println(line); out.flush(); }
+                    while ((line=r.readLine())!=null) { failure.accept(line); out.println(line); out.flush(); }
                     int code=launched.waitFor();
                     String report=readPrecompileReport(resultFile);
                     Diagnostics.record(this,"Offline pipeline compilation exit="+code+" "+report);
@@ -984,21 +986,20 @@ public final class GameActivity extends Activity {
                             String done=report.isEmpty() ? "Offline shader cache compilation finished." : report;
                             main.post(() -> { if (!destroyed) { status.setText(UiText.get(this,done)); status.setVisibility(View.VISIBLE); } });
                         } else {
-                            String message=report.isEmpty()
-                                ? "Offline pipeline compilation failed. See the latest runtime log."
-                                : report;
-                            error(message);
+                            int failureId=failure.message(code,true);
+                            error(failureId==R.string.failure_cache && !report.isEmpty()
+                                && !report.startsWith("Offline pipeline cache ready") ? report : getString(failureId));
                         }
                     }
                 } catch (Exception ex) {
-                    if (!destroyed && game==launched) error(ex.toString());
+                    if (!destroyed && game==launched) runtimeError(ex);
                 }
             },"God of War (2018)-offline-precompile-log");
             log.setDaemon(true);
             log.start();
         } catch (Exception ex) {
             startingX=false;
-            error(ex.toString());
+            runtimeError(ex);
         }
     }
     private String readPrecompileReport(File resultFile) {
@@ -1010,10 +1011,18 @@ public final class GameActivity extends Activity {
                 else if (line.startsWith("total=")) total=line.substring(6);
             }
             if ("complete".equals(state)) return "Offline pipeline cache ready: "+loaded+"/"+total+"; gameplay was not launched.";
-            if ("partial".equals(state)) return "Offline pipeline cache incomplete: "+loaded+"/"+total+" pipelines loaded. See the latest runtime log.";
-            if ("empty-or-incompatible".equals(state)) return "No compatible saved pipeline cache was found. Offline compilation needs a cache collected by an earlier run.";
-            return "Offline pipeline compilation did not produce a valid result. See the latest runtime log.";
+            if ("partial".equals(state)) return getString(R.string.failure_partial);
+            if ("empty-or-incompatible".equals(state)) return getString(R.string.failure_empty);
+            return getString(R.string.failure_cache);
         } catch (Exception ignored) { return ""; }
+    }
+    private void runtimeError(Throwable ex) {
+        Diagnostics.record(this,android.util.Log.getStackTraceString(ex));
+        RuntimeFailure failure=new RuntimeFailure();
+        failure.accept(ex.toString());
+        int id=failure.message(-1,false);
+        if (ex instanceof SecurityException) id=R.string.failure_access;
+        error(getString(id==R.string.failure_stopped ? R.string.failure_runtime : id));
     }
     private void error(String message) {
         Diagnostics.record(this,"ERROR "+message);
