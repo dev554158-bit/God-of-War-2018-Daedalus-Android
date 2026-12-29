@@ -23,3 +23,6 @@ for test in services locks; do
         -Wl,--gc-sections "$test.c" -o "$temp/$test"
     "$temp/$test"
 done
+# Check both the launch policy and the enum that consumes it.
+grep -q ' GOW3_READBACKS=2 ' "$src/tools/android/bionic/run-bionic.sh"
+grep -q 'GpuReadbacksMode : int { Disabled, Relaxed, Precise }' "$src/gpu/shim/core/emulator_settings.h"

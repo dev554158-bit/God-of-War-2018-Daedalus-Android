@@ -1,6 +1,6 @@
 # TLOU2 Android compatibility branch
 
-Experimental ARM64/Bionic runtime based on GOW 2018 at 6121a584. The launcher and packaging still carry the original project identity. Device boot, frame output, GPU stability and fog rendering remain unverified. This branch contains no game files.
+Experimental ARM64/Bionic runtime based on GOW 2018 at 6121a584. The launcher uses the separate com.daedalus.tlou2 package. Device boot, frame output, GPU stability and fog rendering remain unverified. This branch contains no game files.
 
 ## Title profiles
 
@@ -30,3 +30,18 @@ Run `bash tests/tlou2/check_gpu.sh` on Linux with GCC 14, the GPU dependencies a
 ## R3 depth metadata
 
 Bachata's HandOverHtileMeta preserves HTile ownership during an alias swap. In Daedalus the TLOU2 profile transfers the live slice mask and ownership after a depth overlap copy or image expansion, before the old image is freed. The guest image address must match, the destination HTile address must match or be unset, and the source must still own the record. Rebinding to a different HTile address releases the previous owned record. The GPU suite tests the transfer using a robin map, including conflicting addresses, stale owners and partially cleared slices. Device validation still needs a scene that reuses depth memory.
+
+## R5 and R6
+
+R5 accounts for the loaded image against flexible memory before guest entry.
+For CUSA07820 01.09 the linked modules occupy 77,447,168 bytes of the 206 MiB
+request. The remaining 138,559,488 bytes avoid the unsigned startup underflow.
+
+R6 selects Precise buffer readbacks (2) for the TLOU2 launcher. In the reference
+0.2.8 ARM64 runtime, Core::Emulator::Run enables tlou2_uc4_paths for IsLastOfUs2
+unless nd_uc4_off is set. IsUncharted4Engine then selects the precise override
+unless uc4_readbacks_relaxed is set. GetReadbacksMode returns 2 for that override.
+This is independent of linear image downloads. Daedalus handles a CPU read fault
+through PageManager, Rasterizer::ReadMemory and BufferCache::ReadMemory. Confirm
+GPU completion, stalls and first frame on a device. Audio3D and Vdecsw imports
+remain unresolved and may stop execution if called.
