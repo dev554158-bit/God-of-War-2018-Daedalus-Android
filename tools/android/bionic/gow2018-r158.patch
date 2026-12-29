@@ -1,0 +1,405 @@
+diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+index 679b087..1103a4b 100644
+--- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
++++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+@@ -82,7 +82,7 @@ struct BufferCache::Early {
+     std::array<Ticket, Count> tickets{};
+     std::deque<VAddr> pending;
+     std::atomic<u64> epoch{1};
+-    Gow55Epoch hdr55;
++    Gow158Epoch hdr55;
+     unsigned cursor{}, issued{}, used{};
+     u64 cooldown{};
+     bool split{}, speculative{}, async_fault{};
+@@ -695,7 +695,8 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+         h.hdr_tagged = false;
+         const auto addr = h.hdr_addr;
+         const auto frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
+-        const auto epoch = h.hdr55.token(addr);
++        const auto epoch = h.hdr55.begin(addr);
++        const bool alias158 = h.hdr55.collision.exchange(false, std::memory_order_relaxed);
+         const auto ticket = h.previous_tick;
+         // Rotate three disjoint HDR slots. Submit the
+         // current copy before waiting on the previous one. All slots are in
+@@ -782,6 +783,8 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+             GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
+             GowGraphicsLog::earlyIssued.fetch_add(1, std::memory_order_relaxed);
+             GowGraphicsLog::earlyBytes.fetch_add(16, std::memory_order_relaxed);
++            if (alias158)
++                GowGraphicsLog::hdr_alias158.fetch_add(1, std::memory_order_relaxed);
+             GowGraphicsLog::TraceRange("hdr_prev", addr, 16);
+         } else {
+             h.older_tick = 0;
+diff --git a/gpu/shadps4/video_core/buffer_cache/gow55_epoch.h b/gpu/shadps4/video_core/buffer_cache/gow55_epoch.h
+index a348e54..b8e137c 100644
+--- a/gpu/shadps4/video_core/buffer_cache/gow55_epoch.h
++++ b/gpu/shadps4/video_core/buffer_cache/gow55_epoch.h
+@@ -3,6 +3,7 @@
+ #include <array>
+ #include <atomic>
+ #include <cstdint>
++#include <cstdlib>
+ 
+ // Only for the 16-byte pipelined HDR ticket. Hash collisions invalidate
+ // conservatively. Unknown ranges and large remaps invalidate every ticket.
+@@ -28,3 +29,52 @@ struct Gow55Epoch {
+         return value;
+     }
+ };
++
++// Only the queue owner publishes a new HDR ticket. Map/invalidate callers
++// may run concurrently. Keep the original 64 KiB granularity, including
++// the second page of a straddling copy, but compare full guest page numbers.
++// An address switch is always a discontinuity, even when switching back.
++struct Gow158Epoch {
++    using U = Gow55Epoch::U;
++    static constexpr U Shift = Gow55Epoch::Shift;
++    static constexpr U Unset = UINT64_MAX;
++    const bool legacy = std::getenv("GOW158_NO_HDR") != nullptr;
++    Gow55Epoch fallback;
++    std::atomic<U> watched{Unset};
++    std::atomic<U> version{};
++    std::atomic<bool> collision{};
++
++    U begin(U address) {
++        if (legacy) return fallback.token(address);
++        if (watched.load() != address) {
++            watched.store(address);
++            version.fetch_add(1);
++        }
++        return version.load();
++    }
++
++    U token(U address) const {
++        return legacy ? fallback.token(address) : version.load();
++    }
++
++    void touch(U address, U bytes) {
++        if (legacy) return fallback.touch(address, bytes);
++        const U target = watched.load();
++        if (target == Unset) return; // No published ticket exists yet.
++        if (!bytes || bytes - 1 > UINT64_MAX - address || target > UINT64_MAX - 15) {
++            version.fetch_add(1);
++            return;
++        }
++        const U first = address >> Shift, last = (address + bytes - 1) >> Shift;
++        const U lo = target >> Shift, hi = (target + 15) >> Shift;
++        if (first <= hi && last >= lo) {
++            version.fetch_add(1);
++            return;
++        }
++        // Diagnostic only. Would the old modulo table reject this result?
++        constexpr U mask = Gow55Epoch::Count - 1;
++        if (bytes >= (mask << Shift) || ((lo - first) & mask) <= last - first ||
++            ((hi - first) & mask) <= last - first)
++            collision.store(true, std::memory_order_relaxed);
++    }
++};
+diff --git a/gpu/shadps4/video_core/gow_graphics_log.h b/gpu/shadps4/video_core/gow_graphics_log.h
+index 728c0a3..20fc3f4 100644
+--- a/gpu/shadps4/video_core/gow_graphics_log.h
++++ b/gpu/shadps4/video_core/gow_graphics_log.h
+@@ -9,6 +9,7 @@ namespace GowGraphicsLog {
+ // Only manual captures. Synchronize with the probe before it closes passes.txt.
+ inline std::atomic<unsigned> map54{}, invalid54{}, extend54{};
+ inline std::atomic<unsigned> hdr_reason[7]{};
++inline std::atomic<unsigned> hdr_alias158{};
+ // Window totals for consecutive HDR readbacks, grouped by previous ticket readiness.
+ struct HdrTiming {
+     std::atomic<unsigned> samples{};
+@@ -147,6 +148,7 @@ inline void Report() {
+     fprintf(stderr, "GOW2018 balanced: id=%u ready=%u offset=%u sparse=%u refresh=%u reusedPages=%u\n",
+             n, balancedReady.exchange(0), balancedOffset.exchange(0), balancedSparse.exchange(0),
+             balancedRefresh.exchange(0), balancedReuse.exchange(0));
++    std::fprintf(stderr,"GOW158 HDR id=%u reusedAfterAlias=%u\n", n, hdr_alias158.exchange(0));
+     std::fprintf(stderr,"GOW54 faults map=%u invalidate=%u extend=%u\n",
+         map54.exchange(0), invalid54.exchange(0), extend54.exchange(0));
+     std::fprintf(stderr,"GOW54 HDR missing=%u arena=%u addr=%u mapping=%u frame=%u race=%u write=%u\n",
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow125_copy.h b/gpu/shadps4/video_core/renderer_vulkan/gow125_copy.h
+index 15d61d7..38980ab 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow125_copy.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow125_copy.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ #pragma once
++#include <cstdint>
+ 
+ namespace Gow125 {
+ // The caller still registers conservative bounds after the copy. A hit on
+@@ -13,4 +14,37 @@ bool CopyConflict(const Regions& regions, bool hit, Query accessed) {
+     }
+     return false;
+ }
++
++// Retain conservative coverage with at most two inserts. An ordered batch
++// may omit its largest untouched gap. For unordered regions, keep the span.
++// This is metadata only. Never change the order or shape of Vulkan copies.
++template <class Regions, class Register>
++bool Track158(const Regions& regions, bool dst, std::uint64_t first,
++              std::uint64_t end, bool enabled, Register emit) {
++    using U = std::uint64_t;
++    U left = first, right = first;
++    if (enabled && regions.size() <= 16 && end > first && end - first > 4096) {
++        U covered = first, previous = first;
++        for (const auto& r : regions) {
++            const U offset = dst ? r.dstOffset : r.srcOffset;
++            if (offset < previous || offset >= end || !r.size || r.size > end - offset) {
++                right = left;
++                break;
++            }
++            if (offset > covered && offset - covered > right - left) {
++                left = covered;
++                right = offset;
++            }
++            previous = offset;
++            if (offset + r.size > covered) covered = offset + r.size;
++        }
++    }
++    if (left > first && right < end && right - left >= 4096) {
++        emit(first, left - first);
++        emit(right, end - right);
++        return true;
++    }
++    emit(first, end - first);
++    return false;
++}
+ } // namespace Gow125
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+index b70c7a9..bda479b 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -409,6 +409,81 @@ static vk::Format GetFrameViewFormat(const Libraries::VideoOut::PixelFormat form
+     return {};
+ }
+ 
++#ifdef __ANDROID__
++// Bounded startup diagnostic for an audible game with a black screen.
++// Sample the same SDR source already in transfer-src layout, before Android
++// composition. Persist only aggregate counts. No fence or submission added.
++struct Sample158 {
++    static constexpr u32 count = 15;
++    unsigned lit{}, peak{};
++    static bool due(u32 n) {
++        return n <= 832 && n % 144 == 112;
++    }
++    static s32 position(u32 extent, u32 i, u32 cells) {
++        return s32(u64(extent) * (2 * i + 1) / (2 * cells));
++    }
++    explicit Sample158(const u8* rgb) {
++        for (u32 i = 0; i < count; ++i, rgb += 4) {
++            const unsigned value = std::max({rgb[0], rgb[1], rgb[2]});
++            peak = std::max(peak, value);
++            lit += value > 8;
++        }
++    }
++};
++
++static void Startup158(const Instance& instance, Scheduler& scheduler, vk::CommandBuffer cmd,
++                       vk::Image image, u32 w, u32 h) {
++    static thread_local u32 frame{};
++    if (frame >= 832 || !w || !h) return;
++    const u32 n = ++frame;
++    if (!Sample158::due(n) || std::getenv("GOW158_NO_PROBE")) return;
++    constexpr u32 count = Sample158::count;
++    const VkBufferCreateInfo ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++                                .size = count * 4,
++                                .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
++    const VmaAllocationCreateInfo alloc_ci{
++        .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
++        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
++    VkBuffer buffer{};
++    VmaAllocation allocation{};
++    VmaAllocationInfo info{};
++    auto allocator = instance.GetAllocator();
++    if (vmaCreateBuffer(allocator, &ci, &alloc_ci, &buffer, &allocation, &info) != VK_SUCCESS)
++        return;
++    if (!info.pMappedData) {
++        vmaDestroyBuffer(allocator, buffer, allocation);
++        return;
++    }
++    std::array<vk::BufferImageCopy, count> regions{};
++    for (u32 i = 0; i < count; ++i) {
++        regions[i] = vk::BufferImageCopy{
++            .bufferOffset = i * 4u,
++            .imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
++            .imageOffset = {Sample158::position(w, i % 5, 5),
++                            Sample158::position(h, i / 5, 3), 0},
++            .imageExtent = {1, 1, 1}};
++    }
++    cmd.copyImageToBuffer(image, vk::ImageLayout::eTransferSrcOptimal, buffer, regions);
++    const vk::BufferMemoryBarrier visible{
++        .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
++        .dstAccessMask = vk::AccessFlagBits::eHostRead,
++        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++        .buffer = vk::Buffer{buffer}, .offset = 0, .size = ci.size};
++    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost,
++                        {}, {}, visible, {});
++    const auto tick = scheduler.CurrentTick();
++    scheduler.DeferPriorityOperation([allocator, buffer, allocation, info, n, tick] {
++        if (vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE) == VK_SUCCESS) {
++            const Sample158 sample(static_cast<const u8*>(info.pMappedData));
++            std::fprintf(stderr, "GOW158 SDR frame=%u tick=%llu above8=%u/15 peak=%u\n",
++                         n, (unsigned long long)tick, sample.lit, sample.peak);
++        }
++        vmaDestroyBuffer(allocator, buffer, allocation);
++    });
++}
++#endif
++
+ // gow3: raw copy of an image for GOW3_FRAME_DUMP_TRIGGER, written once the GPU is done.
+ static void DumpRaw(const Instance& instance, Scheduler& scheduler, vk::CommandBuffer cmdbuf,
+                     vk::Image image, vk::ImageLayout layout, u32 w, u32 h, const char* name,
+@@ -1000,6 +1075,10 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+             };
+             cmdbuf.copyImage(frame->image, vk::ImageLayout::eTransferSrcOptimal,
+                              swapchain_image, vk::ImageLayout::eTransferDstOptimal, copy);
++#ifdef __ANDROID__
++            if (is_game_frame && !is_reusing_frame)
++                Startup158(instance, scheduler, cmdbuf, frame->image, extent.width, extent.height);
++#endif
+         } else {
+             cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal,
+                              swapchain_image, vk::ImageLayout::eTransferDstOptimal,
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 669c0ac..8579f72 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -2159,7 +2159,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredi
+     }
+ 
+     if (needs_barrier) {
+-        runtime.FlushBarriers();
++        runtime.FlushBarriers(true);
+     }
+ 
+     if (scheduler.InRenderingScope()) scheduler.EndRendering();
+@@ -2257,7 +2257,7 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
+     CheckInputRead(buffer, base, size, vk::AccessFlagBits2::eIndirectCommandRead);
+ 
+     if (needs_barrier) {
+-        runtime.FlushBarriers();
++        runtime.FlushBarriers(true);
+     }
+ 
+     scheduler.PrepareIndirect122();
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+index bc837f0..37e78b9 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+@@ -136,7 +136,7 @@ void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer*
+     bool needs_flush{};
+     if (bounded) {
+         // Reject false RAW/WAR/WAW dependencies on padding only. Keep the
+-        // original bounding access registrations below. Costs at most 16
++        // bounded access registrations below. Costs at most 16
+         // exact probes per side and only on a positive, sparse broad phase.
+         static const bool exact156 = !std::getenv("GOW156_NO_SPARSE");
+         bool avoided156 = false;
+@@ -185,10 +185,23 @@ void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer*
+     if (tail46) timer46->Resume(tail46);
+ 
+     if (bounded) {
+-        AccessBuffer(src, src_min, src_max - src_min, vk::PipelineStageFlagBits2::eCopy,
+-                     vk::AccessFlagBits2::eTransferRead);
+-        AccessBuffer(dst, dst_min, dst_max - dst_min, vk::PipelineStageFlagBits2::eCopy,
+-                     vk::AccessFlagBits2::eTransferWrite);
++        static const bool split158 = !std::getenv("GOW158_NO_RANGES");
++        const bool split = split158 && src != dst;
++        const bool read = Gow125::Track158(copies, false, src_min, src_max, split,
++            [&](u64 offset, u64 bytes) {
++                AccessBuffer(src, offset, bytes, vk::PipelineStageFlagBits2::eCopy,
++                             vk::AccessFlagBits2::eTransferRead);
++            });
++        const bool written = Gow125::Track158(copies, true, dst_min, dst_max, split,
++            [&](u64 offset, u64 bytes) {
++                AccessBuffer(dst, offset, bytes, vk::PipelineStageFlagBits2::eCopy,
++                             vk::AccessFlagBits2::eTransferWrite);
++            });
++        if (read || written) {
++            static thread_local u64 batches{};
++            if ((++batches & 4095u) == 1)
++                std::fprintf(stderr, "GOW158 sparseBatches=%llu\n", (unsigned long long)batches);
++        }
+         return;
+     }
+     for (const auto& copy : copies) {
+@@ -896,7 +909,7 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
+     memory_barrier.srcAccessMask |= src_access & WRITE_MASK;
+ }
+ 
+-void Runtime::FlushBarriers() {
++void Runtime::FlushBarriers(bool dispatch) {
+     BeforeImageAccess();
+     vk::DependencyInfo dep_info{};
+ 
+@@ -913,7 +926,15 @@ void Runtime::FlushBarriers() {
+         return;
+     }
+ 
+-    scheduler.EndRendering();
++    // A buffer-only dependency does not unbind the compute pipeline.
++    // Only the two guest dispatch paths opt in, after resource preparation.
++    // PrepareIndirect122 still ends an active rendering scope, and resets
++    // the graphics descriptor, index and push caches unconditionally.
++    static const bool keep158 = !std::getenv("GOW158_NO_COMPUTE");
++    if (dispatch && keep158 && !dep_info.imageMemoryBarrierCount)
++        scheduler.PrepareIndirect122(true);
++    else
++        scheduler.EndRendering();
+     if (auto* p = GpuProfiler::Get(); p && p->Records(&scheduler))
+         p->NoteBarrier(dep_info.imageMemoryBarrierCount, bool(memory_barrier.srcStageMask) && !memory_barrier.srcAccessMask);
+     auto* timer46 = GpuProfiler::Get();
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.h b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.h
+index edf2f52..c998faf 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.h
+@@ -97,7 +97,7 @@ public:
+     bool IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
+                           bool check_read_access = false);
+ 
+-    void FlushBarriers();
++    void FlushBarriers(bool dispatch = false);
+ 
+     void SetArenaWriteHook(void (*hook)(void*, VAddr, u64), void* context) {
+         arena_write_hook = hook;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+index eb39522..c35a173 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+@@ -944,7 +944,8 @@ public:
+                deferred_signals_issued.load(std::memory_order_acquire);
+     }
+ 
+-    void PrepareIndirect122() {
++    void PrepareIndirect122(bool buffer_barrier = false) {
++        if (buffer_barrier) gow_buffer_barrier158 = true;
+         if (is_rendering) {
+             EndRendering();
+             return;
+@@ -961,11 +962,14 @@ public:
+     bool NeedGowCompute(vk::Pipeline handle, bool eligible) {
+         const bool reused = eligible && handle && gow_compute == handle;
+         gow_compute = eligible ? handle : vk::Pipeline{};
++        if (reused && gow_buffer_barrier158) ++gow_cs_after_barrier158;
++        gow_buffer_barrier158 = false;
+         if (eligible) {
+             gow_cs_reused += reused;
+             if (++gow_cs_seen == 1024) {
+                 std::fprintf(stderr, "GOW122 eligible compute calls=1024 bindsSaved=%u\n", gow_cs_reused);
+-                gow_cs_seen = gow_cs_reused = 0;
++                std::fprintf(stderr, "GOW158 computeReusedAfterBarrier=%u\n", gow_cs_after_barrier158);
++                gow_cs_seen = gow_cs_reused = gow_cs_after_barrier158 = 0;
+             }
+         }
+         return !reused;
+@@ -1115,7 +1119,8 @@ private:
+     vk::Buffer gow_index{};
+     vk::IndexType gow_type{};
+     u64 gow_offset{}, gow_saved_ib{}, gow_merged{}, gow_mrt{}, gow_z{};
+-    unsigned gow_cs_seen{}, gow_cs_reused{};
++    unsigned gow_cs_seen{}, gow_cs_reused{}, gow_cs_after_barrier158{};
++    bool gow_buffer_barrier158{};
+     u64 gow_draws{}, gow_reused{}, gow_depth_reused{}, gow_material_reused{};
+     // gow3: threaded recording
+     std::unique_ptr<RecordChunk> record_chunk;
