@@ -220,3 +220,13 @@ jobs:
         with:
           name: GOW2018-launcher-screens
           path: screen-*.png
+
+  signed-apk:
+    needs: [build, launcher-smoke]
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/sign.yml
+    with:
+      artifact: Native-for-offline-signing
+    secrets:
+      GOW_KEYSTORE_B64: ${{ secrets.GOW_KEYSTORE_B64 }}
+      GOW_STORE_PASS: ${{ secrets.GOW_STORE_PASS }}

@@ -1,0 +1,60 @@
+name: Sign verified GOW 2018 APK
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+    secrets:
+      GOW_KEYSTORE_B64:
+        required: true
+      GOW_STORE_PASS:
+        required: true
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main' && github.repository == 'erickmendes22/God-of-War-2018-Daedalus-Android'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact || 'Launcher-for-offline-signing' }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.artifact && github.run_id || '52452824410' }}
+          path: staging
+      - name: Verify manual 0.1.0 input
+        if: ${{ !inputs.artifact }}
+        run: |
+          echo '756c2a72e21ecf712f992a643dc022b4482a2cb8fe1bf2e25211fcc9d03dfc24  staging/bionic-aligned.apk' | sha256sum -c -
+          mv staging/bionic-aligned.apk staging/unsigned.bin
+      - name: Sign only with the original certificate
+        shell: bash
+        env:
+          KEY_B64: ${{ secrets.GOW_KEYSTORE_B64 }}
+          PW: ${{ secrets.GOW_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KEY_B64" && test -n "$PW" || exit 1
+          key=$(mktemp "$RUNNER_TEMP/gow.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEY_B64" | base64 -d > "$key"
+          unset KEY_B64
+          bt=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          mkdir signed
+          apk="signed/GOW2018-Android-v0.1.0-bionic-arm64.apk"
+          "$bt" sign --ks "$key" --ks-key-alias bionic --ks-pass env:PW --out "$apk" staging/unsigned.bin
+          unset PW
+          "$bt" verify --print-certs "$apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: 4280db3f354bb6e1c3554d6060e192c50f0b50276222cb3011178fab13dc0f45'
+          cd signed
+          sha256sum *.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GOW2018-0.1.0-SIGNED-arm64
+          path: |
+            signed/*.apk
+            signed/SHA256SUMS
+          if-no-files-found: error
