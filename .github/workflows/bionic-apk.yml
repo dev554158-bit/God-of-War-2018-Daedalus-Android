@@ -176,17 +176,11 @@ jobs:
           fi
           "$ANDROID_HOME/build-tools/$GOW3_BUILD_TOOLS/apksigner" verify --print-certs out/release/GOW2018-Android-*.apk | tee "$RUNNER_TEMP/gow-cert.txt"
           "$ANDROID_HOME/build-tools/$GOW3_BUILD_TOOLS/zipalign" -c -P 16 4 out/release/bionic-aligned.apk
+          cp out/release/bionic-aligned.apk out/release/unsigned.bin
       - uses: actions/upload-artifact@v4
         with:
           name: Native-for-offline-signing
-          path: out/release/bionic-aligned.apk
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Native-internal-smoke-only
-          path: |
-            out/release/GOW2018-Android-v*-bionic-arm64.apk
-            out/release/GOW2018-Android-v*-bionic-arm64.apk.sha256
+          path: out/release/unsigned.bin
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -201,17 +195,17 @@ jobs:
 
   launcher-smoke:
     needs: build
-    if: ${{ !cancelled() && (needs.build.result == 'success' || contains(github.event.head_commit.message, '[ui-test]')) }}
+    if: needs.build.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Native-internal-smoke-only
+          name: Native-for-offline-signing
           github-token: ${{ github.token }}
-          run-id: ${{ contains(github.event.head_commit.message, '[ui-test]') && '52044749907' || github.run_id }}
-          path: out/release
+          path: staging
+      - run: bash .github/emulator-only.sh
       - name: Enable emulator acceleration
         run: sudo chown "$USER" /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -226,4 +220,3 @@ jobs:
         with:
           name: GOW2018-launcher-screens
           path: screen-*.png
-

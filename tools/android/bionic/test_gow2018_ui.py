@@ -74,10 +74,13 @@ try:
             app=window.find(".//node[@package='com.daedalus.gow2018']")
             if app is None:
                 continue
-            x,y,right,bottom=map(int,re.findall(r'\d+',app.get('bounds')))
-            if (right-x>bottom-y)==bool(rotation):
-                print("Launcher rotation",rotation,app.get('bounds'),flush=True)
-                capture('landscape' if rotation else 'portrait')
+            # A setup dialog may be wider than tall even in portrait.
+            import struct
+            frame=adb('exec-out','screencap','-p')
+            width,height=struct.unpack('>II',frame[16:24])
+            if (width>height)==bool(rotation):
+                print("Launcher rotation",rotation,width,height,flush=True)
+                Path('screen-landscape.png' if rotation else 'screen-portrait.png').write_bytes(frame)
                 break
         else:
             print(shell('dumpsys','input').split('SurfaceOrientation:')[-1][:90])

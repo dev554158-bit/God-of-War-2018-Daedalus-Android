@@ -52,18 +52,12 @@ jobs:
           bash tools/android/bionic/sign_apk.sh
           python3 tools/android/bionic/launcher_payload.py out/release/GOW2018-Android-*.apk
           mkdir -p staging
-          cp out/release/bionic-aligned.apk staging/
-          cp out/release/GOW2018-Android-*.apk staging/smoke.apk
+          cp out/release/bionic-aligned.apk staging/unsigned.bin
       - uses: actions/upload-artifact@v4
         with:
           name: Launcher-for-offline-signing
-          path: staging/bionic-aligned.apk
+          path: staging/unsigned.bin
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Internal-smoke-only
-          path: staging/smoke.apk
-          retention-days: 1
   launcher-smoke:
     needs: build
     runs-on: ubuntu-24.04
@@ -72,8 +66,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Internal-smoke-only
-          path: out/release
+          name: Launcher-for-offline-signing
+          path: staging
+      - run: bash .github/emulator-only.sh
       - run: sudo chown "$USER" /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:

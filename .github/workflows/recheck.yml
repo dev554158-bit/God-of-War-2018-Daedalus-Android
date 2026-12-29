@@ -1,8 +1,5 @@
 name: Recheck launcher on emulator
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/recheck.yml']
   workflow_dispatch:
     inputs:
       run:
@@ -20,10 +17,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Internal-smoke-only
+          name: Launcher-for-offline-signing
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.run || '52452824410' }}
-          path: out/release
+          run-id: ${{ inputs.run }}
+          path: staging
+      - run: bash .github/emulator-only.sh
       - run: sudo chown "$USER" /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
