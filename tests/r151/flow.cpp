@@ -31,6 +31,9 @@ static u64 mix(u64 x,int count){
 #ifdef TEST_RELEASE152
 #include "release.h"
 #endif
+#ifdef TEST_STREAM153
+#include "stream.h"
+#endif
 struct Replay:Schedule{
 #ifdef TEST_RELEASE152
 #include "batch.inc"
@@ -91,6 +94,9 @@ struct Replay:Schedule{
 #ifdef TEST_RELEASE152
             if (!scenario && i<conflicts) batch(i);
 #endif
+#ifdef TEST_STREAM153
+            if (!scenario) stream153.issue(i);
+#endif
             busy=i<initial;
             dependent=i>=safe;
             cmd.header.predicate.v=scenario==2?PM4Predicate::PredEnable:PM4Predicate::PredDisable;
@@ -117,6 +123,9 @@ struct Replay:Schedule{
             assert(!requested&&cmd.Test(0));
             ++cases;
             producer^=mix(seq+10000,26000);
+#ifdef TEST_STREAM153
+            if (!scenario) stream153.consume(i);
+#endif
             DrainDrawPipe(2); // next actual dependency and completion of all work
         }
         assert(seq==done);
@@ -141,6 +150,9 @@ int main(int argc,char**argv){
     mt19937 rng(151);
 #ifdef TEST_RELEASE152
     check152();
+#ifdef TEST_STREAM153
+#include "measure.inc"
+#endif
     cout<<"eligible,rep,mode,ns,cpu,chains,skipped,irqs\n";
     // 7 repeats six eligible releases with immediate dependent reads.
     assert(count>=r.conflicts);

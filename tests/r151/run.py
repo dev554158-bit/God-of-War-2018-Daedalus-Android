@@ -11,7 +11,8 @@ def cut(s,a,b):
  return s[i:s.index(b,i)]
 with tempfile.TemporaryDirectory() as tmp:
  out=Path(tmp)
- release='--release' in sys.argv[3:]
+ stream='--stream' in sys.argv[3:]
+ release=stream or '--release' in sys.argv[3:]
  for n,root in enumerate(roots,150):
     amd=root/'amdgpu'
     s=(amd/'liverpool.cpp').read_text()
@@ -48,5 +49,10 @@ struct Schedule {
  pm=(here.parents[1]/'gpu/shadps4/video_core/amdgpu/pm4_cmds.h').read_text().split('struct PM4CmdWaitRegMem {')[1]
  (out/'op.inc').write_text(cut(pm,'    enum class Engine','    PM4Type3Header'))
  (out/'test.inc').write_text(cut(pm,'    bool TestValue','\n};'))
- sp.run(['g++','-std=c++20','-pthread','-O3',*(['-DTEST_RELEASE152'] if release else []),'-I',out,'-I',amd,'-I',root,here/'flow.cpp','-o',out/'flow'],check=True)
- sp.run([out/'flow',*[arg for arg in sys.argv[3:] if arg!='--release']],check=True,timeout=100)
+ extra=[]
+ if stream:
+    sys.path.insert(0,str(here.parent/'r153'))
+    from prepare import prepare
+    extra=prepare(roots,out,cut)
+ sp.run(['g++',*extra,'-std=c++20','-pthread','-O3',*(['-DTEST_RELEASE152'] if release else []),'-I',out,'-I',amd,'-I',root,here/'flow.cpp','-o',out/'flow'],check=True)
+ sp.run([out/'flow',*[arg for arg in sys.argv[3:] if arg not in ('--release','--stream')]],check=True,timeout=100)

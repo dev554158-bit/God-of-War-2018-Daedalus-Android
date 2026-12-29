@@ -1,0 +1,160 @@
+diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+index de42521..9d7c433 100644
+--- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
++++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+@@ -1300,14 +1300,28 @@ const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::Buffe
+         // Keep guest reads within each validated region and never cross a hole.
+         static const bool split121 = std::getenv("GOW109_SURFACES") &&
+                                      !std::getenv("GOW121_LEGACY_UPLOAD");
+-        if (split121 && total_size_bytes >= 8_MB && total_size_bytes <= 16_MB &&
++        const bool wide121 = split121 && total_size_bytes >= 8_MB && total_size_bytes <= 16_MB &&
+             copies.size() >= 2 &&
+             Gow3Copy::Enabled() &&
+             std::any_of(copies.begin(), copies.end(), [](const auto& c) { return c.size > 1_MB; }) &&
+             std::all_of(copies.begin(), copies.end(), [](const auto& c) {
+                 return c.size >= 1_MB;
+-            })) {
+-            constexpr u64 chunk = 1_MB;
++            });
++        // Bounded single-span uploads otherwise run serially inside a copy
++        // worker (nested ParallelFor is disabled). Preserve R121's wide band.
++        static const bool split153 = !std::getenv("GOW153_NO_SPLIT");
++        const bool single153 = split121 && split153 && copies.size() == 1 &&
++            total_size_bytes >= 2_MB && total_size_bytes <= 4_MB &&
++            copies.front().size == total_size_bytes && Gow3Copy::Enabled() && Gow3Copy::Idle() &&
++            (staging.buffer->is_coherent ||
++             ((staging.offset + copies.front().srcOffset) % instance.NonCoherentAtomSize() == 0 &&
++              512_KB % instance.NonCoherentAtomSize() == 0));
++        if (wide121 || single153) {
++            if (single153) {
++                Gow140::split153.fetch_add(1, std::memory_order_relaxed);
++                Gow140::bytes153.fetch_add(total_size_bytes, std::memory_order_relaxed);
++            }
++            const u64 chunk = single153 ? 512_KB : 1_MB;
+             for (auto& copy : copies) {
+                 for (u64 at = 0; at < copy.size; at += chunk) {
+                     const Gow3Copy::Item item{
+diff --git a/gpu/shadps4/video_core/buffer_cache/region_manager.h b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+index ced10a7..7ed0c88 100644
+--- a/gpu/shadps4/video_core/buffer_cache/region_manager.h
++++ b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+@@ -41,6 +41,8 @@ class RegionManager {
+ public:
+     explicit RegionManager(PageManager* tracker_, VAddr cpu_addr_)
+         : tracker{tracker_}, cpu_addr{cpu_addr_} {
++        static const bool trim153 = std::getenv("GOW109_SURFACES") && !std::getenv("GOW153_NO_TRIM");
++        sparse153 = trim153;
+         cpu.Fill();
+         gpu.Clear();
+         light.Clear();
+@@ -135,7 +137,36 @@ public:
+                                window == 128 * TRACKER_BYTES_PER_PAGE) {
+                         // Aligned 1 MiB and 512 KiB windows cover whole words.
+                         const auto end = first + window / TRACKER_BYTES_PER_PAGE;
+-                        for (auto page = first; page < end; page += 64)
++                        auto lo = first;
++                        auto hi = end;
++                        // Only trim speculative neighbours of repeated single-page
++                        // faults. Never cross a full writable word to dirty a
++                        // second island. A later store there still faults normally.
++                        if (sparse153 && end - first == 256 && end_page == start_page + 1) {
++                            auto& previous = prior153[first / 256];
++                            const auto word = (start_page - first) / 64;
++                            if (previous == word + 1) {
++                                if (word >= 2 && !writeable.CountClear122(first + 64, first + 128) &&
++                                    writeable.CountClear122(first, first + 64))
++                                    lo = first + 128;
++                                if (word <= 1 && !writeable.CountClear122(first + 128, first + 192) &&
++                                    writeable.CountClear122(first + 192, end))
++                                    hi = first + 128;
++                                if (lo != first || hi != end)
++                                    Gow140::windows153.fetch_add(1, std::memory_order_relaxed);
++                            }
++                            // If the next fault moves, fall back to full windows
++                            // for sixteen faults. Avoid repeated split faults
++                            // when a producer starts writing both islands.
++                            if (previous > 4) {
++                                if (--previous == 4) previous = 0;
++                            } else if (previous && previous != word + 1) {
++                                previous = 20;
++                            } else {
++                                previous = static_cast<u8>(word + 1);
++                            }
++                        }
++                        for (auto page = lo; page < hi; page += 64)
+                             cpu.IncludeUnmarkedWord(page, gpu, writeable);
+                     } else {
+                         RegionBits neighbours(~(gpu | writeable), first,
+@@ -330,6 +361,9 @@ private:
+ 
+     std::array<u8, NUM_PAGES_PER_REGION> write_faults{};
+     Gow57::Stream stream57{};
++    bool sparse153{};
++    // One prior fault word per MiB, accessed under the existing region lock.
++    std::array<u8, NUM_PAGES_PER_REGION / 256> prior153{};
+     RegionBits hot{};
+     u32 num_hot = 0;
+     std::chrono::steady_clock::time_point hot_since{};
+diff --git a/gpu/shadps4/video_core/gow140_trace.h b/gpu/shadps4/video_core/gow140_trace.h
+index 5a9d90b..2e85c2d 100644
+--- a/gpu/shadps4/video_core/gow140_trace.h
++++ b/gpu/shadps4/video_core/gow140_trace.h
+@@ -93,7 +93,11 @@ inline void Checked(Entry entry, Submit submit) {
+ static_assert(std::atomic<Word>::is_always_lock_free);
+ inline std::atomic<Word> protect_ns{}, samples{}, lock_ns{}, change_ns{}, read_ns{}, extend_ns{}, flushes{};
+ inline std::atomic<Word> counter{};
++inline std::atomic<Word> split153{}, bytes153{}, windows153{}, tails153{}, tailBytes153{};
+ inline void Report() {
++    std::fprintf(stderr,"GOW153 split=%llu splitBytes=%llu trimmedWindows=%llu localTails=%llu tailBytes=%llu\n",
++                 split153.exchange(0),bytes153.exchange(0),windows153.exchange(0),
++                 tails153.exchange(0),tailBytes153.exchange(0));
+     std::fprintf(stderr,"GOW140 sampledWrites=%llu regionLockNs=%llu stateIncludingProtectionNs=%llu protectNs=%llu "
+                  "readNs=%llu extensionNs=%llu readbacks=%llu\n",
+                  samples.exchange(0),lock_ns.exchange(0),change_ns.exchange(0),protect_ns.exchange(0),
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+index 08261e8..6f37b32 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -603,7 +603,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info, std::source_location caller) {
+     }
+     // Queue pending CPU batches before blocking on the recorder. The
+     // submission still waits for every host copy and deferred fence.
+-    FlushGuestBatch();
++    FlushSubmit153();
+     Gow3Copy::FlushBatch();
+     const bool sample_submit = GpuProfiler::Get() && GpuProfiler::Get()->Records(this) &&
+                                GpuProfiler::Get()->Sampling();
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+index a250db9..3533bf4 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+@@ -885,6 +885,29 @@ public:
+         guest_bytes += item.size;
+         if (guest_batch.size() >= 24 || guest_bytes >= 256 * 1024) FlushGuestBatch();
+     }
++    // Only at the final submit boundary. Keep the asynchronous head start
++    // at PrepareFrame and preserve the earlier signal/recorder ordering.
++    void FlushSubmit153() {
++        if (guest_batch.empty()) return;
++        static const bool local153 = std::getenv("GOW109_SURFACES") &&
++                                     !std::getenv("GOW153_NO_TAIL");
++        if (!local153 || guest_bytes > 16384 || guest_batch.size() > 8 ||
++            host_copies_done.load(std::memory_order_acquire) < host_copies_issued ||
++            HasDeferredSignals() || !Gow3Copy::Idle()) {
++            FlushGuestBatch();
++            return;
++        }
++        Gow140::tails153.fetch_add(1, std::memory_order_relaxed);
++        Gow140::tailBytes153.fetch_add(guest_bytes, std::memory_order_relaxed);
++        std::vector<Gow3Copy::Item> tail;
++        tail.swap(guest_batch);
++        guest_bytes = 0;
++        for (const auto& item : tail) item.run(item);
++        if (guest_batch.empty()) {
++            tail.clear();
++            guest_batch.swap(tail);
++        }
++    }
+     void FlushGuestBatch() {
+         if (guest_batch.empty()) return;
+         auto work = std::make_shared<std::vector<Gow3Copy::Item>>();

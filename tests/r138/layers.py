@@ -8,7 +8,8 @@ v=Path('gpu/shadps4/video_core')
 source=out/'candidate'
 shutil.copytree(root/'gpu/shadps4',source/'gpu/shadps4')
 shutil.copytree(root/'gpu/shim',source/'gpu/shim')
-for rev in 'parallel r54 r55 r56 r57 r59 r60 r61 r68 r82 r83 r84 r86 r92 r93 r122 r130 r137 r138 r140 r141 r142 r143 r144 r145 r146 r147 r150 r151 r152'.split():
+for rev in 'parallel r54 r55 r56 r57 r59 r60 r61 r68 r82 r83 r84 r86 r92 r93 r122 r130 r137 r138 r140 r141 r142 r143 r144 r145 r146 r147 r150 r151 r152 r153'.split():
+    if rev=='r153' and sys.argv[2:] == ['--r152']: break
     if rev=='r152' and sys.argv[2:] == ['--r151']: break
     if rev=='r151' and sys.argv[2:] == ['--r150']: break
     if rev=='r150' and sys.argv[2:] == ['--r147']: break
