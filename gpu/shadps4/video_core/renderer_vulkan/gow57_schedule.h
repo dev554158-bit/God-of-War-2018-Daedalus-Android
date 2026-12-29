@@ -8,6 +8,7 @@
 #include <vector>
 #include <initializer_list>
 #include <cstring>
+#include "gow161_gpu.h"
 namespace Gow57 {
 using W=uint32_t;
 inline bool movable(W op,W mode) {
@@ -762,5 +763,6 @@ inline void prepare(std::vector<W>& code,uint64_t id) {
         std::fprintf(stderr,"GOW111 schedule=%08x mode=%u\n",W(id),row.mode);
         break;
     }
+    ::Vulkan::Gow161::prepare(code,id);
 }
 }
