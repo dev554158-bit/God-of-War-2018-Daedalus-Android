@@ -1,0 +1,230 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+index d9a034e..d9d3a46 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+@@ -109,9 +109,14 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
+     // The EBOOT switch adjusts sharpening but still submits the temporal
+     // resolve. The final display pass needs a square-root encoded colour.
+     // Replace only this program and retain the guest bindings and barriers.
+-    if (const char* size111=std::getenv("GOW111_NO_TAA"); info->pgm_hash==0x2b5ba6df && size111) {
++    const char* size111 = std::getenv("GOW111_NO_TAA");
++    const bool boot159 = info->pgm_hash == 0x2b5ba6df && Gow159::eligible(
++        instance.GetModelName(), std::getenv("GOW2018_FSR") || std::getenv("GOW2018_GSR2"),
++        size111 != nullptr, std::getenv("GOW159_NO_RECOVERY") != nullptr);
++    if (info->pgm_hash==0x2b5ba6df && (size111 || boot159)) {
+         unsigned w=0,h=0;
+-        std::sscanf(size111,"%ux%u",&w,&h);
++        if (boot159) { w=1280; h=720; }
++        else std::sscanf(size111,"%ux%u",&w,&h);
+         bool valid=w && h && info->buffers.size()==1 && info->images.size()==5 &&
+                    bindings.size()>=6 && instance.IsStorageImageWriteWithoutFormatEnabled();
+         for (u32 i=1;valid && i<=5;++i) {
+@@ -128,7 +133,10 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
+                     .layout=*pipeline_layout}, "spatial", [&](const auto& ci) {
+                     return device.createComputePipelineUnique(pipeline_cache,ci);
+                 });
+-                if (spatial.result==vk::Result::eSuccess) {
++                if (boot159 && spatial.result==vk::Result::eSuccess) {
++                    recovery159 = std::move(spatial.value);
++                    startup159 = std::make_shared<Gow159::Boot>();
++                } else if (spatial.result==vk::Result::eSuccess) {
+                     pipeline=std::move(spatial.value);
+                     spatial111=true;
+                     std::fprintf(stderr,"GOW111 TAA=off spatial=1 history=0 preload=%d\n",int(preloading));
+@@ -136,7 +144,9 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
+                 }
+             }
+         }
+-        std::fprintf(stderr,"GOW111 TAA fallback layout=%d images=%zu buffers=%zu\n",
++        if (boot159)
++            std::fprintf(stderr,"GOW159 native recovery available=%d\n",int(bool(startup159)));
++        else std::fprintf(stderr,"GOW111 TAA fallback layout=%d images=%zu buffers=%zu\n",
+                      int(valid),size_t(info->images.size()),size_t(info->buffers.size()));
+     }
+     const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
+index 2bc1da9..6a7d428 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
+@@ -3,6 +3,8 @@
+ 
+ #pragma once
+ 
++#include <memory>
++#include "gow159_boot.h"
+ #include "video_core/renderer_vulkan/vk_common.h"
+ #include "video_core/renderer_vulkan/vk_pipeline_common.h"
+ 
+@@ -50,9 +52,13 @@ public:
+                     vk::ShaderModule module, SerializationSupport& sdata, bool preloading);
+     ~ComputePipeline();
+     bool Spatial111() const { return spatial111; }
++    const auto& Startup159() const { return startup159; }
++    vk::Pipeline Recovery159() const { return *recovery159; }
+ 
+ private:
+     bool spatial111{};
++    std::shared_ptr<Gow159::Boot> startup159;
++    vk::UniquePipeline recovery159;
+     ComputePipelineKey compute_key;
+ };
+ 
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+index bda479b..5078d5e 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -4,6 +4,7 @@
+ #include "gow112_offline.h"
+ #include <cstdio>
+ #include "gow88_output.h"
++#include "gow159_boot.h"
+ #include "common/debug.h"
+ #include "common/elf_info.h"
+ #include "common/io_file.h"
+@@ -476,6 +477,7 @@ static void Startup158(const Instance& instance, Scheduler& scheduler, vk::Comma
+     scheduler.DeferPriorityOperation([allocator, buffer, allocation, info, n, tick] {
+         if (vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE) == VK_SUCCESS) {
+             const Sample158 sample(static_cast<const u8*>(info.pMappedData));
++            Gow159::display(n, sample.peak);
+             std::fprintf(stderr, "GOW158 SDR frame=%u tick=%llu above8=%u/15 peak=%u\n",
+                          n, (unsigned long long)tick, sample.lit, sample.peak);
+         }
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 8579f72..857eaa5 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -2108,6 +2108,94 @@ void Rasterizer::DispatchDirect() {
+     DispatchRecord(pipeline, pred);
+ }
+ 
++// Probe only compatible, native scene/resolve pairs. Keep the layout tracker
++// unchanged by restoring both images inside one recorded command.
++static bool BootImage159(const Instance& device, const VideoCore::Image& im, bool output) {
++    if (!im.backing || im.backing->num_samples != 1 || im.scene_proxy ||
++        !im.backing->subresource_states.empty() || im.info.props.is_volume ||
++        im.info.resources.levels != 1 || im.info.resources.layers != 1 ||
++        im.info.size.width != 1280 || im.info.size.height != 720 ||
++        !(im.usage_flags & vk::ImageUsageFlagBits::eTransferSrc) ||
++        im.info.pixel_format != vk::Format::eA2B10G10R10UnormPack32 ||
++        device.GetSupportedFormat(im.info.pixel_format, im.format_features) != im.info.pixel_format)
++        return false;
++    const auto& state = im.backing->state;
++    if (output) return state.layout == vk::ImageLayout::eGeneral &&
++                       bool(state.access_mask & vk::AccessFlagBits2::eShaderWrite);
++    return (state.layout == vk::ImageLayout::eGeneral ||
++            state.layout == vk::ImageLayout::eShaderReadOnlyOptimal) &&
++           !(state.access_mask & vk::AccessFlagBits2::eShaderWrite);
++}
++
++static void CheckResolve159(const Instance& device, Scheduler& scheduler,
++                            const std::shared_ptr<Gow159::Boot>& boot, bool recovery,
++                            const VideoCore::Image& scene, const VideoCore::Image& resolved) {
++    const unsigned ticket = boot->issued;
++    const auto alloc = device.GetAllocator();
++    const VkBufferCreateInfo ci{.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++        .size=2 * sizeof(u32) * Gow159::Pair::count, .usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT};
++    const VmaAllocationCreateInfo ai{.flags=VMA_ALLOCATION_CREATE_MAPPED_BIT |
++        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT, .usage=VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
++    VkBuffer buf{};
++    VmaAllocation mem{};
++    VmaAllocationInfo mapped{};
++    if (vmaCreateBuffer(alloc,&ci,&ai,&buf,&mem,&mapped) != VK_SUCCESS) {
++        boot->complete(ticket, false);
++        return;
++    }
++    if (!mapped.pMappedData) {
++        vmaDestroyBuffer(alloc,buf,mem);
++        boot->complete(ticket, false);
++        return;
++    }
++    const std::array images{scene.GetImage(),resolved.GetImage()};
++    const std::array layouts{scene.backing->state.layout,resolved.backing->state.layout};
++    scheduler.Record([buf,images,layouts](vk::CommandBuffer cmd) {
++        std::array<vk::ImageMemoryBarrier2,2> barriers{};
++        for (unsigned i=0;i<2;++i) {
++            barriers[i]=vk::ImageMemoryBarrier2{
++                .srcStageMask=vk::PipelineStageFlagBits2::eAllCommands,
++                .srcAccessMask=vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
++                .dstStageMask=vk::PipelineStageFlagBits2::eTransfer,
++                .dstAccessMask=vk::AccessFlagBits2::eTransferRead,
++                .oldLayout=layouts[i],.newLayout=vk::ImageLayout::eTransferSrcOptimal,
++                .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
++                .image=images[i],.subresourceRange={vk::ImageAspectFlagBits::eColor,0,1,0,1}};
++        }
++        cmd.pipelineBarrier2({.imageMemoryBarrierCount=2,.pImageMemoryBarriers=barriers.data()});
++        for (unsigned i=0;i<2;++i) {
++            std::array<vk::BufferImageCopy,Gow159::Pair::count> points{};
++            for (unsigned j=0;j<points.size();++j) {
++                points[j]=vk::BufferImageCopy{
++                    .bufferOffset=(i*points.size()+j)*sizeof(u32),
++                    .imageSubresource={vk::ImageAspectFlagBits::eColor,0,0,1},
++                    .imageOffset={128+256*int(j%5),120+240*int(j/5),0},.imageExtent={1,1,1}};
++            }
++            cmd.copyImageToBuffer(images[i],vk::ImageLayout::eTransferSrcOptimal,buf,points);
++            auto& b=barriers[i];
++            std::swap(b.oldLayout,b.newLayout);
++            std::swap(b.srcStageMask,b.dstStageMask);
++            std::swap(b.srcAccessMask,b.dstAccessMask);
++        }
++        const vk::MemoryBarrier2 host{.srcStageMask=vk::PipelineStageFlagBits2::eTransfer,
++            .srcAccessMask=vk::AccessFlagBits2::eTransferWrite,.dstStageMask=vk::PipelineStageFlagBits2::eHost,
++            .dstAccessMask=vk::AccessFlagBits2::eHostRead};
++        cmd.pipelineBarrier2({.memoryBarrierCount=1,.pMemoryBarriers=&host,
++                              .imageMemoryBarrierCount=2,.pImageMemoryBarriers=barriers.data()});
++    });
++    scheduler.DeferPriorityOperation([alloc,buf,mem,mapped,boot,ticket,recovery] {
++        bool lost=false;
++        if (vmaInvalidateAllocation(alloc,mem,0,VK_WHOLE_SIZE)==VK_SUCCESS) {
++            const Gow159::Pair sample(static_cast<const u32*>(mapped.pMappedData));
++            lost=sample.lost();
++            std::fprintf(stderr,"GOW159 resolve=%u recovery=%d sceneLit=%u/15 outputPeak=%u lost=%d\n",
++                         ticket,int(recovery),sample.scene,sample.peak,int(lost));
++        }
++        vmaDestroyBuffer(alloc,buf,mem);
++        boot->complete(ticket,lost);
++    });
++}
++
+ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredication& pred) {
+     FrameCapture::Poll();
+     gbuffer_draw = false;
+@@ -2188,8 +2276,28 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredi
+     // A fused dispatch already has its own GPU timestamp.
+     if (cs.pgm_hash == 0x2b5ba6df) mark();
+ 
+-    const vk::Pipeline handle = pipeline->Handle();
+     const u32 dim_x = cs_program.dim_x, dim_y = cs_program.dim_y, dim_z = cs_program.dim_z;
++    vk::Pipeline handle = pipeline->Handle();
++    bool recovery159 = false, sample159 = false;
++    if (const auto& boot = pipeline->Startup159(); boot && boot->serial <= 832) {
++        bool compatible = dim_x==160 && dim_y==90 && dim_z==1 && !upscaler->Enabled() &&
++            !pred.predicated && !probe17.trace && !FrameCapture::Active() &&
++            bound_images.size()==5 && bound_images[0] && bound_images[4] &&
++            bound_images[0]!=bound_images[4];
++        if (compatible) {
++            const auto& src=texture_cache.GetImage(bound_images[0]);
++            const auto& dst=texture_cache.GetImage(bound_images[4]);
++            compatible=BootImage159(instance,src,false) && BootImage159(instance,dst,true) &&
++                       src.GetImage()!=dst.GetImage();
++        }
++        recovery159=boot->next(compatible);
++        if (boot->serial==160 || boot->serial==320 || recovery159)
++            std::fprintf(stderr,"GOW159 dispatch=%u groups=%ux%ux%u images=%zu compatible=%d recovery=%d\n",
++                         boot->serial,dim_x,dim_y,dim_z,size_t(bound_images.size()),
++                         int(compatible),int(recovery159));
++        if (recovery159) handle=pipeline->Recovery159();
++        sample159=compatible && boot->request(recovery159 && boot->remaining==1);
++    }
+     if (auto* p=GpuProfiler::Get(); p && p->Records(&scheduler) && p->Sampling()) {
+         ++p->Row59().direct;
+         p->Row59().requestedGroups += u64(dim_x)*dim_y*dim_z;
+@@ -2211,6 +2319,9 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredi
+         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+     });
+     if (detail49) detail49->Close();
++    if (sample159)
++        CheckResolve159(instance,scheduler,pipeline->Startup159(),recovery159,
++                        texture_cache.GetImage(bound_images[0]),texture_cache.GetImage(bound_images[4]));
+     if (cs.pgm_hash == 0x3961879c) {
+         if (auto* p = GpuProfiler::Get(); p && p->Sampling())
+             p->Mark(0x45000000dd000000ull + p->FillIndex(), [p] {
