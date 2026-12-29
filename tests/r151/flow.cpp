@@ -28,10 +28,21 @@ static u64 mix(u64 x,int count){
     while(count--) x=(x^(x>>13))*0x9e3779b185ebca87ULL;
     return x;
 }
+#ifdef TEST_RELEASE152
+#include "release.h"
+#endif
 struct Replay:Schedule{
+#ifdef TEST_RELEASE152
+#include "batch.inc"
+#endif
     u64 seq{},done{},hash{},producer{},stamp{};
     static void consume(void* ptr,const u8* data,u32 bytes){
         auto& s=*static_cast<Replay*>(ptr);
+#ifdef TEST_RELEASE152
+        if(bytes==sizeof(Label152)){
+            Label152 label;memcpy(&label,data,bytes);s.write(label);return;
+        }
+#endif
         u64 n;assert(bytes==sizeof(n));memcpy(&n,data,bytes);
         assert(n==++s.done);
         s.hash^=mix(n,30000);
@@ -77,6 +88,9 @@ struct Replay:Schedule{
     }
     Task frame(unsigned safe,unsigned count,unsigned initial){
         for(unsigned i=0;i<count;++i){
+#ifdef TEST_RELEASE152
+            if (!scenario && i<conflicts) batch(i);
+#endif
             busy=i<initial;
             dependent=i>=safe;
             cmd.header.predicate.v=scenario==2?PM4Predicate::PredEnable:PM4Predicate::PredDisable;
@@ -91,7 +105,7 @@ struct Replay:Schedule{
             if(busy)push();
             const void* header=&cmd;
             auto opcode=PM4ItOpcode::WaitRegMem;
-            if(mode){
+            if(mode&3){
                 switch(opcode){
 #include "wait151.inc"
                 }
@@ -125,6 +139,38 @@ int main(int argc,char**argv){
     }
     r.scenario=0;
     mt19937 rng(151);
+#ifdef TEST_RELEASE152
+    check152();
+    cout<<"eligible,rep,mode,ns,cpu,chains,skipped,irqs\n";
+    // 7 repeats six eligible releases with immediate dependent reads.
+    assert(count>=r.conflicts);
+    for(unsigned eligible:{0u,3u,6u,7u}){
+        r.eligible=eligible;
+        for(int rep=-4;rep<36;++rep){
+            array modes{0,3,4,7};shuffle(modes.begin(),modes.end(),rng);
+            u64 expected=0;
+            for(int m:modes){
+                r.finished=false;r.mode=m;r.cases=0;
+                r.seq=r.done=r.hash=r.producer=0;
+                r.serial=r.issued=r.writes=r.irqs=r.digest=0;
+                r.flow143={};r.pending_fences.clear();r.release152={};
+                r.push();r.DrainDrawPipe(2);
+                w151={};w145={};
+                r.add(1,r.frame(eligible?(count+1)/2:0,count,initial));r.add(2,r.peer());
+                auto w=r.stamp,c=cpu(),t=Common::FencedRDTSC();
+                r.run(true);
+                auto end=Common::FencedRDTSC(),total=cpu()-c+r.stamp-w;
+                assert(!r.num_submits && r.cases==count && r.done==count+1+r.conflicts);
+                assert(r.issued==3*r.conflicts && r.writes==r.issued && r.irqs==r.issued);
+                if(!expected)expected=r.hash^r.producer^r.digest;
+                assert(expected && expected==(r.hash^r.producer^r.digest));
+                if(!eligible || !(m&4))assert(!r.release152.issued);
+                if(rep>=0)cout<<eligible<<','<<rep<<','<<m<<','<<end-t<<','<<total<<','<<r.release152.issued<<','<<w151.skipped<<','<<r.irqs<<'\n';
+            }
+        }
+    }
+    return 0;
+#endif
     cout<<"safe,rep,mode,ns,cpu,turn,passed,resume,skipped,dependent\n";
     for(unsigned safe:{0u,(count+1)/2,count}){
         for(int rep=-4;rep<36;++rep){

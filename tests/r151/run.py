@@ -1,4 +1,7 @@
-"""Compare real PM4 wait loops, ReadyQueues and DrawPipe with a synthetic peer."""
+"""Compare real PM4 wait loops, ReadyQueues and DrawPipe with a synthetic peer.
+For ReleaseMem, pass the --r150 and latest applied trees, followed by --release.
+The synthetic mix exercises dependency policies, not Android frame timings.
+"""
 from pathlib import Path
 import subprocess as sp,sys,tempfile
 here=Path(__file__).resolve().parent
@@ -8,11 +11,17 @@ def cut(s,a,b):
  return s[i:s.index(b,i)]
 with tempfile.TemporaryDirectory() as tmp:
  out=Path(tmp)
+ release='--release' in sys.argv[3:]
  for n,root in enumerate(roots,150):
     amd=root/'amdgpu'
     s=(amd/'liverpool.cpp').read_text()
     body=s[s.index('Liverpool::Task Liverpool::ProcessCompute('):]
     wait=cut(body,'        case PM4ItOpcode::WaitRegMem: {','        case PM4ItOpcode::ReleaseMem:')
+    if release:
+        gate=cut(body,'                while (!pending_fences.empty()', '\n            }\n        }\n        if (busy && !queued_label)')
+        if n==151: assert 'release152.CanAppend' in gate
+        else: assert 'release152.CanAppend' not in gate
+        (out/f'gate{n}.inc').write_text(gate)
     if n==151:
         # Compile independent ablations into the same binary.
         for flag,bit in [('RESUME',1),('TURN',2)]:
@@ -39,5 +48,5 @@ struct Schedule {
  pm=(here.parents[1]/'gpu/shadps4/video_core/amdgpu/pm4_cmds.h').read_text().split('struct PM4CmdWaitRegMem {')[1]
  (out/'op.inc').write_text(cut(pm,'    enum class Engine','    PM4Type3Header'))
  (out/'test.inc').write_text(cut(pm,'    bool TestValue','\n};'))
- sp.run(['g++','-std=c++20','-pthread','-O3','-I',out,'-I',amd,'-I',root,here/'flow.cpp','-o',out/'flow'],check=True)
- sp.run([out/'flow',*sys.argv[3:]],check=True,timeout=100)
+ sp.run(['g++','-std=c++20','-pthread','-O3',*(['-DTEST_RELEASE152'] if release else []),'-I',out,'-I',amd,'-I',root,here/'flow.cpp','-o',out/'flow'],check=True)
+ sp.run([out/'flow',*[arg for arg in sys.argv[3:] if arg!='--release']],check=True,timeout=100)

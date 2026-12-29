@@ -1,0 +1,260 @@
+diff --git a/gpu/shadps4/video_core/amdgpu/gow138_wait.h b/gpu/shadps4/video_core/amdgpu/gow138_wait.h
+index 423513f..e25031c 100644
+--- a/gpu/shadps4/video_core/amdgpu/gow138_wait.h
++++ b/gpu/shadps4/video_core/amdgpu/gow138_wait.h
+@@ -183,4 +183,57 @@ struct Flow143 {
+         return true;
+     }
+ };
++
++// A single protected address may occur more than once among consecutive
++// compute labels. The consumer still writes and signals every packet.
++// Do not replace a live guard for a different word, even across queues.
++struct Release152 {
++    unsigned accepted{}, issued{}, foreign{}, gaps{}, partial{}, occupied{}, invalid{};
++    template<class Fences,class Reached>
++    bool CanAppend(const Fences& p, unsigned q, std::uint64_t addr, unsigned bytes,
++                   std::uint64_t head, const Flow143& guard, Reached reached) {
++        constexpr auto limit = std::uint64_t{1} << 39;
++        if (p.empty() || p.size() >= 4 || (bytes!=4 && bytes!=8) ||
++            !addr || (addr & (bytes-1)) || addr > limit-bytes) {
++            ++invalid;
++            return false;
++        }
++        if (guard.end && !reached(guard.end) &&
++            (guard.address!=addr || guard.width!=bytes || guard.end>head)) {
++            ++occupied;
++            return false;
++        }
++        std::uint64_t last=0;
++        bool match=false;
++        for (const auto& f : p) {
++            if (!f.release || f.source_queue!=q) {
++                ++foreign;
++                return false;
++            }
++            if (!f.position || f.position<=f.before140 || (last && f.before140!=last)) {
++                ++gaps;
++                return false;
++            }
++            last=f.position;
++            if ((f.num_bytes!=4 && f.num_bytes!=8) || !f.address ||
++                (f.address & (f.num_bytes-1)) || f.address>limit-f.num_bytes) {
++                ++invalid;
++                return false;
++            }
++            if (addr < f.address+f.num_bytes && f.address < addr+bytes) {
++                if (f.address!=addr || f.num_bytes!=bytes) {
++                    ++partial;
++                    return false;
++                }
++                match=true;
++            }
++        }
++        if (last!=head || !match) {
++            ++gaps;
++            return false;
++        }
++        ++accepted;
++        return true;
++    }
++};
+ } // namespace AmdGpu
+diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.cpp b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+index 0abb872..ff515f8 100644
+--- a/gpu/shadps4/video_core/amdgpu/liverpool.cpp
++++ b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+@@ -7,6 +7,7 @@
+ #endif
+ #include <chrono>
+ #include "video_core/gow_graphics_log.h"
++#include "video_core/gow140_trace.h"
+ #include <pthread.h>
+ #ifndef _WIN32
+ #include <sys/resource.h>
+@@ -47,6 +48,7 @@ struct Wait151 {
+     unsigned byOp[8]{};
+ };
+ thread_local Wait151 w151;
++thread_local Release152 release152;
+ }
+ 
+ static const char* dcb_task_name{"DCB_TASK"};
+@@ -201,10 +203,10 @@ void Liverpool::Process(std::stop_token stoken) {
+             std::unique_lock lk{submit_mutex};
+             Common::CondvarWait(submit_cv, lk, stoken,
+                                 [this] { return num_commands || num_submits || submit_done; });
+-            Gow3Stats::gpu_idle_ns.fetch_add(
+-                std::chrono::duration_cast<std::chrono::nanoseconds>(
+-                    std::chrono::steady_clock::now() - idle_start).count(),
+-                std::memory_order_relaxed);
++            const auto idle152 = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                std::chrono::steady_clock::now() - idle_start).count();
++            Gow140::stage152.idleNs += idle152;
++            Gow3Stats::gpu_idle_ns.fetch_add(idle152, std::memory_order_relaxed);
+         }
+         if (stoken.stop_requested()) {
+             break;
+@@ -321,6 +323,10 @@ void Liverpool::Process(std::stop_token stoken) {
+                     "lt=%u le=%u ne=%u ge=%u gt=%u\n",
+                     w151.resume,w151.turn,w151.passed,w151.fallback,w151.dependent,w151.skipped,
+                     w151.byOp[1],w151.byOp[2],w151.byOp[4],w151.byOp[5],w151.byOp[6]);
++                std::fprintf(stderr,"GOW152 release accepted=%u issued=%u foreign=%u gaps=%u partial=%u occupied=%u invalid=%u\n",
++                    release152.accepted,release152.issued,release152.foreign,release152.gaps,
++                    release152.partial,release152.occupied,release152.invalid);
++                release152 = {};
+                 w151 = {};
+                 w145 = {};
+                 flow143.advanced=flow143.samples=flow143.sample_ns=0;
+@@ -1843,7 +1849,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             opcode != PM4ItOpcode::WaitRegMem;
+         const bool busy = inspect && rasterizer && !rasterizer->DrawPipeIdle();
+         bool queued_label = false;
+-        bool paired143 = false;
++        bool paired143 = false, chained152 = false;
+         if (opcode == PM4ItOpcode::ReleaseMem && labels) {
+             if (!busy) GowGraphicsLog::labelIdle.fetch_add(1, std::memory_order_relaxed);
+             else if ((header->type3.NumWords() + 1) * sizeof(u32) < sizeof(PM4CmdReleaseMem))
+@@ -1869,6 +1875,13 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                             [this](u64 pos){return rasterizer->DrawPipeReached(pos);})) {
+                         queued_label = paired143 = true;
+                     }
++                    static const bool chain152 = !std::getenv("GOW152_NO_CHAIN");
++                    if (!queued_label && chain152 && pair143 && batch138 && extend142 &&
++                        release152.CanAppend(pending_fences,vqid,address,bytes,
++                            rasterizer->DrawPipeHead(),flow143,
++                            [this](u64 pos){return rasterizer->DrawPipeReached(pos);})) {
++                        queued_label = paired143 = chained152 = true;
++                    }
+                 }
+             }
+         }
+@@ -2309,6 +2322,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                     pending_fences.push_back({label.address, label.value, label.bytes,
+                                               rasterizer->DrawPipeHead(), true, static_cast<u32>(vqid), before140, label.signal});
+                     rasterizer->NotePendingGpuWrite(label.address, label.bytes);
++                    if (chained152) ++release152.issued;
+                     if (paired143)
+                         flow143.Published(label.address,label.bytes,rasterizer->DrawPipeHead());
+                     GowGraphicsLog::queuedLabels.fetch_add(1, std::memory_order_relaxed);
+diff --git a/gpu/shadps4/video_core/gow140_trace.h b/gpu/shadps4/video_core/gow140_trace.h
+index 44d62ec..5a9d90b 100644
+--- a/gpu/shadps4/video_core/gow140_trace.h
++++ b/gpu/shadps4/video_core/gow140_trace.h
+@@ -35,6 +35,14 @@ inline Word Now() {
+         std::chrono::steady_clock::now().time_since_epoch()).count();
+ }
+ 
++// Same producer interval as GOW151. These durations can overlap each
++// other or the GPU. A missing clock sample is not zero CPU time.
++struct Stage152 {
++    Word idleNs{}, waitTicks{}, releaseTicks{}, otherTicks{};
++    Word prepareStart{}, prepareKick{}, poolNs{}, onSubmitStart{}, onSubmitEnd{};
++};
++inline thread_local Stage152 stage152;
++
+ // Scheduler::submit_mutex already serializes both submit calls. Never acquire it
+ // from a semaphore observer. The trace lock protects only completed records.
+ struct Entry {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+index f16f665..fd7312d 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -457,6 +457,7 @@ static void DumpRaw(const Instance& instance, Scheduler& scheduler, vk::CommandB
+ 
+ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
+                                VAddr cpu_address) {
++    const auto prepareStart152 = Gow140::Now();
+     // gow3: GOW3_FRAME_DUMP_TRIGGER=<file>: when the file exists it is removed and this frame's
+     // guest display buffer and presented image are written to GOW3_DUMP_DIR (default out/dump)
+     // as raw 32-bit pixels (menus and movies included; the upscaler dumps scene frames only).
+@@ -634,6 +635,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     frame->ready_tick = draw_scheduler.CurrentTick();
+     SubmitInfo info{};
+     const auto before145 = Gow140::Now();
++    Gow140::stage152.prepareStart = prepareStart152;
++    Gow140::stage152.prepareKick = kick145;
++    Gow140::stage152.poolNs = blocked141;
+     draw_scheduler.Flush(info);
+     if (before145-kick145 >= 500000)
+         std::fprintf(stderr,"GOW145 prepare scheduler=%p tick=%llu slot=%u gen=%llu kickNs=%llu poolNs=%llu prepareNs=%llu\n",
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 329b126..f08f071 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -825,6 +825,12 @@ void Rasterizer::DrainDrawPipe(u32 reason, u32 line, const char* function) {
+     draw_pipe->Drain(reason, indirect, budget);
+     RetireWrites132(committed);
+     if (const u64 waited = draw_pipe->drain_cycles - before; stats && waited) {
++        if (reason == static_cast<u32>(AmdGpu::PM4ItOpcode::ReleaseMem))
++            Gow140::stage152.releaseTicks += waited;
++        else if (reason == static_cast<u32>(AmdGpu::PM4ItOpcode::WaitRegMem))
++            Gow140::stage152.waitTicks += waited;
++        else
++            Gow140::stage152.otherTicks += waited;
+         drain_sites[function][line] += waited;
+     }
+ }
+@@ -2284,6 +2290,7 @@ void Rasterizer::Finish() {
+ }
+ 
+ void Rasterizer::OnSubmit() {
++    Gow140::stage152.onSubmitStart = Gow140::Now();
+     DrainDrawPipe();
+     if (fault_process_pending) {
+         fault_process_pending = false;
+@@ -2294,6 +2301,7 @@ void Rasterizer::OnSubmit() {
+     buffer_cache.RecordEarlyReadbacks();
+     buffer_cache.ResetReadbackBudget();
+     runtime.TickFrame();
++    Gow140::stage152.onSubmitEnd = Gow140::Now();
+ }
+ 
+ const PreparedStage* Rasterizer::FindPreparedStage(const Shader::Info& stage) const {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+index 8dca618..08261e8 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -17,6 +17,7 @@
+ #include "gow3_toggles.h"
+ #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
+ #include "common/arch.h"
++#include "common/rdtsc.h"
+ #include "common/assert.h"
+ #include "common/debug.h"
+ #include "common/thread.h"
+@@ -547,6 +548,10 @@ void Scheduler::AllocateWorkerCommandBuffers() {
+ 
+ void Scheduler::SubmitExecution(SubmitInfo& info, std::source_location caller) {
+     const auto enter145 = Gow140::Now();
++    const auto ticks152 = Common::FencedRDTSC();
++    static thread_local u64 previous152{};
++    const auto span152 = previous152 && ticks152 > previous152 ? ticks152-previous152 : 0;
++    const auto stage152 = Gow140::stage152;
+     const auto cpu145 = Gow140::ThreadCpu145();
+     const auto tid145 = Gow140::Tid145();
+     // Alternate producers on one scheduler make producerCpuNs unavailable.
+@@ -711,6 +716,8 @@ void Scheduler::SubmitExecution(SubmitInfo& info, std::source_location caller) {
+     lastTid145 = tid145;
+     const auto exit145 = lastExit145 = Gow140::Now();
+     prior151 = {this, signal_value, exit145, lastCpu145};
++    previous152 = Common::FencedRDTSC();
++    Gow140::stage152 = {};
+     serial141.unlock();
+     if (trace141) {
+         if (from151.owner == this && from151.tick < signal_value && from151.cpu &&
+@@ -719,6 +726,14 @@ void Scheduler::SubmitExecution(SubmitInfo& info, std::source_location caller) {
+                 static_cast<void*>(this),tid145,(unsigned long long)from151.tick,
+                 (unsigned long long)signal_value,(unsigned long long)(enter145-from151.wall),
+                 (unsigned long long)(cpu145-from151.cpu));
++            std::fprintf(stderr,"GOW152 phases scheduler=%p tid=%llu from=%llu to=%llu spanTicks=%llu "
++                "idleNs=%llu regTicks=%llu releaseTicks=%llu otherTicks=%llu "
++                "prepareStartNs=%llu kickNs=%llu poolNs=%llu onSubmitStartNs=%llu onSubmitEndNs=%llu\n",
++                static_cast<void*>(this),tid145,(unsigned long long)from151.tick,
++                (unsigned long long)signal_value,(unsigned long long)span152,
++                stage152.idleNs,stage152.waitTicks,stage152.releaseTicks,stage152.otherTicks,
++                stage152.prepareStart,stage152.prepareKick,stage152.poolNs,
++                stage152.onSubmitStart,stage152.onSubmitEnd);
+         }
+         std::fprintf(stderr,"GOW145 submit scheduler=%p tid=%llu tick=%llu caller=%s@%u "
+             "enterNs=%llu previousExitNs=%llu orderNs=%llu producerCpuNs=%llu "
