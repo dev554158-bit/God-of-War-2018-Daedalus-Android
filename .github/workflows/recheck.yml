@@ -1,0 +1,39 @@
+name: Recheck launcher on emulator
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/recheck.yml']
+  workflow_dispatch:
+    inputs:
+      run:
+        required: true
+        description: Launcher run ID
+permissions:
+  contents: read
+  actions: read
+jobs:
+
+  launcher-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Internal-smoke-only
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run || '52452824410' }}
+          path: out/release
+      - run: sudo chown "$USER" /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: python3 tools/android/bionic/test_gow2018_ui.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: GOW2018-launcher-screens
+          path: screen-*.png

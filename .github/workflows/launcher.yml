@@ -6,7 +6,6 @@ on:
     paths:
       - 'android-launcher/**'
       - '.github/workflows/launcher.yml'
-      - 'tools/android/bionic/test_gow2018_ui.py'
 permissions:
   contents: read
   actions: read
@@ -88,4 +87,3 @@ jobs:
         with:
           name: GOW2018-launcher-screens
           path: screen-*.png
-

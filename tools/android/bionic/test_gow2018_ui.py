@@ -57,12 +57,20 @@ try:
     time.sleep(4)
     capture('initial')
     # Check the actual foreground activity and content bounds, not just display rotation.
+    shell('wm','user-rotation','free')
     for rotation in (1, 0):
-        shell('wm','user-rotation','lock',str(rotation))
+        acceleration = '9.77622:0.8125:0.5' if rotation else '0.8125:9.77622:0.5'
+        print(adb('emu','sensor','set','acceleration',acceleration),flush=True)
         for attempt in range(8):
             time.sleep(1)
             shell('uiautomator','dump','/sdcard/window.xml')
             window=ET.fromstring(shell('cat','/sdcard/window.xml'))
+            if any(n.get('text')=="Pixel Launcher isn't responding" for n in window.iter('node')):
+                close=next(n for n in window.iter('node') if n.get('text')=='Close app')
+                a,b,c,d=map(int,re.findall(r'\d+',close.get('bounds')))
+                shell('input','tap',str((a+c)//2),str((b+d)//2))
+                shell('am','start','-W','-n','com.daedalus.gow2018/com.gow3.android.MainActivity')
+                continue
             app=window.find(".//node[@package='com.daedalus.gow2018']")
             if app is None:
                 continue
@@ -72,6 +80,7 @@ try:
                 capture('landscape' if rotation else 'portrait')
                 break
         else:
+            print(shell('dumpsys','input').split('SurfaceOrientation:')[-1][:90])
             raise AssertionError('Launcher rotation failed '+str(rotation))
     shell('wm','user-rotation','free')
     tap('FILES|ARQUIVOS')
