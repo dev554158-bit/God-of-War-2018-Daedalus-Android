@@ -185,7 +185,7 @@
     <string name="gow_ubo_both">顶点和片段</string>
     <string name="gow_ubo_desc">为兼容的着色器使用统一缓冲区。重启后切换缓存。</string>
     <string name="param_render_resolution_desc">输出分辨率。GSR2 支持 720p 和 1080p。</string>
-    <string name="nav_mods">补丁</string>
+    <string name="nav_mods">图形</string>
     <string name="nav_settings">设置</string>
     <string name="param_render_resolution">输出分辨率</string>
     <string name="gow_gsr720q">超高质量</string>

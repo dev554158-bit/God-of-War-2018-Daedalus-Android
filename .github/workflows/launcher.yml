@@ -21,19 +21,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Reject stale native inputs
         run: |
-          digest=$(git ls-files -s -- . ':!android-launcher' ':!tests' ':!*.md' ':!.github' ':!tools/android/bionic/test_gow2018_ui.py' | sha256sum | cut -d' ' -f1)
-          test "$digest" = 2559d69e3af6e60751963e387a95cf1c12e219d5732c29f2d324bffe940a86d4 || { echo 'Native inputs changed. Refresh baseline before packaging.'; exit 1; }
+          digest=$(git ls-files -s -- . ':!android-launcher' ':!tests' ':!*.md' ':!.github' ':!tools/android/bionic/test_gow2018_ui.py' ':!tools/android/bionic/launcher_payload.py' | sha256sum | cut -d' ' -f1)
+          test "$digest" = bd23740c12a55f69a367326d4183a99efaab5a39b974679f4ac981e84fd14bc6 || { echo 'Native inputs changed. Refresh baseline before packaging.'; exit 1; }
       - uses: actions/cache@v4
         id: native
         with:
           path: baseline
-          key: gow2018-native-d86110625cd3e4c8805359178dd33894bb766b9ac20ef5e24adda31b270ead48
+          key: gow2018-native-9913c0b5ec82e36a2c3526734fa096a10b774982e445d148708f83a359681b99
       - uses: actions/download-artifact@v4
         if: steps.native.outputs.cache-hit != 'true'
         with:
-          repository: erickmendes22/gow3_android_daedalus_fork
-          run-id: 52448988988
-          name: GOW2018-Bionic-arm64
+          repository: erickmendes22/God-of-War-2018-Daedalus-Android
+          run-id: 52509155120
+          name: GOW2018-0.1.0-SIGNED-arm64
           github-token: ${{ github.token }}
           path: baseline
       - run: python3 tools/android/bionic/launcher_payload.py

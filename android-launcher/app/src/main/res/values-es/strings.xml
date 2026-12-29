@@ -26,7 +26,7 @@
     <string name="gow_ubo_desc">Usa búferes uniformes en shaders compatibles. Reinicia para cambiar de caché.</string>
     <string name="param_render_resolution_desc">Resolución de salida. GSR2 está disponible en 720p y 1080p.</string>
     <string name="nav_home">INICIO</string>
-    <string name="nav_mods">PARCHES</string>
+    <string name="nav_mods">GRÁFICOS</string>
     <string name="nav_settings">AJUSTES</string>
     <string name="nav_about">ACERCA DE</string>
     <string name="language_setting">Idioma del launcher</string>

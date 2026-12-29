@@ -26,8 +26,6 @@ import java.io.File
 @Composable
 internal fun SettingsScreen(
     onChangeLanguage: (String) -> Unit,
-    onPrecompilePipelines: () -> Unit,
-    precompileMessage: String?,
     openGraphics: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -48,13 +46,6 @@ internal fun SettingsScreen(
             .background(colors.navSurface,androidx.compose.foundation.shape.CutCornerShape(10.dp))
             .clickable(onClick=openGraphics).padding(16.dp),color=colors.gold,fontWeight=FontWeight.Bold)
         LaunchSettings(ini, graphics=false) { key, value -> save(mapOf(key to value)) }
-        GpuDriverCard()
-        Text(tr("Preparação offline de shaders", "Offline shader preparation"), color = colors.gold, fontWeight = FontWeight.Bold)
-        Text(tr("PREPARAR PIPELINES OFFLINE", "PREPARE PIPELINES OFFLINE"),
-            Modifier.fillMaxWidth().background(colors.crimson, androidx.compose.foundation.shape.CutCornerShape(10.dp))
-                .clickable(onClick = onPrecompilePipelines).padding(horizontal = 16.dp, vertical = 16.dp),
-            color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        precompileMessage?.let { Text(it, color = colors.gold, fontSize = 12.sp) }
         Text(tr("Diagnóstico", "Diagnostics"), color = colors.gold, fontWeight = FontWeight.Bold)
         Toggle(tr("Medir tempo da GPU por passe", "Measure GPU time per pass"), ini["gow2018_gpu_timing"] != "0") {
             save(mapOf("gow2018_gpu_timing" to if (it) "1" else "0"))
@@ -90,7 +81,11 @@ internal fun SettingsScreen(
 }
 
 @Composable
-internal fun GraphicsScreen(back: () -> Unit) {
+internal fun GraphicsScreen(
+    onPrecompilePipelines: () -> Unit,
+    precompileMessage: String?,
+    back: () -> Unit,
+) {
     val context = LocalContext.current
     val pt = context.resources.configuration.locales[0].language == "pt"
     fun tr(br: String, en: String) = if (pt) br else en
@@ -126,6 +121,15 @@ internal fun GraphicsScreen(back: () -> Unit) {
         NordicOptions(listOf("0" to tr("Original", "Original"), "1" to tr("Bilinear", "Bilinear")), (ini["gow2018_single_mip"] ?: "0")) {
             save(mapOf("gow2018_single_mip" to it))
         }
+        Text(tr("As alterações valem ao iniciar o jogo.", "Changes apply on game launch."), color = colors.textMuted)
+        com.gow3.android.feature.mods.GraphicsEffects(ini, ::save)
+        GpuDriverCard()
+        Text(tr("Preparação offline de shaders", "Offline shader preparation"), color = colors.gold, fontWeight = FontWeight.Bold)
+        Text(tr("PREPARAR PIPELINES OFFLINE", "PREPARE PIPELINES OFFLINE"),
+            Modifier.fillMaxWidth().background(colors.crimson, androidx.compose.foundation.shape.CutCornerShape(10.dp))
+                .clickable(onClick = onPrecompilePipelines).padding(horizontal = 16.dp, vertical = 16.dp),
+            color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        precompileMessage?.let { Text(it, color = colors.gold, fontSize = 12.sp) }
         if (failed) Text(stringResource(R.string.patch_save_failed), color = colors.gold)
     }
 }

@@ -2,7 +2,12 @@ package com.gow3.android.data
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -20,7 +25,7 @@ import ro.cobrabm.fexdroid.RuntimeInstaller
 /**
  * Direct, zero-copy PKG installation.
  *
- * Base game: select a PKG and an empty destination folder. Updates: select a
+ * Base game: select a PKG and a parent for GOW 18. Updates: select a
  * PKG and install directly into the already selected game folder after title validation.
  * orbis-pkg-util opens the original local file and creates the unpacked files
  * inside that folder. The PKG is never duplicated; there is no staging folder
@@ -151,13 +156,10 @@ internal class PkgInstallManager(
                     // validate real write access before extracting anything.
                 }
                 if (needsAllFilesAccess()) {
-                    AlertDialog.Builder(activity)
-                        .setTitle(localized("Direct installation permission", "Permissão para instalação direta"))
-                        .setMessage(localized("To extract the PKG directly into the selected folder, ", "Para extrair o PKG diretamente na pasta escolhida, ") +
-                            localized("the extractor needs direct access to ", "o extrator precisa acessar os arquivos ") +
-                            localized("local files. Allow access to ", "locais pelo caminho de armazenamento. Autorize o acesso a ") +
-                            localized("all files to continue.", "todos os arquivos para continuar."))
-                        .setPositiveButton(localized("Allow", "Permitir")) { _, _ ->
+                    InstallPanel(activity, localized("File access", "Acesso aos arquivos"),
+                        localized("Allow access to all files to extract the PKG directly on this device.",
+                            "Permita o acesso a todos os arquivos para extrair o PKG diretamente no aparelho."))
+                        .action(localized("Allow", "Permitir")) {
                             try {
                                 activity.startActivityForResult(Intent(
                                     Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -168,7 +170,8 @@ internal class PkgInstallManager(
                                 error(localized("Could not request file access: ${e.message}", "Não foi possível solicitar acesso aos arquivos: ${e.message}"))
                             }
                         }
-                        .setNegativeButton(localized("Cancel", "Cancelar")) { _, _ -> clearSelection() }
+                        .action(localized("Cancel", "Cancelar")) { clearSelection() }
+                        .apply { setOnCancelListener { clearSelection() } }
                         .show()
                 } else {
                     startSelectedInstall()
@@ -203,11 +206,10 @@ internal class PkgInstallManager(
         if (!installing.compareAndSet(false, true)) return
         clearSelection()
         onState(true, localized("Extracting PKG directly into the selected folder…", "Extraindo PKG diretamente na pasta selecionada…"))
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle(if (choice.update) localized("Installing update PKG", "Instalando atualização PKG") else localized("Installing game PKG", "Instalando jogo PKG"))
-            .setMessage(localized("Extraction uses the selected folder.", "A extração usa a pasta escolhida."))
-            .setCancelable(false)
-            .create()
+        val dialog = InstallPanel(activity,
+            if (choice.update) localized("Installing update PKG", "Instalando atualização PKG")
+            else localized("Installing game PKG", "Instalando jogo PKG"),
+            localized("Checking files…", "Verificando arquivos…"), busy = true)
         dialog.show()
         worker.execute {
             val result = runCatching {
@@ -235,11 +237,15 @@ internal class PkgInstallManager(
                     onFailure = { localized("PKG not installed: ${it.message ?: it.javaClass.simpleName}", "PKG não instalado: ${it.message ?: it.javaClass.simpleName}") },
                 )
                 onState(false, message)
-                AlertDialog.Builder(activity)
-                    .setTitle(if (result.isSuccess) localized("PKG installed", "PKG instalado") else localized("PKG installation incomplete", "Instalação PKG não concluída"))
-                    .setMessage(message)
-                    .setPositiveButton("OK", null)
-                    .show()
+                if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                val panel = InstallPanel(activity,
+                    if (result.isSuccess) localized("PKG installed", "PKG instalado")
+                    else localized("PKG installation incomplete", "Instalação PKG não concluída"), message)
+                if (result.isSuccess && !choice.update) {
+                    panel.action(activity.getString(com.gow3.android.R.string.pkg_update)) { pickUpdatePkg() }
+                        .action(localized("Not now", "Agora não"))
+                } else panel.action("OK")
+                panel.show()
             }
         }
     }
@@ -257,22 +263,20 @@ internal class PkgInstallManager(
         val pkg = localDocumentFile(sourceUri, directory = false)
             ?: throw IOException(localized("The PKG must be on accessible local storage. ", "O PKG precisa estar num armazenamento local acessível. ") +
                 localized("Remote or cloud files cannot be extracted directly without copying them.", "Não é possível extrair diretamente um arquivo remoto/cloud sem duplicá-lo."))
-        val dest = localDocumentFile(targetUri, directory = true)
+        val parent = localDocumentFile(targetUri, directory = true)
             ?: throw IOException(localized("The destination is not an accessible local folder", "Pasta de destino não é um diretório local acessível"))
         if (!pkg.isFile || !pkg.canRead())
             throw IOException(localized("Original PKG unavailable: ${pkg.path}", "PKG original indisponível: ${pkg.path}"))
-        if (!dest.isDirectory || !dest.canWrite())
-            throw IOException(localized("No write access to the selected folder: ${dest.path}", "Sem permissão de escrita na pasta escolhida: ${dest.path}"))
-        if (!update && (pkg.canonicalFile == dest.canonicalFile || pkg.canonicalFile.parentFile == dest.canonicalFile))
-            throw IOException(localized("Choose another folder: the PKG cannot be inside the destination", "Escolha outra pasta: o PKG não pode ficar dentro do destino"))
-        val existingEntries = dest.listFiles()
-            ?: throw IOException(localized("Could not list the selected folder", "Não foi possível listar a pasta escolhida"))
+        if (!parent.isDirectory || !parent.canWrite())
+            throw IOException(localized("No write access to the selected folder", "Sem permissão de escrita na pasta escolhida"))
+        val dest = if (update || parent.name.equals("GOW 18", ignoreCase = true)) parent
+                   else File(parent, "GOW 18")
+        if (dest.canonicalFile != dest.absoluteFile)
+            throw IOException(localized("Invalid destination", "Destino inválido"))
         val base = preferences.getString("game_dir", null)?.let(::File)
         val replacingUpdate = update && base?.canonicalFile == dest.canonicalFile
         if (update && !replacingUpdate)
             throw IOException(localized("The update destination must be the selected game folder", "O destino da atualização deve ser a pasta do jogo selecionado"))
-        if (existingEntries.isNotEmpty() && !update)
-            throw IOException(localized("Choose an empty folder for the base game", "Escolha uma pasta vazia para o jogo base"))
         if (!update && base != null && (base.canonicalFile == dest.canonicalFile ||
                 isNested(dest.canonicalFile, base.canonicalFile)))
             throw IOException(localized("Do not extract an update inside the base game folder", "Não extraia uma atualização dentro da pasta do jogo base"))
@@ -286,7 +290,7 @@ internal class PkgInstallManager(
                 !magic.contentEquals(byteArrayOf(0x7f, 0x43, 0x4e, 0x54)))
                 throw IOException(localized("The file does not have a PS4 PKG signature", "Arquivo não possui assinatura PKG PS4"))
         }
-        val metadata = execute(loader, helper, listOf("info", pkg.canonicalPath), dest)
+        val metadata = execute(loader, helper, listOf("info", pkg.canonicalPath), parent)
         val title = Regex("(?im)^\\s*Title ID:\\s*(CUSA[0-9]{5})\\s*$")
             .find(metadata)?.groupValues?.get(1)?.uppercase()
             ?: throw IOException(localized("TITLE_ID missing from the PKG header", "TITLE_ID ausente no cabeçalho PKG"))
@@ -306,6 +310,15 @@ internal class PkgInstallManager(
                 throw IOException(localized("Update ${title} does not match game ${baseTitle}", "Atualização ${title} não corresponde ao jogo ${baseTitle}"))
         }
 
+        // A parent may contain other games or the original PKG.
+        val created = !update && !dest.exists()
+        if (created && !dest.mkdir())
+            throw IOException(localized("Cannot create GOW 18", "Não foi possível criar GOW 18"))
+        if (!update && (dest.canonicalFile != dest.absoluteFile || !dest.canWrite() ||
+                dest.list()?.isEmpty() != true))
+            throw IOException(localized("GOW 18 is occupied or inaccessible. Select the existing game or another location.",
+                "GOW 18 já contém arquivos ou está inacessível. Selecione o jogo existente ou outro local."))
+
         // After title validation, update files replace their counterparts in
         // the selected game folder. The base files absent from the PKG remain.
         try {
@@ -318,11 +331,8 @@ internal class PkgInstallManager(
             if (extractedTitle != title || !File(dest, "eboot.bin").isFile)
                 throw IOException(localized("Extracted content does not match the PKG or is incomplete", "Conteúdo extraído não corresponde ao PKG ou está incompleto"))
         } catch (failure: Exception) {
-            // Roll back outputs only when the user explicitly selected an empty
-            // directory. Never delete a previously installed update on failure:
-            // in-place replacement cannot be transactional without extra storage.
-            if (!replacingUpdate)
-                dest.listFiles()?.forEach { created -> created.deleteRecursively() }
+            // Never clean a selected directory or a previously installed game.
+            if (created && dest.canonicalFile == dest.absoluteFile) dest.deleteRecursively()
             throw failure
         }
         val edit = preferences.edit().putString("game_dir", dest.canonicalPath)
@@ -347,8 +357,8 @@ internal class PkgInstallManager(
                 "Confira a versão. Update compatível: $supported.")
         }
         val installed = if (update)
-            localized("Update ${title} installed directly into ${dest.path}.", "Update ${title} instalado diretamente em ${dest.path}.")
-        else localized("Game ${title} installed directly into ${dest.path}.", "Jogo ${title} instalado diretamente em ${dest.path}.")
+            localized("Update ${title} installed.", "Update ${title} instalado.")
+        else localized("Game ${title} installed.", "Jogo ${title} instalado.")
         return "$installed $note"
     }
 
@@ -479,4 +489,71 @@ internal object ParamSfoTitle {
         }
         null
     }.getOrNull()
+}
+
+/** Shared installation panel for setup, extraction and the optional update. */
+internal class InstallPanel(host: Activity, heading: String, message: String, busy: Boolean = false) :
+    Dialog(host) {
+    private fun dp(value: Int) = (value * context.resources.displayMetrics.density + 0.5f).toInt()
+    private val gold = 0xffffe4aa.toInt()
+    private val ink = 0xff142129.toInt()
+    private val body = LinearLayout(host)
+    private val status = TextView(host)
+    private var primary = true
+
+    init {
+        requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        window?.setBackgroundDrawableResource(android.R.color.transparent)
+        body.orientation = LinearLayout.VERTICAL
+        body.setPadding(dp(22), dp(18), dp(22), dp(18))
+        body.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xff1c3441.toInt(), 0xff0a141d.toInt())).apply {
+            setStroke(dp(1), 0xffc99c5a.toInt())
+        }
+        body.addView(TextView(host).apply {
+            text = heading
+            setTypeface(Typeface.SERIF, Typeface.BOLD)
+            setTextColor(gold)
+            textSize = 22f
+        })
+        status.textSize = 15f
+        status.setTextColor(0xffd5e8ef.toInt())
+        status.setPadding(0, dp(12), 0, dp(10))
+        status.text = message
+        body.addView(status)
+        if (busy) {
+            setCancelable(false)
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            body.addView(android.widget.ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal).apply {
+                isIndeterminate = true
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(gold)
+            })
+        }
+        setContentView(ScrollView(host).apply { addView(body) })
+        setOnShowListener {
+            window?.setLayout(minOf(dp(460), context.resources.displayMetrics.widthPixels - dp(32)),
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    fun setMessage(value: String) { status.text = value }
+
+    fun action(label: String, click: () -> Unit = {}) = apply {
+        val main = primary
+        primary = false
+        body.addView(android.widget.Button(context).apply {
+            text = label
+            isAllCaps = false
+            gravity = android.view.Gravity.CENTER
+            minHeight = dp(48)
+            setTextColor(if (main) ink else gold)
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x338acff0),
+                GradientDrawable().apply {
+                    setColor(if (main) gold else ink)
+                    setStroke(dp(1), 0xffc99c5a.toInt())
+                }, null)
+            setOnClickListener { dismiss(); click() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    }
 }

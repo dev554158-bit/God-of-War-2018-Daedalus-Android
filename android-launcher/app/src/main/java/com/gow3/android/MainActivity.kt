@@ -4,7 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.app.AlertDialog
+import com.gow3.android.data.InstallPanel
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.SurfaceHolder
@@ -151,13 +151,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showFirstRunGameSource() {
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.setup_title))
-            .setMessage(getString(R.string.setup_message))
-            .setPositiveButton(getString(R.string.pkg_install)) { _, _ -> pkgInstallManager.pickBasePkg() }
-            .setNegativeButton(getString(R.string.setup_folder)) { _, _ -> gameFolderManager.chooseGameFolder() }
-            .setNeutralButton(android.R.string.cancel, null)
-            .setCancelable(true)
+        InstallPanel(this, getString(R.string.setup_title), getString(R.string.setup_message))
+            .action(getString(R.string.pkg_install)) { pkgInstallManager.pickBasePkg() }
+            .action(getString(R.string.setup_folder)) { gameFolderManager.chooseGameFolder() }
+            .action(getString(android.R.string.cancel))
             .show()
     }
 
@@ -355,11 +352,9 @@ class MainActivity : ComponentActivity() {
             if (hasStoragePermission()) {
                 ensureInitialStorage()
             } else {
-                AlertDialog.Builder(this)
-                    .setTitle(getString(R.string.storage_permission_title))
-                    .setMessage(getString(R.string.storage_permission_message))
-                    .setPositiveButton(getString(R.string.choose_again)) { _, _ -> ensureInitialStorage() }
-                    .setNegativeButton(getString(R.string.dialog_ok), null)
+                InstallPanel(this, getString(R.string.storage_permission_title), getString(R.string.storage_permission_message))
+                    .action(getString(R.string.choose_again)) { ensureInitialStorage() }
+                    .action(getString(R.string.dialog_ok))
                     .show()
             }
             return

@@ -184,20 +184,8 @@ final class TouchControllerOverlay extends View {
     }
 
     private static final int GOLD=0xffe5c28b, ICE=0xffa6e3f2;
-    private final android.graphics.Bitmap runIcon=PadSymbols.make("l3"), lockIcon=PadSymbols.make("r3");
-    private final android.graphics.RectF iconRect=new android.graphics.RectF();
     private void circle(Canvas c,String name,float r,String label,int accent) {
         PointF p=center(name);
-        if(name.equals("l3") || name.equals("r3")){
-            iconRect.set(p.x-r,p.y-r,p.x+r,p.y+r);
-            paint.setAlpha(pressed.contains(name)||name.equals(dragged)?255:192);
-            paint.setFilterBitmap(true);
-            c.drawBitmap(name.equals("l3")?runIcon:lockIcon,null,iconRect,paint);
-            paint.setStyle(Paint.Style.FILL);paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(15);paint.setColor(ICE);
-            c.drawText(label,p.x,p.y+r+15,paint);
-            return;
-        }
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(name.equals(dragged) ? 0xdd39576a : pressed.contains(name) ? 0xda225975 : 0x8612222c);
         c.drawCircle(p.x,p.y,r,paint);

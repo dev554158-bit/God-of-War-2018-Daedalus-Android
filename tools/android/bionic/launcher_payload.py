@@ -5,7 +5,7 @@ import sys
 from zipfile import ZipFile
 
 base, = Path("baseline").glob("*.apk")
-if sha256(base.read_bytes()).hexdigest() != "d86110625cd3e4c8805359178dd33894bb766b9ac20ef5e24adda31b270ead48":
+if sha256(base.read_bytes()).hexdigest() != "9913c0b5ec82e36a2c3526734fa096a10b774982e445d148708f83a359681b99":
     raise SystemExit("Unexpected 0.1.0 APK")
 with ZipFile(base) as src:
     names = {n for n in src.namelist() if n.startswith("lib/") or

@@ -190,7 +190,7 @@
     <string name="pkg_install">Install PKG</string>
     <string name="pkg_update">Install update PKG</string>
     <string name="setup_title">Set up God of War (2018)</string>
-    <string name="setup_message">How would you like to add the game? Install a PKG directly into a chosen folder, or select an extracted game folder.</string>
+    <string name="setup_message">Choose the game PKG and a location for the new GOW 18 folder. You can add an update next. If the game is already extracted, select its folder.</string>
     <string name="setup_folder">Select folder</string>
     <string name="param_group_fps">FPS HUD</string>
     <string name="param_show_fps">Show FPS</string>
@@ -228,7 +228,7 @@
     <string name="gpu_driver_wrong_abi">This driver is not an Android ARM64 shared library. Windows and Linux drivers are not supported.</string>
     <string name="gpu_driver_newer_android">This driver requires a newer Android version.</string>
     <string name="gpu_driver_missing">Selected driver unavailable. Import it again or choose another driver.</string>
-    <string name="nav_mods">PATCHES</string>
+    <string name="nav_mods">GRAPHICS</string>
     <string name="param_android_fullscreen">Fullscreen</string>
     <string name="param_desc_android_fullscreen">Fill the phone screen. Off keeps the original 16:9 aspect ratio.</string>
     <string name="patch_next_launch">Changes apply on the next game launch. Resolution and FPS stay on Home.</string>

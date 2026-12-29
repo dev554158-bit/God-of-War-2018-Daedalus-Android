@@ -107,8 +107,8 @@ internal fun LaunchSettings(ini: Map<String, String>, graphics: Boolean, save: (
     val context = LocalContext.current
     val groups = LaunchParams.all.filter { param ->
         when (param.key) {
-            "render_resolution", "fps_limit" -> graphics
-            "show_fps", "android_fullscreen" -> !graphics
+            "render_resolution", "fps_limit", "android_fullscreen" -> graphics
+            "show_fps" -> !graphics
             "hud_mode", "overlay_corner", "overlay_scale" -> !graphics && ini["show_fps"] == "1"
             else -> false
         }

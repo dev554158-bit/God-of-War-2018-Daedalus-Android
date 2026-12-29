@@ -44,11 +44,10 @@ import com.gow3.android.data.LogManager
 import com.gow3.android.data.SaveManager
 import com.gow3.android.feature.about.AboutScreen
 import com.gow3.android.feature.home.HomeScreen
-import com.gow3.android.feature.mods.ModsScreen
 import com.gow3.android.feature.settings.SettingsScreen
 import com.gow3.android.ui.components.LauncherColors
 
-private enum class LauncherTab { HOME, FILES, MODS, SETTINGS, ABOUT, DRIVER, GRAPHICS }
+private enum class LauncherTab { HOME, FILES, GRAPHICS, SETTINGS, ABOUT, DRIVER }
 
 @Composable
 internal fun LauncherScreen(
@@ -120,15 +119,14 @@ internal fun LauncherScreen(
                 LauncherTab.HOME -> NordicStart(pkgInstallBusy, onStartGame,
                     { selectedTab=LauncherTab.GRAPHICS.ordinal }, { selectedTab=LauncherTab.DRIVER.ordinal },
                     onPrecompilePipelines, precompileMessage) { selectedTab=LauncherTab.SETTINGS.ordinal }
-                LauncherTab.GRAPHICS -> com.gow3.android.feature.settings.GraphicsScreen {
+                LauncherTab.GRAPHICS -> com.gow3.android.feature.settings.GraphicsScreen(onPrecompilePipelines, precompileMessage) {
                     selectedTab=LauncherTab.HOME.ordinal
                 }
                 LauncherTab.DRIVER -> com.gow3.android.ui.components.ScreenColumn {
                     com.gow3.android.feature.home.GpuDriverCard()
                 }
                 LauncherTab.FILES -> HomeScreen(onStartGame, onChooseGameFolder, onChooseUpdateFolder, onInstallBasePkg, onInstallUpdatePkg, pkgInstallBusy, pkgInstallMessage, pkgGeneration, logs, saves)
-                LauncherTab.MODS -> ModsScreen()
-                LauncherTab.SETTINGS -> SettingsScreen(onChangeLanguage, onPrecompilePipelines, precompileMessage) {
+                LauncherTab.SETTINGS -> SettingsScreen(onChangeLanguage) {
                     selectedTab=LauncherTab.GRAPHICS.ordinal
                 }
                 LauncherTab.ABOUT -> AboutScreen()
@@ -158,7 +156,7 @@ private fun BottomNavigation(selectedTab: LauncherTab, onTabSelected: (LauncherT
         ) {
             NavItem(LauncherTab.HOME, selectedTab == LauncherTab.HOME, stringResource(R.string.nav_home), R.drawable.ic_play, onTabSelected)
             NavItem(LauncherTab.FILES, selectedTab == LauncherTab.FILES, stringResource(R.string.nav_files), R.drawable.ic_folder, onTabSelected)
-            NavItem(LauncherTab.MODS, selectedTab == LauncherTab.MODS, stringResource(R.string.nav_mods), R.drawable.ic_tune, onTabSelected)
+            NavItem(LauncherTab.GRAPHICS, selectedTab == LauncherTab.GRAPHICS, stringResource(R.string.nav_mods), R.drawable.ic_tune, onTabSelected)
             NavItem(LauncherTab.SETTINGS, selectedTab == LauncherTab.SETTINGS || selectedTab == LauncherTab.DRIVER, stringResource(R.string.nav_settings), R.drawable.ic_settings, onTabSelected)
             NavItem(LauncherTab.ABOUT, selectedTab == LauncherTab.ABOUT, stringResource(R.string.nav_about), R.drawable.gow18_badge, onTabSelected)
         }

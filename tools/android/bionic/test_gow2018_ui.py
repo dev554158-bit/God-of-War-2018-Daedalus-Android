@@ -100,10 +100,11 @@ try:
     with zipfile.ZipFile('check.zip') as z:
         assert b'Log export requested' in z.read('logs/launcher.log')
     print('PASS: exported log archive with launcher events before game setup')
-    tap('PATCHES')
-    capture('patches')
+    tap('GRAPHICS|GRÁFICOS')
+    capture('graphics')
     shell('uiautomator','dump','/sdcard/window.xml')
-    assert 'VRS' not in shell('cat','/sdcard/window.xml')
+    graphics = shell('cat','/sdcard/window.xml')
+    assert 'VRS' not in graphics and '720p' in graphics and 'PATCHES' not in graphics
     tap('ABOUT|SOBRE')
     time.sleep(1)
     capture('about')
