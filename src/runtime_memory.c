@@ -685,22 +685,64 @@ static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
     printf("Runtime: direct allocation offset=0x%" PRIx64 ", size=%" PRIu64 " bytes, type=%d\n", start, size, type);
     return 0;
 }
-static int32_t map_direct_locked(void **out, uint64_t size, int prot, int flags, int64_t physical, uint64_t alignment) {
+static int32_t map_typed_locked(int type, void **out, uint64_t size, int prot, int flags, int64_t physical, uint64_t alignment) {
     if (!alignment) alignment=PAGE;
     if (!out || physical < 0 || (uint64_t)physical % PAGE || !size || size % PAGE || !valid_alignment(alignment) ||
         (prot & ~0x37)) return INVALID;
     if (!direct_range_allocated((uint64_t)physical,size)) return INVALID;
-    int32_t result=place(out,size,prot,flags,alignment,KIND_DIRECT,block_type((uint64_t)physical),(uint64_t)physical);
+    int32_t result=place(out,size,prot,flags,alignment,KIND_DIRECT,type<0 ? block_type((uint64_t)physical) : type,(uint64_t)physical);
     if (!result) ++maps;
     return result;
 }
-static ABI int32_t direct_map(void **out, uint64_t size, int prot, int flags, int64_t physical, uint64_t alignment) {
+static ABI int32_t direct_map2(void **out, uint64_t size, int type, int prot, int flags, int64_t physical, uint64_t alignment) {
+    if (type < -1 || type > 10) return INVALID;
     write_lock();
-    int32_t result=map_direct_locked(out,size,prot,flags,physical,alignment);
+    int32_t result=map_typed_locked(type,out,size,prot,flags,physical,alignment);
     write_unlock();
     flush_hooks();
     if (!result) printf("Runtime: mapped direct memory %p, size=%" PRIu64 ", prot=0x%x\n", *out, size, prot);
     return result;
+}
+static ABI int32_t direct_map(void **out, uint64_t size, int prot, int flags, int64_t physical, uint64_t alignment) {
+    return direct_map2(out,size,-1,prot,flags,physical,alignment);
+}
+static int block_order(const void *a,const void *b) {
+    uint64_t x=((const Block*)a)->start,y=((const Block*)b)->start;
+    return (x>y)-(x<y);
+}
+/* Entries are allocated in free slots, not physical address order. Sort a
+ * snapshot outside the lock to avoid blocking concurrent batch maps. */
+static ABI int32_t available_direct(int64_t low,int64_t high,uint64_t alignment,
+                                    uint64_t *address,uint64_t *bytes) {
+    if (alignment & (alignment-1)) return INVALID;
+    if (alignment<PAGE) alignment=PAGE;
+    uint64_t begin=low<0 ? 0 : (uint64_t)low;
+    uint64_t end=high<0 ? 0 : (uint64_t)high;
+    if (end>POOL_SIZE) end=POOL_SIZE;
+    if (begin>=end) return NO_MEMORY;
+    Block *snapshot=malloc(sizeof(Block)*LIMIT);
+    if (!snapshot) return NO_MEMORY;
+    size_t n=0;
+    read_lock();
+    for (int i=0;i<LIMIT;++i) if (blocks[i].used) snapshot[n++]=blocks[i];
+    read_unlock();
+    qsort(snapshot,n,sizeof(Block),block_order);
+    uint64_t best=0,base=0,cursor=align_up(begin,alignment);
+    for (size_t i=0;i<=n && cursor<end;i++) {
+        uint64_t stop=i==n || snapshot[i].start>end ? end : snapshot[i].start;
+        if (stop>cursor && stop-cursor>best) {
+            best=stop-cursor;
+            base=cursor;
+        }
+        if (stop==end) break;
+        uint64_t next=snapshot[i].start+snapshot[i].size;
+        if (next>cursor) cursor=align_up(next,alignment);
+    }
+    free(snapshot);
+    if (!best) return NO_MEMORY;
+    if (address) *address=base;
+    if (bytes) *bytes=best;
+    return 0;
 }
 static ABI int32_t direct_map_named(void **out, uint64_t size, int prot, int flags, int64_t physical,
                                     uint64_t alignment, const char *name) {
@@ -963,7 +1005,7 @@ static ABI int32_t batch_map2(BatchEntry *entries, int count, int *processed, in
         if (joined) { done+=joined-1; continue; }
 #endif
         switch (e->operation) {
-        case 0: result=map_direct_locked(&e->start,e->length,(uint8_t)e->prot,flags,(int64_t)e->offset,0); break;
+        case 0: result=map_typed_locked(-1,&e->start,e->length,(uint8_t)e->prot,flags,(int64_t)e->offset,0); break;
         case 1: result=unmap_locked((uintptr_t)e->start,e->length,1); break;
         case 2: result=protect_locked((uintptr_t)e->start,e->length,(uint8_t)e->prot,-1); break;
         case 3: result=map_flexible_locked(&e->start,e->length,(uint8_t)e->prot,flags); break;
@@ -1038,6 +1080,7 @@ static ABI int32_t set_prt(int id,void *base,uint64_t size) {
 static ABI int32_t no_page_stats(void) { return (int32_t)0x8002002d; }
 static const RuntimeExport exports[]={
     {"sceKernelSetPrtAperture",set_prt},{"sceKernelGetPageTableStats",no_page_stats},
+    {"sceKernelAvailableDirectMemorySize",available_direct}, {"sceKernelMapDirectMemory2",direct_map2},
     {"sceKernelAvailableFlexibleMemorySize",available_flex},
     {"sceKernelIsNeoMode",neo_mode}, {"sceKernelIsProspero",base_console},
     {"sceKernelSetVirtualRangeName",set_virtual_range_name},

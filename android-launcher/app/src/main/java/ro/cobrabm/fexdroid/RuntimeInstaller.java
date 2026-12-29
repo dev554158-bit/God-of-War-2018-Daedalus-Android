@@ -240,7 +240,7 @@ public final class RuntimeInstaller {
             catch (Exception ignored) { /* stale marker: reinstall from the signed asset */ }
         }
 
-        status.accept("Installing God of War (2018) runtime…");
+        status.accept("Installing TLOU2 Daedalus runtime…");
         File archive = new File(files, "runtime.tar.gz.part");
         File stage = new File(files, ".runtime-staging-" + expected);
         deleteTree(stage);

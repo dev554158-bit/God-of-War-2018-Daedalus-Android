@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      GOW3_JOBS: '2'
+      GOW3_JOBS: '3'
       GOW3_BUILD_TOOLS: '36.0.0'
       GOW3_BIONIC_DRIVER_ZIP: tools/android/bionic/drivers/Turnip_V41_GOW2018_R73.zip
       GOW3_BIONIC_DRIVER_MANIFEST: tools/android/bionic/driver.json
@@ -48,7 +48,13 @@ jobs:
           python -m unittest discover -s tests -p 'test_bionic_prepare.py'
       - name: Fetch native dependencies
         run: git submodule update --init --recursive --jobs 4
+      - uses: actions/cache@v4
+        id: python-runtime
+        with:
+          path: out/bionic/python
+          key: tlou2-python-ndk29-${{ hashFiles('tools/android/bionic/build_python.sh') }}
       - name: Build Android Python
+        if: steps.python-runtime.outputs.cache-hit != 'true'
         run: GOW3_NDK="$ANDROID_HOME/ndk/29.0.14206865" bash tools/android/bionic/build_python.sh
       - uses: mamba-org/setup-micromamba@v2
         with:

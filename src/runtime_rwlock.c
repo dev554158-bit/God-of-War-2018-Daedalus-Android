@@ -142,7 +142,14 @@ static ABI int32_t rw_destroy(Rwlock **handle) {
     }
     pthread_mutex_unlock(&registry_lock); return error(e);
 }
+/* POSIX callers receive the guest errno number without the kernel prefix. */
+static ABI int posix_read_lock(Rwlock **r) { return rw_read(r)&0xffff; }
+static ABI int posix_write_lock(Rwlock **r) { return rw_write(r)&0xffff; }
+static ABI int posix_unlock_lock(Rwlock **r) { return rw_unlock(r)&0xffff; }
 uintptr_t runtime_rwlock_resolve(const char *name) {
+    if (!strcmp(name,"iGjsr1WAtI0#libkernel")) return (uintptr_t)posix_read_lock;
+    if (!strcmp(name,"sIlRvQqsN2Y#libkernel")) return (uintptr_t)posix_write_lock;
+    if (!strcmp(name,"EgmLo6EWgso#libkernel")) return (uintptr_t)posix_unlock_lock;
     if (!strcmp(name,"6ULAa0fq4jA#libkernel")) return (uintptr_t)rw_init;
     if (!strcmp(name,"BB+kb08Tl9A#libkernel")) return (uintptr_t)rw_destroy;
     if (!strcmp(name,"Ox9i0c7L5w0#libkernel")) return (uintptr_t)rw_read;

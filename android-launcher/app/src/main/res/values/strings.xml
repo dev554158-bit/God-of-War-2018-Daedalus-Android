@@ -55,7 +55,7 @@
     <string name="param_option_performance">Performance</string>
     <string name="param_option_ultra_performance">Ultra Performance</string>
     <string name="param_shadows">Disable dynamic shadows</string>
-    <string name="param_desc_shadows">ON disables dynamic shadows by applying the verified v1.35 patch after restart. OFF keeps original shadows.</string>
+    <string name="param_desc_shadows">Legacy option unavailable in TLOU2.</string>
     <string name="param_fps_limit">FPS limit</string>
     <string name="param_engine_fps">Engine FPS</string>
     <string name="param_vsync">VSync</string>
@@ -190,7 +190,7 @@
     <string name="pkg_install">Install PKG</string>
     <string name="pkg_update">Install update PKG</string>
     <string name="setup_title">Set up TLOU2 Daedalus</string>
-    <string name="setup_message">Choose the game PKG and a location for the new GOW 18 folder. You can add an update next. If the game is already extracted, select its folder.</string>
+    <string name="setup_message">Choose the game PKG and a location for the new TLOU2 folder. You can add an update next. If the game is already extracted, select its folder.</string>
     <string name="setup_folder">Select folder</string>
     <string name="param_group_fps">FPS HUD</string>
     <string name="param_show_fps">Show FPS</string>
@@ -243,7 +243,7 @@
     <string name="patch_bloom">Disable Bloom</string>
     <string name="patch_particles">Disable Soft Particles</string>
     <string name="patch_save_failed">Could not save patch settings.</string>
-    <string name="patch_effect_note">Optional effect patches require a supported 01.35 executable.</string>
+    <string name="patch_effect_note">Legacy option unavailable in TLOU2.</string>
     <string name="param_expand_video_arena">Expand video arena</string>
     <string name="param_desc_expand_video_arena">Increases the game video arena independently of resolution. OFF keeps the original arena and may cause texture errors or crashes, especially at higher resolutions. Requires restart.</string>
     <string name="contact_bionic_label">Android/Bionic runtime</string>

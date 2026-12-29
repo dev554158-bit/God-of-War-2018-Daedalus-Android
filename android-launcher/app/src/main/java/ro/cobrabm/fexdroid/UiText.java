@@ -26,7 +26,7 @@ final class UiText {
         PT.put("Resume game", "Continuar jogo");
         PT.put("Restart game", "Reiniciar jogo");
         PT.put("Unsaved progress is lost", "O progresso não salvo será perdido");
-        PT.put("Restart God of War (2018)?", "Reiniciar God of War (2018)?");
+        PT.put("Restart TLOU2 Daedalus?", "Reiniciar TLOU2 Daedalus?");
         PT.put("Any unsaved progress will be lost.", "Todo progresso não salvo será perdido.");
         PT.put("Cancel", "Cancelar");
         PT.put("Restart", "Reiniciar");
@@ -39,11 +39,11 @@ final class UiText {
         PT.put("Drag and resize the buttons", "Arraste e redimensione os botões");
         PT.put("Reset controller layout", "Restaurar layout dos controles");
         PT.put("Quit game", "Sair do jogo");
-        PT.put("Quit God of War (2018)?", "Sair de God of War (2018)?");
+        PT.put("Quit TLOU2 Daedalus?", "Sair de TLOU2 Daedalus?");
         PT.put("Quit", "Sair");
-        PT.put("God of War (2018) for Android", "God of War (2018) para Android");
-        PT.put("Restarting God of War (2018)…", "Reiniciando God of War (2018)…");
-        PT.put("Starting God of War (2018)…", "Iniciando God of War (2018)…");
+        PT.put("TLOU2 Daedalus for Android", "TLOU2 Daedalus para Android");
+        PT.put("Restarting TLOU2 Daedalus…", "Reiniciando TLOU2 Daedalus…");
+        PT.put("Starting TLOU2 Daedalus…", "Iniciando TLOU2 Daedalus…");
         PT.put("No upscaling", "Sem ampliação");
         PT.put("no FPS limit", "sem limite de FPS");
         PT.put(" FPS limit", " FPS de limite");
@@ -151,7 +151,7 @@ final class UiText {
                 return entry.getValue().toUpperCase(new Locale("pt", "BR"));
         }
         // Dynamic subtitles retain their numbers and version identifiers.
-        for (String key : new String[]{"God of War (2018) for Android", "No upscaling", "no FPS limit", " FPS limit", "Sharpness: "})
+        for (String key : new String[]{"TLOU2 Daedalus for Android", "No upscaling", "no FPS limit", " FPS limit", "Sharpness: "})
             text = text.replace(key, PT.get(key));
         return text;
     }

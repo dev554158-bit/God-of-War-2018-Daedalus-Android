@@ -34,6 +34,7 @@ typedef struct ThreadAttr {
     uint32_t magic;
     int detached, policy, prio, inherit;
     uint64_t stack, guard, affinity;
+    void *stack_base;
     struct ThreadAttr *next;
 } ThreadAttr;
 typedef struct GuestThread {
@@ -205,6 +206,21 @@ static ABI int32_t attr_get(void *thread,ThreadAttr **out) {
     ThreadAttr *next=a->next;
     *a=t->attr; a->magic=ATTR_MAGIC; a->next=next;
     a->detached=t->detached;
+    a->stack_base=t->guest_stack;
+    if (t->guest_stack) a->stack=t->guest_stack_size;
+    return 0;
+}
+static ABI int32_t guest_thread_id(void) {
+#ifdef _WIN32
+    return (int32_t)GetCurrentThreadId();
+#else
+    return (int32_t)syscall(SYS_gettid);
+#endif
+}
+static ABI int32_t attr_stack_base(ThreadAttr **slot,void **out) {
+    ThreadAttr *a=find_attr(slot);
+    if (!a || !out) return ERR(22);
+    *out=a->stack_base;
     return 0;
 }
 static ABI int32_t attr_set_stack(ThreadAttr **slot,uint64_t size) {
@@ -465,6 +481,7 @@ uintptr_t runtime_thread_resolve(const char *name) {
         {"_sceKernelSetThreadDtors",register_dtors},
         {"_sceKernelSetThreadAtexitCount",register_count},
         {"_sceKernelSetThreadAtexitReport",register_report},
+        {"scePthreadGetthreadid",guest_thread_id}, {"scePthreadAttrGetstackaddr",attr_stack_base},
         {"scePthreadGetname",get_thread_name}, {"sceKernelIsStack",is_stack},
         {"scePthreadGetschedparam",guest_get_sched},{"scePthreadSetschedparam",guest_set_sched},
         {"pthread_setschedparam",guest_posix_sched}

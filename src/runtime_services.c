@@ -572,6 +572,15 @@ static ABI int32_t playgo_locus(int32_t handle,const uint16_t *ids,uint32_t coun
     }
     return 0;
 }
+static ABI int32_t playgo_prefetch(int32_t handle,const uint16_t *ids,uint32_t count,int8_t locus) {
+    if (!handle || handle!=playgo_handle) return PLAYGO_BAD_HANDLE;
+    if (!ids) return PLAYGO_BAD_POINTER;
+    if (!count) return PLAYGO_BAD_SIZE;
+    if (playgo_chunks<0) return (int32_t)0x80B20005;
+    if (locus!=0 && locus!=2 && locus!=3) return (int32_t)0x80B20010;
+    for (uint32_t i=0;i<count;++i) if (ids[i]>=playgo_chunks) return PLAYGO_BAD_CHUNK;
+    return 0; /* All chunks are already LocalFast on an extracted install. */
+}
 static ABI int32_t playgo_speed(int32_t handle,int32_t speed) { (void)speed; return handle==playgo_handle && handle ? 0 : PLAYGO_BAD_HANDLE; }
 static ABI int32_t playgo_get_speed(int32_t handle,int32_t *speed) {
     if (handle!=playgo_handle || !handle) return PLAYGO_BAD_HANDLE;
@@ -798,6 +807,7 @@ static const RuntimeExport exports[]={
     {"sceHttpSetResolveTimeOut",ok_void}, {"sceHttpSetSendTimeOut",ok_void},
     {"sceHttpSetResolveRetry",ok_void}, {"sceHttpSetRecvTimeOut",ok_void},
     {"sceKernelGetGPI",ok_void},
+    {"scePlayGoPrefetch",playgo_prefetch},
     {"scePlayGoInitialize",playgo_init}, {"scePlayGoOpen",playgo_open}, {"scePlayGoGetChunkId",playgo_chunk_ids},
     {"scePlayGoGetLocus",playgo_locus}, {"scePlayGoSetInstallSpeed",playgo_speed},
     {"scePlayGoGetInstallSpeed",playgo_get_speed}, {"scePlayGoGetProgress",playgo_progress},
