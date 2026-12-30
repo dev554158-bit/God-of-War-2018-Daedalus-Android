@@ -48,6 +48,8 @@ static void check(const char* path, W hash, size_t expected) {
     assert(!lighting(bad,hash) && bad==save);
     assert(!lighting(code,0));
     Gow57::prepare(code,hash);
+    // The two post-R161 layouts lose 87 equality/select pairs in R162.
+    if (!std::getenv("GOW162_NO_MASK")) expected-=87*7;
     assert(code.size()==expected);
     const Code transformed=code;
     assert(!lighting(code,hash) && code==transformed);
