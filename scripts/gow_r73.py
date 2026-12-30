@@ -294,8 +294,16 @@ def main():
                 env.pop('GOW178_EMBEDDED',None)
                 if learned_title179(title,sfo.get('APP_VER')) and Path(__file__).with_name('gow175_model.py').exists():
                     from pipelines174 import learned176
-                    _,stages,_=learned176()
+                    _,stages,keys187=learned176()
                     kinds={seed:{0:65,1:69,6:81}[row[56]] for seed,row in stages.values()}
+                    if os.getenv('GOW187_DISABLE')!='1':
+                        try:
+                            from gow187 import prepare
+                            extra=prepare(source,stamps,folder,stages,keys187,os.getenv('GOW186_REGION',''))
+                            kinds.update(extra)
+                            print('GOW187 regional sources',len(extra),file=sys.stderr)
+                        except (ImportError,ValueError,OSError,struct.error) as err:
+                            print('GOW187 exact sources only',type(err).__name__,file=sys.stderr)
                     targets=''.join(f'{seed} {kind}\n' for seed,kind in sorted(kinds.items()))
                     atomic(folder/'wanted176',targets)
                     env['GOW176_TARGETS']=str(folder/'wanted176')
