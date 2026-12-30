@@ -187,7 +187,7 @@ static ABI int32_t voice_info(uint32_t port,uint32_t *info) {
 /* ---- Common dialogs: nothing is displayed; an opened dialog finishes. ---- */
 typedef struct { const char *name; int initialized, status; uint32_t button; } Dialog;
 static Dialog dialogs[]={{"CommonDialog",0,0,0},{"MsgDialog",0,0,0},{"SaveDataDialog",0,0,0},
-                         {"NpProfileDialog",0,0,0},{"NpCommerceDialog",0,0,0},{"ImeDialog",0,0,0}};
+                         {"NpProfileDialog",0,0,0},{"NpCommerceDialog",0,0,0},{"ImeDialog",0,0,0},{"PlayGoDialog",0,0,0}};
 #define DIALOG_RUNNING 2
 #define DIALOG_FINISHED 3
 #define DIALOG_NOT_FINISHED ((int32_t)0x80B80005)
@@ -671,7 +671,30 @@ static ABI int32_t uuid_create(uint8_t *out) {
     out[8]=(out[8]&63)|128;
     return 0;
 }
+
+static ABI int32_t system_string(int32_t id,char *out,size_t bytes) {
+    if (id!=6||!out||!bytes) return SYSTEM_PARAMETER;
+    snprintf(out,bytes,"Daedalus");return 0;
+}
+static ABI int32_t pg_init(void){return dialog_init(6);}
+static ABI int32_t pg_open(const void *p){
+    if(!p)return DIALOG_ARG_NULL;
+    if(playgo_chunks<=0)return DIALOG_NOT_SUPPORTED;
+    return dialog_open(6);
+}
+static ABI int32_t pg_update(void){return dialog_status(6);}
+static ABI int32_t pg_result(int32_t *out){
+    if(!out)return DIALOG_ARG_NULL;
+    if(dialog_status(6)!=DIALOG_FINISHED)return DIALOG_NOT_FINISHED;
+    *out=0;return 0;
+}
 static const RuntimeExport exports[]={
+    {"sceSystemServiceParamGetString",system_string},
+    {"scePlayGoDialogInitialize",pg_init},
+    {"scePlayGoDialogOpen",pg_open},
+    {"scePlayGoDialogUpdateStatus",pg_update},
+    {"scePlayGoDialogGetResult",pg_result},
+
     {"sceNetGetMacAddress",local_mac}, {"sceKernelUuidCreate",uuid_create},
     {"sceUserServiceInitialize",user_initialize}, {"sceUserServiceTerminate",user_terminate},
     {"sceUserServiceGetInitialUser",user_initial}, {"sceUserServiceGetLoginUserIdList",user_list},

@@ -30,3 +30,5 @@ for test in "$src/tests/test_fiber_bionic.cpp" fiber.cpp; do
     c++ -std=c++20 -O2 -pthread -I"$src/src" "$test" -o "$temp/fiber"
     "$temp/fiber"
 done
+cc -std=c11 -O2 -I"$src/src" -I"$src" audio.c -pthread -lm -o "$temp/audio"
+"$temp/audio"

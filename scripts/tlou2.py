@@ -82,6 +82,15 @@ def validate(boot, elf, group):
         writes.append((at, replacement))
     return writes
 
+def memory_sites():
+    # CUSA07820 has a different table address from the ARM Linux CUSA10249 profile.
+    # Transfer 820 MiB out of GPU large pages and keep their 90 MiB overhead.
+    for index, ident, bucket, old, new in ((0,1,2,10,830),(1,2,2,2274,2274),
+                                          (3,4,2,1678,858),(141,168,8,1588,768)):
+        def row(mib):
+            return struct.pack('<IIQ',ident,bucket,mib<<20)
+        yield 0x2ece8e0+index*32,row(old),row(new)
+
 def prepare(game, out, mode):
     target = out / 'patches.bin'
     target.unlink(missing_ok=True)
@@ -95,6 +104,8 @@ def prepare(game, out, mode):
         groups.append(('720p', display_sites()))
     if profile in ('mobile', 'workers') and os.getenv('TLOU2_JOB_SPIN') != '1':
         groups.append(('worker-sleep', worker_sites()))
+    if profile == 'mobile' and os.getenv('TLOU2_TEXTURE_POOL') == '768':
+        groups.append(('memory-pools', memory_sites()))
     for name, group in groups:
         try:
             with (out/'boot-linked.bin').open('rb') as boot, (out/'eboot.elf').open('rb') as elf:

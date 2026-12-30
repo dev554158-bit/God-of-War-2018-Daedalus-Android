@@ -63,6 +63,7 @@ static char (*names)[128];
 static uint64_t import_count;
 static unsigned char *image;
 #if defined(__ANDROID__) && !defined(GUEST_CPU_NATIVE)
+#define TLOU2_FIBER_POOL
 #include "tlou2_fiber.h"
 extern void tlou2_create_fiber(GuestRegs *regs);
 #endif
@@ -1002,6 +1003,11 @@ int main(int argc, char **argv) {
         if (sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL) && !strcmp(id,"CUSA07820")
             && sfo_value(sfo,"APP_VER",ver,sizeof(ver),NULL)
             && (!strcmp(ver,"01.09") || !strcmp(ver,"1.09"))) {
+            if (mapped(segments,ns,0x36b3480,8) && mapped(segments,ns,0x6a0154,0x8c9) && tlou2_pool_match(image,size)) {
+                int pool=guest_cpu_hook((uintptr_t)image+0x6a0171,7,nd_store) &&
+                         guest_cpu_hook((uintptr_t)image+0x6a092b,7,nd_reload);
+                fprintf(stderr,"TLOU2 fiber pool tracking=%d\n",pool);
+            }
             int active=guest_cpu_hook((uintptr_t)image+0x328a,7,tlou2_create_fiber);
             printf("TLOU2 fiber bridge=%s\n",active?"active":"unavailable");
         }

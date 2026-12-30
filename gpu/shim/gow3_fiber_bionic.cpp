@@ -297,6 +297,8 @@ s32 sceFiberGetThreadFramePointerAddress(u64* out) {
 extern "C" void tlou2_create_fiber(GuestRegs* regs) {
     using namespace Libraries::Fiber;
     auto& g=regs->gpr;
+    // RDI is still the original object at this point in the verified wrapper.
+    if (!g[GUEST_R14] && g[GUEST_RDI]) g[GUEST_R14]=g[GUEST_RDI];
     auto* f=reinterpret_cast<OrbisFiber*>(g[GUEST_R14]);
     auto* stack=reinterpret_cast<void*>(g[GUEST_RBX]);
     const auto bytes=g[GUEST_R12];

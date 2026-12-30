@@ -14,6 +14,16 @@ inline bool Enabled() {
     return active;
 }
 
+// Keep the comparison bits intact when a face also performs REPLACE.
+constexpr uint32_t MergeStencil(uint32_t test,uint32_t op,uint32_t compare,uint32_t write) {
+    return ((test & compare) | (op & write & ~compare)) & 255u;
+}
+
+constexpr uint32_t ArrayExtent(uint32_t layers,uint32_t first,uint32_t last) {
+    if (layers<1024 || first>=layers || last>=layers) return layers;
+    return (first>last?first:last)+1;
+}
+
 // Full depth interval, uncompressed Z mask. Use the same bits for reads and fills.
 inline constexpr uint32_t FullDepth = 0xfffc000fu;
 constexpr bool FogShader(uint64_t hash) {

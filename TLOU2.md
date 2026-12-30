@@ -61,3 +61,29 @@ service directly. It resumes at the original result test at 0x32ea. No error
 is forced to success. The hook only changes the in-memory guest mapping.
 Check for bridge=active, successful creations 1, 36, 37 and 100, or a failure
 code. The host test simulates the dispatcher and does not exercise FEX JIT.
+
+## R8
+
+The R7 device log showed a null job object with a valid entry and 512 KiB
+stack. On the verified CUSA07820 01.09 wrapper, R8 tracks the original
+100-object array and restores a lost pointer for the same scheduler. The
+allocation and first loop are fingerprinted independently of the wrapper.
+On a missing initial allocation the bridge can reserve 64,000 bytes in low VA.
+The original return test remains active. Check the fiber counters in the log.
+
+The [ARM launcher](https://github.com/Boboetto/TLOU2-ARM-Launcher/tree/f1328f53ad93c80ca9cf1891886f642a973700aa)
+publishes shadPS4 changes in patches/0001-shadps4-linux-arm64-and-cross-build.patch.
+R8 incorporates the GPL readlane elimination fix and adapts wave writes,
+stencil masks, LDS fallback, computed descriptor fields and array bounds.
+The launcher's 768 MiB texture profile uses a different table location here.
+Validate all four rows in the ELF and linked image before applying it.
+TLOU2_TEXTURE_POOL=original leaves the layout alone.
+
+Audio3d and Vdecsw follow the ABI in [shadPS4](https://github.com/shadps4-emu/shadPS4/tree/c8cca1063f9f821761dde6dbda08a19781f121de/src/core/libraries).
+Audio is a stereo mix. Video uses synchronous FFmpeg AVC decoding with
+queued input completions and NV12 outputs. HEVC and spatial HRTF are not
+implemented. The filesystem scheduling request is a host-managed hint.
+The PlayGo dialog uses local installation state. The host tests in tests/tlou2
+simulate the dispatcher and audio. For video, compile video.c with the same
+FFmpeg 7.1 libraries as the APK and run at repository root with tests/data/tiny.h264.
+Android boot, presentation, timing and rendering still need device validation.

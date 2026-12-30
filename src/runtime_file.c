@@ -555,7 +555,21 @@ static ABI int32_t sce_check_reachability(const char *p) {
     GuestStat s; return (int32_t)sce(do_stat(p,&s));
 }
 
+
+static ABI int64_t kernel_entries(int fd,char *buffer,uint64_t length) {
+    return sce_getdents(fd,buffer,length,NULL);
+}
+// The guest requests file-system scheduling capacity. POSIX VFS schedules
+// these operations itself. No host-wide settings are changed.
+static ABI int32_t fsst_hint(uint32_t files,uint32_t workers) {
+    if (!workers || files<workers) return ERR(22);
+    fprintf(stderr,"TLOU2 filesystem requested files=%u workers=%u (host managed)\n",files,workers);
+    return 0;
+}
 static const RuntimeExport exports[]={
+    {"sceKernelGetdents",kernel_entries},
+    {"sceKernelSetFsstParam",fsst_hint},
+
     {"sceKernelOpen",sce_open}, {"open",posix_open}, {"_open",posix_open},
     {"sceKernelClose",sce_close}, {"close",posix_close}, {"_close",posix_close},
     {"sceKernelRead",sce_read}, {"read",posix_read}, {"_read",posix_read},

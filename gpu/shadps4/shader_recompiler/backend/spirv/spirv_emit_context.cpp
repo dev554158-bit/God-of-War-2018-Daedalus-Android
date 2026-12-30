@@ -1085,8 +1085,10 @@ void EmitContext::DefineSharedMemory() {
         return;
     }
     ASSERT(info.hw_stage == HwStage::Compute);
-    const u32 shared_memory_size =
+    u32 shared_memory_size =
         runtime_info.hw.cs.shared_memory_size + info.shared_memory_scratch_size;
+    // Avoid generating a zero-element OpTypeArray for compute programs with LDS ops.
+    if (!shared_memory_size) shared_memory_size = std::min<u32>(4096, profile.max_shared_memory_size);
 
     const auto make_type = [&](IR::Type type, Id element_type, u32 element_size,
                                std::string_view name) {

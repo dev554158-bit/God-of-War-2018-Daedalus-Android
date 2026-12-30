@@ -178,7 +178,22 @@ static ABI int32_t videodec_delete(Ctrl *ctrl) {
     return 0;
 }
 
+#include "tlou2_video.inc"
 static const RuntimeExport exports[]={
+    {"sceVdecswQueryComputeMemoryInfo",vc_compute},
+    {"sceVdecswAllocateComputeQueue",vc_allocate},
+    {"sceVdecswReleaseComputeQueue",vc_release},
+    {"sceVdecswQueryDecoderMemoryInfo",vc_query},
+    {"sceVdecswCreateDecoder",vc_create},
+    {"sceVdecswSetDecodeInput",vc_input},
+    {"sceVdecswTrySyncDecodeInput",vc_input_done},
+    {"sceVdecswSetDecodeOutput",vc_output},
+    {"sceVdecswTrySyncDecodeOutput",vc_output_done},
+    {"sceVdecswFinalizeDecodeSequence",vc_finish},
+    {"sceVdecswResetDecoder",vc_reset},
+    {"sceVdecswDeleteDecoder",vc_delete},
+    {"sceVdecswGetAvcPictureInfo",vc_picture},
+
     {"sceVideodecQueryResourceInfo",videodec_query}, {"sceVideodecCreateDecoder",videodec_create},
     {"sceVideodecDecode",videodec_decode}, {"sceVideodecFlush",videodec_flush},
     {"sceVideodecReset",videodec_reset}, {"sceVideodecDeleteDecoder",videodec_delete},

@@ -38,8 +38,14 @@ Id EmitReadLane(EmitContext& ctx, Id value, Id lane) {
     return ctx.OpGroupNonUniformBroadcast(ctx.U32[1], SubgroupScope(ctx), value, lane);
 }
 
-Id EmitWriteLane(EmitContext& ctx, Id value, Id write_value, u32 lane) {
-    return ctx.u32_zero_value;
+Id EmitWriteLane(EmitContext& ctx, Id value, Id write_value, Id lane) {
+    // The fog sort uses the local lane of a 64-thread GCN wave.
+    const auto input = ctx.sw_stage == SwStage::Compute ? ctx.local_invocation_index
+                                                        : ctx.subgroup_local_invocation_id;
+    const Id delta = ctx.OpBitwiseXor(ctx.U32[1], ctx.OpLoad(ctx.U32[1], input), lane);
+    const Id diff = ctx.OpBitwiseAnd(ctx.U32[1], delta, ctx.ConstU32(63u));
+    return ctx.OpSelect(ctx.U32[1], ctx.OpIEqual(ctx.U1[1], diff, ctx.u32_zero_value),
+                        write_value, value);
 }
 
 Id EmitBallot(EmitContext& ctx, Id bit) {

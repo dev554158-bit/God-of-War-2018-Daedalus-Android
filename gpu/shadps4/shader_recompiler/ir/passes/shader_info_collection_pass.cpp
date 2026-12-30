@@ -98,7 +98,14 @@ void Visit(Info& info, const IR::Inst& inst) {
         break;
     case IR::Opcode::ReadLane:
     case IR::Opcode::ReadFirstLane:
+        info.uses_group_ballot = true;
+        break;
     case IR::Opcode::WriteLane:
+        if (info.sw_stage == SwStage::Compute) {
+            info.loads.Set(IR::Attribute::LocalInvocationIndex, 0);
+        } else {
+            info.uses_lane_id = true;
+        }
         info.uses_group_ballot = true;
         break;
     case IR::Opcode::Discard:

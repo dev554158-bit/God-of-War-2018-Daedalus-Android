@@ -9,13 +9,25 @@ namespace Shader::Optimization {
 
 static IR::Inst* SearchChain(IR::Inst* inst, u32 lane) {
     while (inst->GetOpcode() == IR::Opcode::WriteLane) {
+        if (!inst->Arg(2).IsImmediate()) {
+            // Lane known only at run time: it may or may not be the one looked for.
+            return inst;
+        }
         if (inst->Arg(2).U32() == lane) {
             // We found a possible write lane source, return it.
+            return inst;
+        }
+        if (inst->Arg(0).IsImmediate()) {
             return inst;
         }
         inst = inst->Arg(0).Inst();
     }
     return inst;
+}
+
+static bool WritesLane(const IR::Inst* inst, u32 lane) {
+    return inst->GetOpcode() == IR::Opcode::WriteLane && inst->Arg(2).IsImmediate() &&
+           inst->Arg(2).U32() == lane;
 }
 
 static bool IsPossibleToEliminate(IR::Inst* inst, u32 lane) {
@@ -30,7 +42,7 @@ static bool IsPossibleToEliminate(IR::Inst* inst, u32 lane) {
         queue.pop();
 
         // If it's a WriteLane search for possible candidates
-        if (inst = SearchChain(inst, lane); inst->GetOpcode() == IR::Opcode::WriteLane) {
+        if (inst = SearchChain(inst, lane); WritesLane(inst, lane)) {
             // We found a possible write lane source, stop looking here.
             continue;
         }
@@ -59,7 +71,7 @@ using PhiMap = std::unordered_map<IR::Inst*, IR::Value>;
 
 static IR::Value GetRealValue(PhiMap& phi_map, IR::Inst* inst, u32 lane) {
     // If this is a WriteLane op search the chain for a possible candidate.
-    if (inst = SearchChain(inst, lane); inst->GetOpcode() == IR::Opcode::WriteLane) {
+    if (inst = SearchChain(inst, lane); WritesLane(inst, lane)) {
         return inst->Arg(1);
     }
 
@@ -115,7 +127,7 @@ void ReadLaneEliminationPass(IR::Program& program) {
             IR::Value replacement{};
 
             // Check simple case of no control flow and phis
-            if (prod = SearchChain(prod, lane); prod->GetOpcode() == IR::Opcode::WriteLane) {
+            if (prod = SearchChain(prod, lane); WritesLane(prod, lane)) {
                 replacement = prod->Arg(1);
             } else if (prod->GetOpcode() == IR::Opcode::Phi && IsPossibleToEliminate(prod, lane)) {
                 replacement = GetRealValue(phi_map, prod, lane);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "shader_recompiler/tlou2_gpu.h"
 #include "common/assert.h"
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/videoout/buffer.h"
@@ -135,6 +136,10 @@ ImageInfo::ImageInfo(const AmdGpu::Image& image, const Shader::ImageResource& de
     pitch = image.Pitch();
     resources.levels = image.NumLevels();
     resources.layers = image.NumLayers();
+    if (Shader::Tlou2::Enabled() && !props.is_volume && !image.IsCube() &&
+        image.GetType()==AmdGpu::ImageType::Color2DArray) {
+        resources.layers=Shader::Tlou2::ArrayExtent(resources.layers,image.base_array,image.last_array);
+    }
     num_samples = image.NumSamples();
     num_bits = NumBitsPerBlock(image.GetDataFmt());
     bank_swizzle = image.GetBankSwizzle();

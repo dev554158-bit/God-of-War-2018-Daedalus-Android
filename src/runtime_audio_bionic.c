@@ -389,7 +389,23 @@ static ABI int32_t audio_last_time(int32_t handle, uint64_t *time) {
     *time=p->last_output_us; return 0;
 }
 
+#include "tlou2_audio.inc"
 static const RuntimeExport exports[]={
+    {"sceAudio3dInitialize",a3init},
+    {"sceAudio3dPortOpen",a3open},
+    {"sceAudio3dPortClose",a3close},
+    {"sceAudio3dPortGetAttributesSupported",a3caps},
+    {"sceAudio3dObjectReserve",a3reserve},
+    {"sceAudio3dObjectUnreserve",a3free},
+    {"sceAudio3dObjectSetAttributes",a3attrs},
+    {"sceAudio3dPortSetAttribute",a3gain},
+    {"sceAudio3dPortAdvance",a3advance},
+    {"sceAudio3dPortPush",a3push},
+    {"sceAudio3dAudioOutOpen",a3out_open},
+    {"sceAudio3dAudioOutClose",audio_close},
+    {"sceAudio3dAudioOutOutputs",a3outputs},
+    {"sceAudio3dTerminate",a3term},
+
     {"sceAudioOutInit",audio_init}, {"sceAudioOutOpen",audio_open}, {"sceAudioOutClose",audio_close},
     {"sceAudioOutOutput",audio_output}, {"sceAudioOutOutputs",audio_outputs},
     {"sceAudioOutSetVolume",audio_volume}, {"sceAudioOutGetPortState",audio_state},
