@@ -51,6 +51,7 @@ internal fun HomeScreen(
     pkgGeneration: Int,
     logs: com.gow3.android.data.LogManager,
     saves: com.gow3.android.data.SaveManager,
+    pipelineZip: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val pt = context.resources.configuration.locales[0].language == "pt"
@@ -117,6 +118,16 @@ internal fun HomeScreen(
             }, true, Modifier.weight(1f))
             PkgAction(stringResource(R.string.log_export), { logs.exportFromGame() }, true, Modifier.weight(1f))
         }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PkgAction(if (pt) "Importar pipelines" else "Import pipelines",
+                { pipelineZip(true) }, !pkgInstallBusy, Modifier.weight(1f))
+            PkgAction(if (pt) "Exportar pipelines" else "Export pipelines",
+                { pipelineZip(false) }, !pkgInstallBusy, Modifier.weight(1f))
+        }
+        Text(if (pt) "Use ZIPs confiáveis. Após importar, execute a pré-compilação no perfil de origem."
+             else "Use trusted ZIPs. After importing, run offline compilation with the original profile.",
+             color = LauncherColors.textMuted, fontSize = 12.sp)
         com.gow3.android.feature.about.SaveActions(saves)
         Spacer(Modifier.height(24.dp))
     }

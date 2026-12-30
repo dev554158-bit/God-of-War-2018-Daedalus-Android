@@ -14,6 +14,10 @@
 
 #include <miniz.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <unordered_map>
 #include <condition_variable>
 #include <functional>
 #include <future>
@@ -246,19 +250,45 @@ void DataBase::ForEachBlob(BlobType type, const std::function<void(std::vector<u
             }
         }
     } else {
+        // The plan supplies ranks only. Never open a filename from the plan.
+        // A partial or absent catalog cannot suppress a key or change a draw.
+        const auto visit = [&](const auto& file_name) {
+            if (!file_name.path().extension().string().ends_with(ext)) return;
+            using namespace Common::FS;
+            const auto& file = IOFile{file_name, FileAccessMode::Read};
+            if (file.IsOpen()) {
+                std::vector<u8> data(file.GetSize());
+                file.Read(data);
+                func(std::move(data));
+            }
+        };
+        const auto* plan = std::getenv("GOW174_PLAN");
+        if (plan && type == BlobType::PipelineKey && std::getenv("GOW3_PRECOMPILE_ONLY")) {
+            std::ifstream in(plan);
+            std::unordered_map<std::string, size_t> rank;
+            for (std::string name; rank.size() < 65536 && std::getline(in,name);)
+                rank.try_emplace(name,rank.size());
+            std::vector<std::pair<size_t,std::filesystem::directory_entry>> keys;
+            for (const auto& entry : std::filesystem::directory_iterator{ReadPath()}) {
+                if (stop && stop()) return;
+                if (!entry.path().extension().string().ends_with(ext)) continue;
+                auto it=rank.find(entry.path().filename().string());
+                keys.emplace_back(it == rank.end() ? rank.size() : it->second,entry);
+            }
+            std::stable_sort(keys.begin(),keys.end(),[](const auto& a,const auto& b){
+                return a.first < b.first;
+            });
+            for (const auto& item : keys) {
+                if (stop && stop()) return;
+                visit(item.second);
+            }
+            return;
+        }
         for (const auto& file_name : std::filesystem::directory_iterator{ReadPath()}) {
             if (stop && stop()) {
                 return;
             }
-            if (file_name.path().extension().string().ends_with(ext)) {
-                using namespace Common::FS;
-                const auto& file = IOFile{file_name, FileAccessMode::Read};
-                if (file.IsOpen()) {
-                    std::vector<u8> data(file.GetSize());
-                    file.Read(data);
-                    func(std::move(data));
-                }
-            }
+            visit(file_name);
         }
     }
 }

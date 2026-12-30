@@ -60,6 +60,7 @@ internal fun LauncherScreen(
     pkgInstallMessage: String?,
     pkgGeneration: Int,
     saves: SaveManager,
+    pipelineZip: (Boolean) -> Unit,
     logs: LogManager,
     precompileMessage: String?,
     preparing: Boolean,
@@ -125,7 +126,7 @@ internal fun LauncherScreen(
                 LauncherTab.DRIVER -> com.gow3.android.ui.components.ScreenColumn {
                     com.gow3.android.feature.home.GpuDriverCard()
                 }
-                LauncherTab.FILES -> HomeScreen(onStartGame, onChooseGameFolder, onChooseUpdateFolder, onInstallBasePkg, onInstallUpdatePkg, pkgInstallBusy, pkgInstallMessage, pkgGeneration, logs, saves)
+                LauncherTab.FILES -> HomeScreen(onStartGame, onChooseGameFolder, onChooseUpdateFolder, onInstallBasePkg, onInstallUpdatePkg, pkgInstallBusy, pkgInstallMessage, pkgGeneration, logs, saves, pipelineZip)
                 LauncherTab.SETTINGS -> SettingsScreen(onChangeLanguage) {
                     selectedTab=LauncherTab.GRAPHICS.ordinal
                 }

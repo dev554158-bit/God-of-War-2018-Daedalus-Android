@@ -61,7 +61,7 @@ def slot(root, title=TITLE):
                 profile=digest(recipes(root, title) / 'profile.bin'))
 
 
-def current(home, title=TITLE):
+def current(home, title=TITLE, repair=True):
     for name in ('active', 'previous'):
         ref = home / name
         if not ref.is_file():
@@ -81,7 +81,8 @@ def current(home, title=TITLE):
             return path
         except (OSError, ValueError, KeyError, TypeError) as err:
             print('GOW123 rollback', name, err, file=sys.stderr)
-            ref.unlink(missing_ok=True)
+            if repair:
+                ref.unlink(missing_ok=True)
     return None
 
 
@@ -95,6 +96,9 @@ def begin(home, legacy, action, title=TITLE):
         if (stale/'building').is_file() and not stale.is_symlink():
             shutil.rmtree(stale)
     donor = recipes(prior or legacy, title)
+    incoming = os.getenv('GOW174_INCOMING')
+    if incoming and not any(donor.glob('*.key')):
+        donor = Path(incoming)
     if not any(donor.glob('*.key')):
         # Let the standard cache seed from compatible buckets or compile the
         # renderer's built-in pipelines without creating an empty generation.
@@ -256,6 +260,8 @@ def main():
                 if data.is_file() and manifest.is_file() and meta.is_file():
                     fields=meta.read_text().split()
                     if len(fields)==3 and fields[0]==tag and fields[1]==manifest.read_text()==digest(data):
+                        if marker:=os.getenv('GOW174_WAD_PATH'):
+                            atomic(Path(marker),str(data))
                         print(int(fields[2]))
                         return
                 n=int(subprocess.check_output([helper,game,str(data)],text=True))
@@ -264,6 +270,8 @@ def main():
                 sha=digest(data)
                 atomic(manifest,sha)
                 atomic(meta,f'{tag} {sha} {n}')
+                if marker:=os.getenv('GOW174_WAD_PATH'):
+                    atomic(Path(marker),str(data))
                 print(n)
             elif data.is_file() and manifest.is_file() and data.stat().st_size<=192<<20 and digest(data)==manifest.read_text():
                 print(data)
@@ -291,6 +299,12 @@ def main():
     identity = hashlib.sha256(json.dumps([POLICY,legacy.name,title,options]).encode()).hexdigest()
     home = legacy/'r73'/identity
     home.mkdir(parents=True, exist_ok=True)
+    os.environ.pop('GOW174_INCOMING',None)
+    if action == 'precompile' and (legacy/'incoming174'/title/'selected').is_file():
+        from pipelines174 import pending
+        source = pending(legacy,title,sfo.get('APP_VER'))
+        if source:
+            os.environ['GOW174_INCOMING'] = str(source)
     path = begin(home, legacy, action, title)
     if path:
         print(path)

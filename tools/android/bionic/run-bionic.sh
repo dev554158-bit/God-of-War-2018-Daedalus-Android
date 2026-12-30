@@ -403,6 +403,11 @@ if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] &&
         fi
     fi
 fi
+unset GOW174_PLAN GOW174_WAD_PATH GOW174_INCOMING
+if [ "$action" = precompile ]; then
+    export GOW174_WAD_PATH="$TMPDIR/wad174-$$"
+    rm -f "$GOW174_WAD_PATH"
+fi
 wad_count=0
 if [ "${level:-0}" = 0 ] && [ -f "$runtime/bin/gow-wad137" ]; then
     chmod 700 "$runtime/bin/gow-wad137" || true
@@ -545,6 +550,22 @@ if [ -n "$generation" ]; then
 elif [ "$action" = precompile ]; then
     echo "GOW123 standard offline search=off"
 fi
+if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] && [ -n "${GOW131_CACHE_ID:-}" ] && [ -f "$base/scripts/pipelines174.py" ]; then
+    if [ "$action" = precompile ]; then
+        stages174=
+        if [ -f "$GOW174_WAD_PATH" ]; then
+            stages174=$(cat "$GOW174_WAD_PATH")
+            rm -f "$GOW174_WAD_PATH"
+        fi
+        plan174="$TMPDIR/keys174-$$"
+        rm -f "$plan174"
+        "$python" "$base/scripts/pipelines174.py" precompile "$game" "$root106" "$GOW3_GPU_USER_DIR" "$stages174" "$plan174" || { code=$?; [ "$code" != 80 ] || exit 80; exit 5; }
+        if [ -s "$plan174" ]; then export GOW174_PLAN="$plan174"; fi
+    elif [ "$action" = game ]; then
+        "$python" "$base/scripts/pipelines174.py" game "$game" "$root106" "$base/user" "" "" ||
+            echo "GOW174 existing saves unchanged" >&2
+    fi
+fi
 cd "$base"
 echo "Bionic: driver=$turnip chip=$chip; starting God of War (2018)"
 # Only retry an incompatible virtual address layout before starting guest code.
@@ -560,6 +581,7 @@ while :; do
     fi
     "$@" "$out/boot-linked.bin" --content-profile "$out/content.bin" --patches "$out/patches.bin" \
  --app0 "$game" --user "$base/user" --timeout "${GOW3_TIMEOUT:-0}" || status=$?
+    if [ "$status" -ne 86 ] && [ -n "${GOW174_PLAN:-}" ]; then rm -f "$GOW174_PLAN"; fi
     if [ "$status" = 0 ] && [ "$action" = precompile ] && [ -n "$generation" ]; then
         "$python" "$base/scripts/gow_r73.py" publish "$generation" || {
             code=$?
@@ -569,6 +591,11 @@ while :; do
         }
     fi
     if [ "$status" = 0 ] && [ "$action" = precompile ] && [ -f "$GOW3_PRECOMPILE_RESULT" ]; then
+        if [ -n "${root106:-}" ] && [ "${level:-0}" = 0 ] && [ -d "$root106/incoming174" ] &&
+           grep -qx 'status=complete' "$GOW3_PRECOMPILE_RESULT"; then
+            "$python" "$base/scripts/pipelines174.py" complete "$game" "$root106" "" "" "" ||
+                echo "GOW174 pending marker retained" >&2
+        fi
         echo "wad_gcn=$wad_count" >>"$GOW3_PRECOMPILE_RESULT"
     fi
     if [ "$status" -ne 86 ]; then exit "$status"; fi

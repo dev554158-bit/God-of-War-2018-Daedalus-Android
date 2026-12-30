@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
                     pkgInstallMessage = pkgMessage.value,
                     pkgGeneration = pkgGeneration.intValue,
                     saves = saveManager,
+                    pipelineZip = ::choosePipelineZip,
                     logs = logManager,
                     precompileMessage = precompileMessage.value,
                     preparing = precompileRunning.value,
@@ -372,8 +373,100 @@ class MainActivity : ComponentActivity() {
     }
 
     @Deprecated("Legacy Activity Result API is required by this target SDK flow")
+    private fun choosePipelineZip(importing: Boolean) {
+        if (pkgBusy.value || precompileRunning.value || closing) return
+        val intent = Intent(if (importing) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+        if (!importing) intent.putExtra(Intent.EXTRA_TITLE, "GOW2018-Pipelines.zip")
+        try {
+            startActivityForResult(intent, if (importing) 1174 else 1175)
+        } catch (e: Exception) {
+            pkgMessage.value = e.message
+        }
+    }
+
+    private fun transferPipelineZip(importing: Boolean, uri: android.net.Uri) {
+        if (pkgBusy.value || precompileRunning.value || closing) return
+        val pt = resources.configuration.locales[0].language == "pt"
+        pkgBusy.value = true
+        pkgMessage.value = if (pt) "Processando pipelines…" else "Processing pipelines…"
+        precompileExecutor.execute {
+            val base = File(filesDir, "gow3port")
+            var child: Process? = null
+            var tmp: File? = null
+            val message = try {
+                val prefs = getSharedPreferences("gow3", MODE_PRIVATE)
+                fun info(path: String?): Map<String,String>? {
+                    if (path.isNullOrBlank()) return null
+                    return com.gow3.android.data.GameSfo.read(File(path,"sce_sys/param.sfo"))
+                        ?: com.gow3.android.data.GameSfo.read(File(path,"sce_sys/PARAM.SFO"))
+                }
+                val installed = info(prefs.getString("game_dir",null) ?: File(base,"game").path)
+                val update = info(prefs.getString("update_dir",null))
+                val title = checkNotNull(installed?.get("TITLE_ID")) { "TITLE_ID" }
+                check(update == null || update["TITLE_ID"] == title) { "CUSA" }
+                val version = checkNotNull((update ?: installed)?.get("APP_VER")) { "APP_VER" }
+                ro.cobrabm.fexdroid.RuntimeInstaller.ensure(this, filesDir) { _ -> }
+                val archive = File.createTempFile("pipelines-", ".zip", cacheDir)
+                tmp = archive
+                if (importing) {
+                    checkNotNull(contentResolver.openInputStream(uri)).use { input ->
+                        archive.outputStream().use { output ->
+                            val buf = ByteArray(65536)
+                            var bytes = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                bytes += n
+                                require(bytes <= 536870912L) { "ZIP > 512 MiB" }
+                                output.write(buf,0,n)
+                            }
+                        }
+                    }
+                }
+                val arm = File(base,"arm64")
+                val builder = ProcessBuilder(File(arm,"python/bin/python3.13").path,
+                    File(base,"scripts/pipelines174.py").path, if (importing) "import" else "export",
+                    File(filesDir,"gpu-r106").path,archive.path,title,version).redirectErrorStream(true)
+                builder.environment().apply {
+                    clear()
+                    put("PATH","/system/bin")
+                    put("PYTHONHOME",File(arm,"python").path)
+                    put("PYTHONPATH",File(base,"scripts").path)
+                    put("LD_LIBRARY_PATH",File(arm,"lib").path+":"+File(arm,"python/lib").path)
+                    put("TMPDIR",cacheDir.path)
+                    put("PYTHONUTF8","1")
+                }
+                val process = builder.start()
+                child = process
+                val report = process.inputStream.bufferedReader().use { it.readText().trim().takeLast(220) }
+                check(process.waitFor() == 0) { report.substringAfterLast('\n') }
+                if (!importing) checkNotNull(contentResolver.openOutputStream(uri,"wt")).use { out ->
+                    archive.inputStream().use { it.copyTo(out) }
+                }
+                val done = if (importing) {
+                    if (pt) "Importado. Execute a pré-compilação." else "Imported. Run offline compilation."
+                } else if (pt) "Exportado." else "Exported."
+                "$done $title • $report"
+            } catch (e: Exception) {
+                (if (pt) "Falha no ZIP de pipelines. " else "Pipeline ZIP failed. ") + e.message
+            } finally {
+                child?.destroy()
+                tmp?.delete()
+            }
+            runOnUiThread {
+                pkgBusy.value = false
+                pkgMessage.value = message
+            }
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 1174 || requestCode == 1175) {
+            if (resultCode == RESULT_OK) data?.data?.let { transferPipelineZip(requestCode == 1174, it) }
+            return
+        }
         if (saveManager.onActivityResult(requestCode, resultCode, data)) return
         if (logManager.onActivityResult(requestCode, resultCode, data)) return
         if (pkgInstallManager.onPickerResult(requestCode, resultCode, data)) return

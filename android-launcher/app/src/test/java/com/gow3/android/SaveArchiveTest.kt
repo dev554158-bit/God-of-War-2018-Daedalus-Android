@@ -176,4 +176,27 @@ class SaveArchiveTest {
         assertEquals("v1", File(savedata, "data.bin").readText())
         assertFalse(File(dir, "savedata.old").exists())
     }
+
+    @Test
+    fun remapRegions174() {
+        val regions = listOf("CUSA07408","CUSA07410","CUSA07411","CUSA07412")
+        for (from in regions) for (to in regions) {
+            val root = tempDir()
+            val original = makeSavedata(root, from)
+            val zip = File(root,"save.zip")
+            SaveArchive.pack(original, zip, from)
+            val stage = File(root,"restore")
+            assertNull(zip.inputStream().use { SaveArchive.restore(it,stage,to) })
+            assertEquals(listFiles(original).mapKeys { it.key.replace(from,to) },listFiles(stage))
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rejectMixedAndUnsafe174() {
+        for (path in listOf("1/CUSA07411/slot","1/CUSA11111/slot","1/CUSA07408/../bad","2/CUSA07408/slot")) {
+            val bytes = zipBytes(listOf("savedata/1/CUSA07408/slot" to "a","savedata/$path" to "b"))
+            assertNotNull(SaveArchive.restore(ByteArrayInputStream(bytes),tempDir(),"CUSA07410"))
+        }
+    }
 }

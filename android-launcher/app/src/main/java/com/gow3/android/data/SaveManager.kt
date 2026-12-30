@@ -52,10 +52,11 @@ internal class SaveManager(private val activity: Activity) {
         val prefs = activity.getSharedPreferences("gow3", Activity.MODE_PRIVATE)
         val candidates = listOfNotNull(
             prefs.getString("update_dir", null),
-            prefs.getString("game_dir", null),
+            prefs.getString("game_dir", null) ?: File(activity.filesDir,"gow3port/game").path,
         )
         for (dir in candidates) {
             val name = GameSfo.saveDirName(File(dir, "sce_sys/param.sfo"))
+                ?: GameSfo.saveDirName(File(dir, "sce_sys/PARAM.SFO"))
             if (name != null) return name
         }
         return null
@@ -132,7 +133,10 @@ internal class SaveManager(private val activity: Activity) {
         val temporary = File(activity.filesDir, "gow3port/.export-saves.tmp")
         temporary.delete()
         return try {
-            SaveArchive.pack(savedata, temporary)
+            val title = expectedTitle()
+            SaveArchive.pack(savedata, temporary, title)
+            if (temporary.inputStream().use { SaveArchive.validate(it, title) } != null)
+                return SaveResult.Failed(activity.getString(R.string.save_no_saves))
             val output = activity.contentResolver.openOutputStream(uri)
                 ?: return SaveResult.Failed(activity.getString(R.string.save_write_failed))
             output.use { out ->
@@ -150,20 +154,26 @@ internal class SaveManager(private val activity: Activity) {
     private fun importFrom(uri: Uri): SaveResult {
         val user = File(activity.filesDir, "gow3port/user")
         val staging = File(user, "savedata.restoring")
-        // 期望的标题目录名从当前游戏推导；推导不出时传 null，校验退到形状检查。
-        val expected = expectedTitle()
+        val expected = expectedTitle() ?: return SaveResult.Failed(
+            if (activity.resources.configuration.locales[0].language == "pt")
+                "Selecione o jogo antes de importar." else "Select the game before importing.")
         return try {
+            staging.deleteRecursively()
+            check(staging.mkdirs())
             val first = activity.contentResolver.openInputStream(uri)
                 ?: return SaveResult.Failed(activity.getString(R.string.save_read_failed))
-            val problem = first.use { SaveArchive.validate(it, expected) }
+            val problem = first.use { SaveArchive.restore(it, staging, expected) }
             if (problem != null) return SaveResult.Failed(saveArchiveProblemMessage(problem))
-
-            staging.deleteRecursively()
-            val second = activity.contentResolver.openInputStream(uri)
-                ?: return SaveResult.Failed(activity.getString(R.string.save_read_failed))
-            second.use { SaveArchive.extract(it, staging) }
-
             val savedata = savedataDir()
+            // Retain unrelated users, regions and any memory file absent from the archive.
+            savedata.listFiles()?.forEach { owner ->
+                val dest = File(staging, owner.name)
+                if (owner.name != SaveArchive.USER_ID) check(owner.copyRecursively(dest))
+                else owner.listFiles()?.forEach { old ->
+                    val slot = File(dest, old.name)
+                    if (!slot.exists()) check(old.copyRecursively(slot))
+                }
+            }
             val backup = backupExisting(savedata)
             SaveArchive.replaceStaging(staging, savedata)
             SaveResult.Success(
@@ -173,6 +183,8 @@ internal class SaveManager(private val activity: Activity) {
         } catch (ex: Exception) {
             staging.deleteRecursively()
             SaveResult.Failed(activity.getString(R.string.save_import_failed_fmt, ex.message ?: activity.getString(R.string.unknown_error)))
+        } finally {
+            staging.deleteRecursively()
         }
     }
 
@@ -180,9 +192,9 @@ internal class SaveManager(private val activity: Activity) {
     private fun backupExisting(savedata: File): File? {
         if (!SaveArchive.hasSaves(savedata)) return null
         val root = savedataBackupsDir()
-        if (!root.isDirectory && !root.mkdirs()) return null
+        check(root.isDirectory || root.mkdirs())
         val target = File(root, SaveArchive.backupName(root, SaveArchive.stamp()))
-        if (!savedata.copyRecursively(target)) return null
+        check(savedata.copyRecursively(target))
         return target
     }
 

@@ -59,11 +59,16 @@ internal object SaveArchive {
     }
 
     /** 将整个 [savedata] 目录树写入 [target] 的 zip，条目保留 `savedata/` 前缀。 */
-    fun pack(savedata: File, target: File) {
+    fun pack(savedata: File, target: File, title: String? = null) {
         val root = savedata.parentFile ?: throw IllegalStateException("savedata has no parent directory")
         ZipOutputStream(target.outputStream().buffered()).use { zip ->
             savedata.walkTopDown().forEach { file ->
                 val relative = file.relativeTo(root).invariantSeparatorsPath
+                if (title != null) {
+                    val parts = relative.split('/')
+                    if (parts.size >= 2 && parts[1] != USER_ID) return@forEach
+                    if (parts.size >= 3 && parts[2].removeSuffix(".memory") != title) return@forEach
+                }
                 if (file.isDirectory) {
                     zip.putNextEntry(ZipEntry("$relative/"))
                     zip.closeEntry()
@@ -146,6 +151,55 @@ internal object SaveArchive {
                 }
             }
         }
+    }
+
+    // Read the SAF stream once. Never reopen a document after validating it.
+    private val regions = setOf("CUSA07408", "CUSA07410", "CUSA07411", "CUSA07412")
+
+    fun restore(input: InputStream, staging: File, expected: String): SaveArchiveProblem? {
+        require(expected in regions)
+        val seen = hashSetOf<String>()
+        var source: String? = null
+        var remaining = 512L * 1024 * 1024
+        var files = 0
+        val buf = ByteArray(65536)
+        ZipInputStream(input).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = entry.name
+                if (seen.size >= 16384 || name.length > 1024) return SaveArchiveProblem.UnsafePath(name)
+                validateEntry(name, seen, null)?.let { return it }
+                val parts = name.trimEnd('/').split('/')
+                if (parts.size < 3) {
+                    if (!entry.isDirectory) return SaveArchiveProblem.WrongLayout(name)
+                    continue
+                }
+                val title = parts[2].removeSuffix(".memory")
+                if (title !in regions || (source != null && title != source))
+                    return SaveArchiveProblem.UnsupportedTitle(name, expected)
+                source = title
+                if (!entry.isDirectory && parts.size < 4) return SaveArchiveProblem.WrongLayout(name)
+                val dest = expected + parts[2].removePrefix(title)
+                val target = File(File(staging, USER_ID), dest + "/" + parts.drop(3).joinToString("/"))
+                if (entry.isDirectory) {
+                    check(target.isDirectory || target.mkdirs())
+                    continue
+                }
+                target.parentFile!!.mkdirs()
+                check(target.createNewFile())
+                target.outputStream().use { out ->
+                    while (true) {
+                        val n = zip.read(buf)
+                        if (n < 0) break
+                        remaining -= n
+                        require(remaining >= 0)
+                        out.write(buf, 0, n)
+                    }
+                }
+                files++
+            }
+        }
+        return if (files > 0) null else SaveArchiveProblem.NoContent
     }
 
     /**
