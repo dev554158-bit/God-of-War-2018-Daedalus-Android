@@ -39,7 +39,9 @@ def main():
     def output(*cmd):
         return subprocess.check_output(cmd, text=True)
     providers = set()
-    for f in [*files, *[system/n for n in allowed if (system/n).is_file()]]:
+    # API 30 NDK decoder for the probe's PNG/JPEG services.
+    probe_deps = {'libjnigraphics.so'} if args.api >= 30 else set()
+    for f in [*files, *[system/n for n in allowed | probe_deps if (system/n).is_file()]]:
         for line in output(nm, '-D', '--defined-only', str(f)).splitlines():
             fields = line.split()
             if len(fields) >= 3:
@@ -53,8 +55,9 @@ def main():
             if '/system/bin/linker64' not in output(readelf, '-l', str(f)):
                 raise SystemExit(f'Not an Android executable: {f}')
         needed = set(re.findall(r'NEEDED.*?\[(.*?)\]', output(readelf, '-d', str(f))))
-        if needed - allowed:
-            raise SystemExit(f'{f}: disallowed NEEDED: {sorted(needed-allowed)}')
+        permitted = allowed | probe_deps if f == args.root/'bin/gow3-probe' else allowed
+        if needed - permitted:
+            raise SystemExit(f'{f}: disallowed NEEDED: {sorted(needed-permitted)}')
         missing = set()
         for line in output(nm, '-D', '--undefined-only', str(f)).splitlines():
             fields = line.split()
