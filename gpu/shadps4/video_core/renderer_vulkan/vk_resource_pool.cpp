@@ -16,7 +16,7 @@ ResourcePool::ResourcePool(Semaphore* work_semaphore_, std::size_t grow_step_)
 
 std::size_t ResourcePool::CommitResource() {
     u64 gpu_tick = work_semaphore->KnownGpuTick();
-    const auto search = [this, gpu_tick](std::size_t begin,
+    const auto search = [this, &gpu_tick](std::size_t begin,
                                          std::size_t end) -> std::optional<std::size_t> {
         for (std::size_t iterator = begin; iterator < end; ++iterator) {
             if (gpu_tick >= ticks[iterator]) {
@@ -30,7 +30,7 @@ std::size_t ResourcePool::CommitResource() {
     // Try to find a free resource from the hinted position to the end.
     auto found = search(hint_iterator, ticks.size());
     if (!found) {
-        // Refresh semaphore to query updated results
+        // Search must observe the refreshed tick before growing the pool.
         work_semaphore->Refresh();
         gpu_tick = work_semaphore->KnownGpuTick();
         found = search(hint_iterator, ticks.size());

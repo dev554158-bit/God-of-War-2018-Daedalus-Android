@@ -33,6 +33,7 @@
 #ifdef __ANDROID__
 #include <unwind.h>
 #include <sys/prctl.h>
+#include <errno.h>
 #include "tlou2_progress.inc"
 #else
 #include <execinfo.h>
@@ -249,7 +250,30 @@ static uint64_t patch_tcb_loads(const Segment *segments, uint64_t count) {
 }
 #endif
 #ifndef _WIN32
+#if defined(__ANDROID__) && defined(__aarch64__)
+static void write_hex(char *out, uint64_t v);
+/* Write a minimal record before consulting GPU tracking or unwinding the stack.
+ * Ignore ordinary page protection hits in the guest's 40-bit memory window. */
+static void early_fault14(int sig, const siginfo_t *info, const ucontext_t *uc) {
+    const uintptr_t addr=(uintptr_t)info->si_addr;
+    if (sig!=SIGSEGV && sig!=SIGBUS) return;
+    if (sig==SIGSEGV && info->si_code==SEGV_ACCERR && addr>=4096 && addr<(1ULL<<40)) return;
+    static unsigned samples;
+    if (__atomic_fetch_add(&samples,1,__ATOMIC_RELAXED)>=16) return;
+    int saved=errno;
+    char line[]="TLOU2 native tid=0000000000000000 pc=0000000000000000 lr=0000000000000000 addr=0000000000000000\n";
+    write_hex(line+17,(uint64_t)gettid());
+    write_hex(line+37,uc->uc_mcontext.pc);
+    write_hex(line+57,uc->uc_mcontext.regs[30]);
+    write_hex(line+79,addr);
+    ssize_t reported=write(2,line,sizeof(line)-1); (void)reported;
+    errno=saved;
+}
+#endif
 static void fault(int sig, siginfo_t *info, void *context) {
+#if defined(__ANDROID__) && defined(__aarch64__)
+    early_fault14(sig,info,context);
+#endif
     /* GPU page tracking (write-protected guest pages) is resolved first. */
     if (gpu_enabled && sig == SIGSEGV && gow3gpu_handle_fault(context, info->si_addr)) return;
     /* Faults the guest CPU itself raises (JIT bookkeeping) are handled and resumed. */

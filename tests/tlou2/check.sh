@@ -13,6 +13,7 @@ cc -O2 -I"$src/src" flex_split.c -pthread -o "$temp/split"
 for offset in 2 37 84; do "$temp/split" "$offset"; done
 python3 shader.py "$src"
 python3 fences.py "$src"
+python3 pool_refresh.py "$src"
 python3 wait_progress.py "$src"
 python3 boot_imports.py "$src"
 cc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections "$src/tests/r147/prt.c" -o "$temp/prt"
@@ -29,7 +30,7 @@ for test in services content locks images http dates unwind; do
     "$temp/$test"
 done
 runner="$src/tools/android/bionic/run-bionic.sh"
-grep -q 'GOW3_DRAW_PIPE=0 GOW3_VK_RECORD_THREAD=0' "$runner"
+grep -q 'GOW3_DRAW_PIPE=0 GOW3_VK_RECORD_THREAD=1' "$runner"
 grep -q 'LD_LIBRARY_PATH="\$runtime/lib:' "$runner"
 if grep -q '^export LD_LIBRARY_PATH=.*runtime/parallel' "$runner"; then exit 1; fi
 # Check both the launch policy and the enum that consumes it.

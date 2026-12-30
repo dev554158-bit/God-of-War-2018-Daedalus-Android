@@ -73,8 +73,8 @@ export GOW2018_FILTER_GEOMETRY=0 GOW2018_SHADER_TABLES=1 GOW2018_IMPORT_LOG=1
 export GOW3_DIRECT_MEMORY_ACCESS=0 GOW3_FRAMES_AHEAD=2 GOW3_STALE_READBACK=0
 # TLOU2 uses precise buffer readbacks. A CPU fault waits for the GPU copy.
 export GOW3_READBACK_LINEAR=0 GOW3_READBACKS=2 GOW3_DEFERRED_READBACK=1
-# One owner for draw state, Vulkan command recording and guest label publication.
-export GOW3_COPY_GPU_BUFFERS=1 GOW3_DRAW_PIPE=0 GOW3_VK_RECORD_THREAD=0 GOW3_FRAME_STATS=1
+# Keep the base renderer. GpuComm owns draw state, VkRecorder records and the timeline retires labels.
+export GOW3_COPY_GPU_BUFFERS=1 GOW3_DRAW_PIPE=0 GOW3_VK_RECORD_THREAD=1 GOW3_FRAME_STATS=1
 export GOW3_GPU_PROFILE=0
 if [ "$(setting tlou2_gpu_timing)" = 1 ]; then export GOW3_GPU_PROFILE=1; fi
 export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"
@@ -119,7 +119,7 @@ if [ "$mode" = 720p ]; then
 else
     export GOW3_SCREEN_W=1920 GOW3_SCREEN_H=1080 GOW3_OUTPUT_RES=1920x1080
 fi
-echo "TLOU2 R13 profile=$title_profile mode=$mode fps=30 driver=$turnip memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1 readbacks=$GOW3_READBACKS fences=$TLOU2_GPU_FENCES srt=range renderer=base drawPipe=$GOW3_DRAW_PIPE vkRecorder=$GOW3_VK_RECORD_THREAD"
+echo "TLOU2 R14 profile=$title_profile mode=$mode fps=30 driver=$turnip memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1 readbacks=$GOW3_READBACKS fences=$TLOU2_GPU_FENCES srt=range renderer=base drawPipe=$GOW3_DRAW_PIPE vkRecorder=$GOW3_VK_RECORD_THREAD"
 cd "$base"
 # Only retry an incompatible virtual address layout before starting guest code.
 attempt=1

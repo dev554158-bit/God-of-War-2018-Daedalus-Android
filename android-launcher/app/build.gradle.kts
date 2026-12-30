@@ -21,7 +21,7 @@ android {
         if (bionicRuntime) {
             applicationId = "com.daedalus.tlou2"
             minSdk = 30
-            versionCode = 2016212
+            versionCode = 2016213
             versionName = "0.1.0"
             manifestPlaceholders["appLabel"] = "TLOU2 Daedalus"
         }

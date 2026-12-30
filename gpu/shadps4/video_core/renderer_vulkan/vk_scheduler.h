@@ -893,29 +893,29 @@ public:
         priority_pending_ops_cv.notify_one();
     }
 
-    // Register against the open tick before advancing it. The priority FIFO waits
-    // on the device timeline even when WAIT_REG_MEM stops command processing.
+    // Keep the completion worker off unsubmitted ticks. Capture the exact tick
+    // before Flush advances it. SubmitExecution drains recording and host copies.
     void SignalAfterGpu(std::function<void()> signal) {
-        // Direct recording has a single owner. Complete the tick on that owner
-        // before publishing the guest write/IRQ, without a second FIFO handoff.
-        if (!recording_threaded) {
-            static std::atomic<unsigned> sequence{};
-            const auto n=sequence.fetch_add(1,std::memory_order_relaxed)+1;
-            if (n<=16) std::fprintf(stderr,"TLOU2 direct fence %u submit\n",n);
-            WaitHostCopies();
-            Finish();
-            WaitHostCopies();
-            if (n<=16) std::fprintf(stderr,"TLOU2 direct fence %u complete\n",n);
-            signal();
-            if (n<=16) std::fprintf(stderr,"TLOU2 direct fence %u published\n",n);
-            return;
-        }
-        deferred_signals_issued.fetch_add(1, std::memory_order_relaxed);
-        DeferPriorityOperation([cb=std::move(signal), done=deferred_signals_done] {
-            cb();
-            done->fetch_add(1, std::memory_order_release);
-        });
+        const auto tick=CurrentTick();
+        const auto n=deferred_signals_issued.fetch_add(1,std::memory_order_relaxed)+1;
+        if (n<=24) std::fprintf(stderr,"TLOU2 fence %llu tick=%llu flush\n",
+            (unsigned long long)n,(unsigned long long)tick);
         Flush();
+        if (n<=24) std::fprintf(stderr,"TLOU2 fence %llu submitted\n",(unsigned long long)n);
+        EnqueueSubmitted(tick,[cb=std::move(signal),done=deferred_signals_done,n] {
+            if (n<=24) std::fprintf(stderr,"TLOU2 fence %llu retired\n",(unsigned long long)n);
+            cb();
+            done->fetch_add(1,std::memory_order_release);
+            if (n<=24) std::fprintf(stderr,"TLOU2 fence %llu published\n",(unsigned long long)n);
+        });
+    }
+
+    void EnqueueSubmitted(u64 tick, Common::UniqueFunction<void>&& func) {
+        {
+            std::unique_lock lk(priority_pending_ops_mutex);
+            priority_pending_ops.emplace(std::move(func), tick);
+        }
+        priority_pending_ops_cv.notify_one();
     }
 
     static std::mutex submit_mutex;

@@ -1889,6 +1889,11 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredi
     if (upscaler->Enabled()) {
         upscaler->OnDispatch(cs.pgm_hash);
     }
+    if (boot_packet.id) {
+        std::fprintf(stderr,"TLOU2 compute id=%u hash=%016llx groups=%ux%ux%u buffers=%zu images=%zu\n",
+                     boot_packet.id,(unsigned long long)cs.pgm_hash, u32(cs_program.dim_x),
+                     u32(cs_program.dim_y),u32(cs_program.dim_z),cs.buffers.size(),cs.images.size());
+    }
     if (ExecuteShaderHLE(cs, Regs(), cs_program, *this)) {
         return;
     }

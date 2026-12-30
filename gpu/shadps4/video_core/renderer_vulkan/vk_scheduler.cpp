@@ -533,6 +533,8 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     };
     static_assert(wait_stage_masks.size() == std::tuple_size_v<decltype(info.wait_semas)>);
 
+    if (signal_value<=32) std::fprintf(stderr,"TLOU2 queue tick=%llu enter waits=%u signals=%u\n",
+        (unsigned long long)signal_value,info.num_wait_semas,info.num_signal_semas);
     const vk::TimelineSemaphoreSubmitInfo timeline_si = {
         .waitSemaphoreValueCount = info.num_wait_semas,
         .pWaitSemaphoreValues = info.wait_ticks.data(),
