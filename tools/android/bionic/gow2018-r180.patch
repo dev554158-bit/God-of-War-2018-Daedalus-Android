@@ -1,0 +1,108 @@
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -58,6 +58,8 @@
+ #include "gow59_vertex.h"
+ 
+ namespace Shader::Wad137 { std::span<const u32> Code175(u64 hash); }
++#include "gow180_plan.h"
++
+ namespace Vulkan {
+ #include "gow175_offline.inc"
+ 
+@@ -1098,10 +1100,19 @@
+         }
+     };
+ 
++    const char* path180 = offline165 && local166 && localKeys166<=8192 &&
++        std::getenv("GOW165_TURNIP") && !Gow123::Restore() &&
++        instance.GetDriverID()==vk::DriverId::eMesaTurnip &&
++        !instance.GetPipelineBinaryGlobalKey().keySize && Serialization::PipelineKeyVersion==13 &&
++        sizeof(GraphicsPipelineKey)==352 ? std::getenv("GOW180_PLAN") : nullptr;
++    const auto hash180=[](const Gow180::Bytes& b){return XXH3_64bits(b.data()+8,352);};
++    Gow180::Sources sources180;
+     const auto load166 = [&](std::vector<u8>&& data) {
+             ++num_total_pipelines;
+             report();
+ 
++            Gow180::Bytes original180;
++            if (path180 && data.size()==1612) original180=data;
+             Serialization::Archive ar{std::move(data)};
+             Serialization::Reader pldata{ar};
+ 
+@@ -1122,11 +1133,43 @@
+             }
+ 
+             if (result) {
++                if (!original180.empty()) sources180.Add(hash180(original180),original180);
+                 ++num_pipelines;
+             }
+     };
+     if (local166)
+         store166.ForEachBlob(Storage::BlobType::PipelineKey,load166);
++    if (path180 && localKeys166 && num_pipelines==localKeys166 &&
++        num_total_pipelines==localKeys166) {
++        std::ifstream input180(path180,std::ios::binary);
++        auto candidates=sources180.Plan(input180,hash180);
++        const auto start180=std::chrono::steady_clock::now();
++        const auto* cancel180=std::getenv("GOW111_CANCEL");
++        u32 attempted{}, accepted{};
++        for (auto& bytes:candidates) {
++            std::error_code ec;
++            if (cancel180 && std::filesystem::exists(cancel180,ec)) break;
++            Serialization::Archive ar{std::move(bytes)};
++            Serialization::Reader rd{ar};
++            u32 version{},kind{};
++            rd.Read(version);
++            rd.Read(kind);
++            if (version!=Serialization::PipelineKeyVersion || kind) continue;
++            Gow180::optional=true;
++            Gow180::rejected=false;
++            const bool loaded=LoadGraphicsPipeline(ar);
++            Gow180::optional=false;
++            if (loaded && !Gow180::rejected) ++accepted;
++            ++attempted;
++            if (progress) progress(localKeys166+attempted,expected+u32(candidates.size()));
++        }
++        const auto ms180=std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::steady_clock::now()-start180).count();
++        std::fprintf(stderr,"GOW180 broad sources=%zu planned=%zu attempted=%u built=%u ms=%lld\n",
++            sources180.rows.size(),candidates.size(),attempted,accepted,(long long)ms180);
++    }
++    path180=nullptr;
++    sources180.rows.clear();
+     if (plan166.keys && num_pipelines == localKeys166 && num_total_pipelines == localKeys166) {
+         // Dedicated process, no guest and no Vulkan workers. The only
+         // cross-pass state is the native cache built on this device.
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -26,6 +26,8 @@
+ #include "gow59_vertex.h"
+ #include "gow116_pair.h"
+ #include "gow170_library.h"
++
++#include "gow180_plan.h"
+ 
+ namespace Vulkan {
+ 
+@@ -624,6 +626,10 @@
+             if (reported.fetch_add(1, std::memory_order_relaxed) < 128)
+                 std::fprintf(stderr, "GOW56 VRS ps=%llx vs=%llx expanded=%d\n", (unsigned long long)ps_hash, (unsigned long long)vs_hash, int(extra56));
+         }
++        if (pipeline_result != vk::Result::eSuccess && Gow180::optional) {
++            Gow180::rejected=true;
++            return;
++        }
+         ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
+                    vk::to_string(pipeline_result));
+         pipeline = std::move(pipe);
+@@ -645,6 +651,10 @@
+             auto [square_result, square] =
+                 CreateCachedGraphicsPipeline(device, pipeline_cache, square_info, key,
+                                              instance.GetPipelineBinaryGlobalKey(), binary_directory);
++            if (square_result != vk::Result::eSuccess && Gow180::optional) {
++                Gow180::rejected=true;
++                return;
++            }
+             ASSERT_MSG(square_result == vk::Result::eSuccess,
+                        "Failed to create the squaring pipeline: {}", vk::to_string(square_result));
+             square_pipeline = std::move(square);

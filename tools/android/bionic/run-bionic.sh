@@ -403,7 +403,7 @@ if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] &&
         fi
     fi
 fi
-unset plan174 GOW175_MODEL GOW174_PLAN GOW174_WAD_PATH GOW174_INCOMING
+unset plan174 GOW180_PLAN GOW175_MODEL GOW174_PLAN GOW174_WAD_PATH GOW174_INCOMING
 if [ "$action" = precompile ]; then
     export GOW174_WAD_PATH="$TMPDIR/wad174-$$"
     rm -f "$GOW174_WAD_PATH"
@@ -566,8 +566,9 @@ if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] && [ -n "${GOW131_CACHE_ID:-}"
             rm -f "$GOW174_WAD_PATH"
         fi
         plan174="$TMPDIR/keys174-$$"
-        rm -f "$plan174" "$plan174.state"
+        rm -f "$plan174" "$plan174.state" "$plan174.broad"
         "$python" "$base/scripts/pipelines174.py" precompile "$game" "$root106" "$GOW3_GPU_USER_DIR" "$stages174" "$plan174" || { code=$?; [ "$code" != 80 ] || exit 80; exit 5; }
+        if [ -s "$plan174.broad" ]; then export GOW180_PLAN="$plan174.broad"; fi
         if [ -f "$plan174.state" ]; then
             unset GOW175_MODEL
             if [ -s "$plan174.state" ]; then
@@ -595,7 +596,7 @@ while :; do
     fi
     "$@" "$out/boot-linked.bin" --content-profile "$out/content.bin" --patches "$out/patches.bin" \
  --app0 "$game" --user "$base/user" --timeout "${GOW3_TIMEOUT:-0}" || status=$?
-    if [ "$status" -ne 86 ] && [ -n "${plan174:-}" ]; then rm -f "$plan174" "$plan174.state"; fi
+    if [ "$status" -ne 86 ] && [ -n "${plan174:-}" ]; then rm -f "$plan174" "$plan174.state" "$plan174.broad"; fi
     # No compatible learned stages. Run the existing host-only path once,
     # retaining the previous live cache. Never retry crashes, timeouts or cancellation.
     if [ "$status" = 5 ] && [ "$action" = precompile ] && [ -n "$generation" ] &&
@@ -603,7 +604,7 @@ while :; do
        grep -qx 'status=empty-or-incompatible' "$GOW3_PRECOMPILE_RESULT" &&
        [ ! -f "${GOW111_CANCEL:-}" ]; then
         echo "GOW175 no compatible guest recipes, retaining standard offline preparation" >&2
-        unset GOW175_MODEL GOW123_ROOT GOW2018_IR3_83 GOW174_PLAN
+        unset GOW180_PLAN GOW175_MODEL GOW123_ROOT GOW2018_IR3_83 GOW174_PLAN
         export GOW3_GPU_USER_DIR="$root106/runtime" MESA_SHADER_CACHE_DIR="$root106/mesa"
         export GOW60_DISABLE_PORTABLE=1 GOW61_DISABLE_SEARCH=1 GOW62_DISABLE_WORK=1
         export GOW109_CACHE=1

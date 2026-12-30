@@ -391,6 +391,29 @@ def prepare175(root,title,version,wad,target=None,output=None):
     return path
 
 
+def broad180(keys):
+    # Emit witnesses only. The renderer must find all three in the active
+    # profile and reconstruct the recipe from those local records.
+    groups={}
+    for _,row in keys.values():
+        if len(row)!=1624 or row[12:20]!=struct.pack('<II',13,0):
+            continue
+        ps,tc,te,vs,gs,cs=struct.unpack_from('<6Q',row,20)
+        if ps and vs and not (tc or te or gs or cs):
+            groups.setdefault(row[68:],{}).setdefault(ps,{})[vs]=row[:8]
+    votes={}
+    for index180,group in enumerate(groups.values()):
+        for ps,vertices in group.items():
+            for other,neighbors in group.items():
+                if ps==other:
+                    continue
+                for vs in sorted(vertices.keys() & neighbors.keys()):
+                    for new in sorted(neighbors.keys()-vertices.keys()):
+                        witnesses=votes.setdefault((index180,ps,new),[])
+                        witnesses.append(vertices[vs]+neighbors[vs]+neighbors[new])
+    return b''.join(w for paths in sorted(votes.values(),key=len,reverse=True) for w in paths)
+
+
 def main(args):
     action = args[0]
     if action in ('import','export'):
@@ -422,6 +445,13 @@ def main(args):
         if selected.is_file() and pending(root,title,version):
             selected.replace(selected.parent/'applied')
         return
+    if (action=='precompile' and plan and os.getenv('GOW165_TURNIP') and
+            learned_title179(title,version) and Path(__file__).with_name('gow175_model.py').is_file()):
+        try:
+            paths=broad180(learned176()[2])
+            Path(plan+'.broad').write_bytes(paths)
+        except (OSError,ValueError,struct.error) as err:
+            print('GOW180 optional plan skipped',type(err).__name__,file=sys.stderr)
     target=Path(cache)/'cache'/title
     source=pending(root,title,version)
     if source:
