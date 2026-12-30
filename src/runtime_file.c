@@ -561,6 +561,14 @@ static ABI int64_t kernel_entries(int fd,char *buffer,uint64_t length) {
 }
 // The guest requests file-system scheduling capacity. POSIX VFS schedules
 // these operations itself. No host-wide settings are changed.
+static ABI int32_t file_sync_all(void) {
+    /* Only synchronize guest files, never the whole device. */
+    pthread_mutex_lock(&lock);
+    for (size_t i=3;i<MAX_FILES;i++)
+        if (files[i].used && !files[i].dir && files[i].host>=0) fsync(files[i].host);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
 static ABI int32_t fsst_hint(uint32_t files,uint32_t workers) {
     if (!workers || files<workers) return ERR(22);
     fprintf(stderr,"TLOU2 filesystem requested files=%u workers=%u (host managed)\n",files,workers);
@@ -568,6 +576,7 @@ static ABI int32_t fsst_hint(uint32_t files,uint32_t workers) {
 }
 static const RuntimeExport exports[]={
     {"sceKernelGetdents",kernel_entries},
+    {"sceKernelSync",file_sync_all},
     {"sceKernelSetFsstParam",fsst_hint},
 
     {"sceKernelOpen",sce_open}, {"open",posix_open}, {"_open",posix_open},

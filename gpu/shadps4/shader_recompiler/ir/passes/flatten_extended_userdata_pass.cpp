@@ -3,6 +3,7 @@
 
 #include <unordered_map>
 #include "tlou2_lights.h"
+#include "shader_recompiler/tlou2_gpu.h"
 #include <cstdio>
 #include "video_core/gow_graphics_log.h"
 #include <boost/container/flat_map.hpp>
@@ -210,7 +211,7 @@ const void* SrtProgramCode(const SrtProgram* program) {
 void RunSrtWalker(SrtProgram* stored, const u32* user_data, u32* flat) {
     const auto* program = stored->words.data();
     auto* native = stored->native;
-    if (native && native->enabled.load(std::memory_order_relaxed)) {
+    if (!Shader::Tlou2::SrtScope::current && native && native->enabled.load(std::memory_order_relaxed)) {
         // Use the runtime's existing fault boundary. A fault retries with the interpreter,
         // which zeros just the failing operation and retains the original cache bytecode.
         sigjmp_buf* const previous = runtime_fault_recover;
@@ -255,6 +256,7 @@ static T ReadSrtWord(const u8* base, u32 offset) {
         GowGraphicsLog::srtNull.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
+    Shader::Tlou2::SrtScope::Before(reinterpret_cast<uintptr_t>(base)+offset,sizeof(T));
     sigjmp_buf* const previous = runtime_fault_recover;
     sigjmp_buf recover;
     if (sigsetjmp(recover, 0)) {
@@ -369,6 +371,11 @@ void Info::RefreshGowTable(const ImageResource& image) {
         return flag && std::strcmp(flag, "1") == 0;
     }();
     const bool light_records = tlou2 && Tlou2::IsLightTable(t.buffer, t.offset, t.stride);
+    if (Tlou2::SrtScope::current) {
+        const u64 span=std::min<u64>(limit,u64(t.count-1)*t.stride+t.offset+32);
+        if (span && span<=((1ULL<<40)-base) && span<=16*1024*1024)
+            Tlou2::SrtScope::Before(base,span);
+    }
     // Reading a table is speculative. A bad page must not unwind the draw worker.
     sigjmp_buf* const prior = runtime_fault_recover;
     sigjmp_buf guard;

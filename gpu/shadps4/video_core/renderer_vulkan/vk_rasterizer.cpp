@@ -863,6 +863,26 @@ void Rasterizer::TrackWrite127(VAddr address, u64 size, u64 position) {
     pending_max = std::max(pending_max, end);
 }
 
+void Rasterizer::SyncSrtRead(void* self, uint64_t address, uint64_t bytes) {
+    auto& r=*static_cast<Rasterizer*>(self);
+    if (r.draw_pipe && r.PendingWriteOverlaps(address,bytes)) {
+        r.DrainDrawPipe();
+        r.scheduler.WaitHostCopies();
+    }
+    // Inline on the command thread. Sending a command back to it would deadlock.
+    // Split at guest page boundaries so one descriptor may straddle two arenas.
+    while (bytes) {
+        const auto n=std::min<uint64_t>(bytes,16384-(address & 16383));
+        if (r.buffer_cache.IsRegionGpuModified(address,n)) {
+            r.DrainDrawPipe();
+            if (r.IsMapped(address,n) && r.buffer_cache.IsRegionGpuModified(address,n))
+                r.buffer_cache.ReadMemory(address,n,false,true);
+        }
+        bytes-=n;
+        address+=n;
+    }
+}
+
 bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
     if (pending_writes.empty() || address >= pending_max || address + size <= pending_min) {
         return false;
@@ -978,6 +998,13 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
             ring.clear();
             if (constant_ring && !Gow3Toggle::Disabled(Gow3Toggle::ConstantRing)) {
                 CollectRingBindings(*stage, used_prepared, ring);
+            } else if (Shader::Tlou2::Enabled()) {
+                for (const auto& desc : stage->buffers) {
+                    if (!desc.is_written || desc.IsSpecial()) continue;
+                    const auto buf=desc.GetSharp(*stage);
+                    if (buf.base_address) TrackWrite127(buf.base_address,
+                        memory->ClampRangeSize(buf.base_address,buf.GetSize()),draw_pipe->Head()+1);
+                }
             }
             ++num_stages;
             size += sizeof(PacketStage) +
@@ -1348,7 +1375,10 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             return;
         }
     }
-    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
+    const GraphicsPipeline* pipeline = [&] {
+        Shader::Tlou2::SrtScope sync(this,SyncSrtRead);
+        return pipeline_cache.GetGraphicsPipeline({}, prepared);
+    }();
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
     if (prepared) {
         draw_prep->Count(pipeline != nullptr &&
@@ -1626,7 +1656,10 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         .vertex_sgpr_offset = vertex_sgpr_offset,
         .instance_sgpr_offset = instance_sgpr_offset,
     };
-    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline(params);
+    const GraphicsPipeline* pipeline = [&] {
+        Shader::Tlou2::SrtScope sync(this,SyncSrtRead);
+        return pipeline_cache.GetGraphicsPipeline(params);
+    }();
     if (!pipeline) {
         return;
     }
@@ -1829,7 +1862,10 @@ void Rasterizer::DispatchDirect() {
     if (!pipelined) {
         DrainDrawPipe();
     }
-    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
+    const ComputePipeline* pipeline = [&] {
+        Shader::Tlou2::SrtScope sync(this,SyncSrtRead);
+        return pipeline_cache.GetComputePipeline();
+    }();
     if (!pipeline) {
         return;
     }
@@ -1934,7 +1970,10 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     if (!pipelined) {
         DrainDrawPipe();
     }
-    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
+    const ComputePipeline* pipeline = [&] {
+        Shader::Tlou2::SrtScope sync(this,SyncSrtRead);
+        return pipeline_cache.GetComputePipeline();
+    }();
     if (!pipeline) {
         return;
     }

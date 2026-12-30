@@ -6,6 +6,7 @@
 #include <cstdio>
 #endif
 #include <chrono>
+#include "shader_recompiler/tlou2_gpu.h"
 #include "video_core/gow_graphics_log.h"
 #include <pthread.h>
 #ifndef _WIN32
@@ -336,6 +337,10 @@ void SignalEop(const PM4CmdEventWriteEop& eop) {
 void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
     const auto eop = *reinterpret_cast<const PM4CmdEventWriteEop*>(data);
     rasterizer.ProcessDownloadImages();
+    if (Shader::Tlou2::OrderedFences()) {
+        rasterizer.SignalAfterGpu([eop] { SignalEop(eop); });
+        return;
+    }
     // Guest memory copies on the copy threads precede the fence the guest sees.
     // GOW3_ASYNC_FENCES=1 writes it once they are done instead of waiting for them; measured
     // slower (79 vs 83 FPS): the guest waits on these fences, and later fences stall it more
@@ -454,17 +459,25 @@ void RunWriteData(Vulkan::Rasterizer& rasterizer, const u8* data) {
 
 void RunEventWriteEos(Vulkan::Rasterizer& rasterizer, const u8* data) {
     const auto& event_eos = *reinterpret_cast<const PM4CmdEventWriteEos*>(data);
-    // Copies deferred to the recording thread precede writes the guest sees.
+    const auto signal = [packet=event_eos] {
+        packet.SignalFence([](void* address, u64 value, u32 num_bytes) {
+            auto* memory = Core::Memory::Instance();
+            Gow3WriteLog::Note(reinterpret_cast<u64>(address), &value, num_bytes, Gow3WriteLog::Fence);
+            if (!memory->TryWriteBacking(address, &value, num_bytes)) {
+                memcpy(address, &value, num_bytes);
+            }
+        });
+    };
+    if (Shader::Tlou2::OrderedFences() &&
+        event_eos.command == PM4CmdEventWriteEos::Command::SignalFence) {
+        rasterizer.ProcessDownloadImages();
+        rasterizer.SignalAfterGpu(signal);
+        return;
+    }
     rasterizer.WaitHostCopies();
     rasterizer.WaitDeferredSignals();
     rasterizer.ProcessDownloadImages();
-    event_eos.SignalFence([](void* address, u64 value, u32 num_bytes) {
-        auto* memory = Core::Memory::Instance();
-        Gow3WriteLog::Note(reinterpret_cast<u64>(address), &value, num_bytes, Gow3WriteLog::Fence);
-        if (!memory->TryWriteBacking(address, &value, num_bytes)) {
-            memcpy(address, &value, num_bytes);
-        }
-    });
+    signal();
     if (event_eos.command == PM4CmdEventWriteEos::Command::GdsStore) {
         ASSERT(event_eos.size == 1);
         rasterizer.Finish();
@@ -1395,6 +1408,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 // thread runs everything in stream order.
                 if (u32 value; wait_reg_mem->mem_space.Value() ==
                                    PM4CmdWaitRegMem::MemSpace::Memory &&
+                               !Shader::Tlou2::OrderedFences() &&
                                !Gow3Toggle::Disabled(Gow3Toggle::PendingFenceWaits) &&
                                PendingFenceValue(wait_reg_mem->Address<VAddr>(), value) &&
                                wait_reg_mem->TestValue(value)) {
@@ -1784,6 +1798,20 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::ReleaseMem: {
+            const auto packet = *reinterpret_cast<const PM4CmdReleaseMem*>(header);
+            if (rasterizer && Shader::Tlou2::OrderedFences() &&
+                packet.data_sel.Value() != DataSelect::GdsMemStore) {
+                rasterizer->ProcessDownloadImages();
+                rasterizer->SignalAfterGpu([packet, pipe=queue.pipe_id] {
+                    packet.SignalFence([pipe] {
+                        Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe));
+                    }, [](VAddr,u16,u16) { UNREACHABLE(); }, [](void* dst,u64 value,u32 bytes) {
+                        if (!Core::Memory::Instance()->TryWriteBacking(dst,&value,bytes))
+                            std::memcpy(dst,&value,bytes);
+                    });
+                });
+                break;
+            }
             // gow3: copies deferred to the recording thread precede writes the guest sees, and
             // so do graphics fences deferred to it (the pipe was drained before this packet).
             if (rasterizer) {

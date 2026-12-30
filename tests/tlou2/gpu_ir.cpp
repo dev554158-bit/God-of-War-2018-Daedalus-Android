@@ -112,5 +112,18 @@ int main(int argc, char**) {
     } else {
         assert(x->Arg(0).Inst()==u && y->Arg(0).Inst()==f && z->Arg(0).Inst()==v);
     }
+    unsigned seen=0;
+    assert(Shader::Tlou2::OrderedFences()==active);
+    {
+        Shader::Tlou2::SrtScope scope(&seen,[](void *ptr,uint64_t addr,uint64_t size) {
+            assert(addr==0xfffffff0 && size==8);
+            ++*static_cast<unsigned*>(ptr);
+        });
+        Shader::Tlou2::SrtScope::Before(0xfffffff0,8);
+        Shader::Tlou2::SrtScope::Before((1ull<<40)-2,8);
+        Shader::Tlou2::SrtScope::Before(0,100);
+    }
+    Shader::Tlou2::SrtScope::Before(0xfffffff0,8);
+    assert(seen==unsigned(active));
     std::puts(active ? "TLOU2 GPU IR OK" : "Original GPU IR OK");
 }

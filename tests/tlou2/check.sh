@@ -12,6 +12,7 @@ for neo in 0 1; do for ext in 0 1; do "$temp/mem" "$neo" "$ext"; done; done
 cc -O2 -I"$src/src" flex_split.c -pthread -o "$temp/split"
 for offset in 2 37 84; do "$temp/split" "$offset"; done
 python3 shader.py "$src"
+python3 fences.py "$src"
 cc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections "$src/tests/r147/prt.c" -o "$temp/prt"
 printf '1100000000 98304\n1300000000 262144\n4210000000 262144\n' | "$temp/prt"
 c++ -std=c++20 -O2 -fsanitize=undefined "$src/tests/r147/sparse.cpp" -o "$temp/sparse"
@@ -20,7 +21,7 @@ c++ -std=c++20 -I"$src" lights.cpp -o "$temp/lights"
 "$temp/lights"
 PYTHONPATH="$src/scripts:$src/tests" python3 mobile.py
 sh -n "$src/tools/android/bionic/run-bionic.sh"
-for test in services content locks; do
+for test in services content locks images; do
     cc -O2 -I"$src" -I"$src/src" -pthread -ffunction-sections -fdata-sections \
         -Wl,--gc-sections "$test.c" -o "$temp/$test"
     "$temp/$test"

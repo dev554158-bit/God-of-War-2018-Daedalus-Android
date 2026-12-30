@@ -135,6 +135,9 @@ public:
         scheduler.WaitDeferredSignals();
     }
     /// Runs `signal` after the guest memory copies issued so far, without waiting here.
+    void SignalAfterGpu(std::function<void()> signal) {
+        scheduler.SignalAfterGpu(std::move(signal));
+    }
     void SignalAfterHostCopies(std::function<void()> signal) {
         scheduler.SignalAfterHostCopies(std::move(signal));
     }
@@ -526,6 +529,7 @@ private:
     bool scene_debug_frame = false; ///< GOW3_SCENE_DEBUG: this frame's passes are printed
     void TrackWrite127(VAddr address, u64 size, u64 position);
     void RebaseWrites127(u64 before, u64 after);
+    static void SyncSrtRead(void* self, uint64_t address, uint64_t bytes);
     bool PendingWriteOverlaps(VAddr address, u64 size);
     /// Stage B: the ring bindings of the stages of the packet being recorded.
     struct RingStage {

@@ -568,6 +568,7 @@ static const RuntimeExport exports[]={
     {"sceAjmBatchJobRunSplitBufferRa",job_run_split}, {"sceAjmBatchJobInlineBuffer",job_inline},
     {"sceAjmBatchStartBuffer",ajm_batch_start}, {"sceAjmBatchWait",ajm_batch_wait},
     {"sceAjmBatchCancel",ajm_batch_cancel}, {"sceAjmBatchErrorDump",ajm_error_dump},
+    {"sceAjmMemoryUnregister",ajm_memory_register},
     {"sceAjmMemoryRegister",ajm_memory_register}, {"sceAjmDecMp3ParseFrame",ajm_mp3_parse_frame},
 };
 uintptr_t runtime_ajm_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }

@@ -742,11 +742,18 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                                                            ImageId merged_image_id,
                                                            bool native_reads) {
     auto& cache_image = slot_images[cache_image_id];
-    const bool safe_to_delete =
+    const bool tlou=Shader::Tlou2::Enabled();
+    const bool keep=tlou && Shader::Tlou2::KeepHistory(binding==BindingType::Texture,
+        cache_image.SafeToDownload(),gc_tick,cache_image.lru_touched_tick);
+    const bool safe_to_delete = !keep &&
         scheduler.CurrentTick() - cache_image.tick_accessed_last > NumFramesBeforeRemoval;
 
     // Equal address
     if (image_info.guest_address == cache_image.info.guest_address) {
+        if (tlou && Shader::Tlou2::SeparateAllocation(image_info, cache_image.info)) {
+            if (safe_to_delete) FreeImage(cache_image_id);
+            return {merged_image_id, -1, -1};
+        }
         const u32 lhs_block_size = image_info.num_bits * image_info.num_samples;
         const u32 rhs_block_size = cache_image.info.num_bits * cache_image.info.num_samples;
         // gow3: the top rows of a cached image with the same layout. God of War III reads its
@@ -1053,7 +1060,12 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         return True(image.flags & ImageFlagBits::Registered) &&
                image.info.guest_address == info.guest_address &&
                image.info.guest_size == info.guest_size && image.info.size == info.size &&
-               image.info.pixel_format == info.pixel_format;
+               image.info.pixel_format == info.pixel_format &&
+               (!Shader::Tlou2::Enabled() ||
+                (image.info.type == info.type && image.info.pitch == info.pitch &&
+                 image.info.tile_mode == info.tile_mode &&
+                 image.info.resources.layers == info.resources.layers &&
+                 image.info.resources.levels == info.resources.levels));
     };
     if ((cached.generation == registry_generation.load(std::memory_order_relaxed) || still_exact()) &&
         cached.address == info.guest_address &&

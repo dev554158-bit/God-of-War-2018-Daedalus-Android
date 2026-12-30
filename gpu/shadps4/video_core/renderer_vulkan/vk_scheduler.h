@@ -837,6 +837,17 @@ public:
     /// it to the copy threads' completion (Gow3Copy::AfterCopies).
     void SignalAfterHostCopies(std::function<void()> signal);
 
+    // Register against the open tick before advancing it. The priority FIFO waits
+    // on the device timeline even when WAIT_REG_MEM stops command processing.
+    void SignalAfterGpu(std::function<void()> signal) {
+        deferred_signals_issued.fetch_add(1, std::memory_order_relaxed);
+        DeferPriorityOperation([cb=std::move(signal), done=deferred_signals_done] {
+            cb();
+            done->fetch_add(1, std::memory_order_release);
+        });
+        Flush();
+    }
+
     /// gow3: before a guest-visible write that is not deferred (WriteData, end-of-shader
     /// fences, flip): waits until every signal handed to SignalAfterHostCopies ran, so that
     /// the write cannot overtake an earlier fence. Otherwise the guest, seeing the later value,

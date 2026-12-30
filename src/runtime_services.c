@@ -180,7 +180,49 @@ static ABI int32_t np_compare(const void *a,const void *b) {
 }
 
 /* ---- Voice chat: ports exist, carry no audio ---- */
-static ABI int32_t voice_port(void *param,uint32_t *port) { (void)param; if (!port) return (int32_t)0x8029000b; *port=(uint32_t)new_id(); return 0; }
+typedef struct { uint32_t id; uint8_t muted; float volume; } VoiceState;
+static VoiceState voice[256];
+#define VOICE_BAD ((int32_t)0x8029000b)
+static ABI int32_t voice_port(void *param,uint32_t *port) {
+    (void)param;
+    if (!port) return VOICE_BAD;
+    pthread_mutex_lock(&lock);
+    for (unsigned i=0;i<256;i++) if (!voice[i].id) {
+        *port=voice[i].id=i+1;
+        voice[i].muted=0;
+        voice[i].volume=1.f;
+        pthread_mutex_unlock(&lock);
+        return 0;
+    }
+    pthread_mutex_unlock(&lock);
+    return VOICE_BAD;
+}
+static int32_t voice_change(uint32_t id,int op,uint8_t *mute,float *volume) {
+    if (!id || id>256) return VOICE_BAD;
+    pthread_mutex_lock(&lock);
+    VoiceState *v=voice+id-1;
+    int32_t rc=v->id?0:VOICE_BAD;
+    if (!rc) switch (op) {
+        case 0: v->id=0; break;
+        case 1: v->muted=!!*mute; break;
+        case 2: *mute=v->muted; break;
+        case 3: v->volume=*volume; break;
+        case 4: *volume=v->volume; break;
+    }
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
+static ABI int32_t voice_delete(uint32_t id) { return voice_change(id,0,NULL,NULL); }
+static ABI int32_t voice_mute(uint32_t id,uint8_t m) { return voice_change(id,1,&m,NULL); }
+static ABI int32_t voice_muted(uint32_t id,uint8_t *m) { return m?voice_change(id,2,m,NULL):VOICE_BAD; }
+static ABI int32_t voice_gain(uint32_t id,float g) { return voice_change(id,3,NULL,&g); }
+static ABI int32_t voice_volume(uint32_t id,float *g) { return g?voice_change(id,4,NULL,g):VOICE_BAD; }
+static ABI int32_t voice_all(uint8_t mute) {
+    pthread_mutex_lock(&lock);
+    for (unsigned i=0;i<256;i++) if (voice[i].id) voice[i].muted=!!mute;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
 static ABI int32_t voice_read(uint32_t port,void *data,uint32_t *size) { (void)port; (void)data; if (size) *size=0; return 0; }
 static ABI int32_t voice_write(uint32_t port,const void *data,uint32_t *size) { (void)port; (void)data; (void)size; return 0; }
 static ABI int32_t voice_info(uint32_t port,uint32_t *info) {
@@ -193,7 +235,8 @@ static ABI int32_t voice_info(uint32_t port,uint32_t *info) {
 /* ---- Common dialogs: nothing is displayed; an opened dialog finishes. ---- */
 typedef struct { const char *name; int initialized, status; uint32_t button; } Dialog;
 static Dialog dialogs[]={{"CommonDialog",0,0,0},{"MsgDialog",0,0,0},{"SaveDataDialog",0,0,0},
-                         {"NpProfileDialog",0,0,0},{"NpCommerceDialog",0,0,0},{"ImeDialog",0,0,0},{"PlayGoDialog",0,0,0}};
+                         {"NpProfileDialog",0,0,0},{"NpCommerceDialog",0,0,0},{"ImeDialog",0,0,0},{"PlayGoDialog",0,0,0},
+                         {"InvitationDialog",0,0,0},{"SigninDialog",0,0,0}};
 #define DIALOG_RUNNING 2
 #define DIALOG_FINISHED 3
 #define DIALOG_NOT_FINISHED ((int32_t)0x80B80005)
@@ -694,7 +737,141 @@ static ABI int32_t pg_result(int32_t *out){
     if(dialog_status(6)!=DIALOG_FINISHED)return DIALOG_NOT_FINISHED;
     *out=0;return 0;
 }
+/* These modules can be initialized on an offline console. There is no
+ * remote peer, broadcast, or PSN session. Never forward guest traffic. */
+static pthread_mutex_t offline_lock=PTHREAD_MUTEX_INITIALIZER;
+static unsigned offline_active;
+static int32_t offline_set(unsigned bit,int enabled) {
+    pthread_mutex_lock(&offline_lock);
+    if (enabled) offline_active|=bit; else offline_active&=~bit;
+    unsigned state=offline_active;
+    pthread_mutex_unlock(&offline_lock);
+    fprintf(stderr,"TLOU2 offline modules=%#x remote=%d share=%d party=%d\n",
+            state,!!(state&1),!!(state&2),!!(state&4));
+    return 0;
+}
+static ABI int32_t remote_init(void) { return offline_set(1,1); }
+static ABI int32_t remote_term(void) { return offline_set(1,0); }
+static ABI int32_t share_init(void) { return offline_set(2,1); }
+static ABI int32_t share_term(void) { return offline_set(2,0); }
+static ABI int32_t party_init(void) { return offline_set(4,1); }
+static ABI int32_t party_term(void) { return offline_set(4,0); }
+static ABI int32_t netctl_result(int event,int32_t *result) {
+    (void)event;
+    if (!result) return NET_CTL_INVALID_ADDR;
+    *result=NET_CTL_NOT_CONNECTED;
+    return 0;
+}
+static ABI int32_t net_ether(const uint8_t *mac,char *dst,size_t len) {
+    if (!mac || !dst || len<18) return NET_EINVAL;
+    snprintf(dst,18,"%02x:%02x:%02x:%02x:%02x:%02x",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
+    return 0;
+}
+static ABI int32_t offline_socket(void) {
+    *runtime_errno()=51; /* Orbis ENETUNREACH */
+    return -1;
+}
+static ABI int32_t stream_status(unsigned char *status) {
+    if (!status) return SYSTEM_PARAMETER;
+    status[4]=0; /* CUSA07820 reads isOnAir after the size field */
+    return 0;
+}
+static ABI int32_t profile_close(void) { return dialog_close(3); }
+static ABI int32_t commerce_close(void) { return dialog_close(4); }
+static ABI int32_t invite_init(void) { return dialog_init(7); }
+static ABI int32_t invite_term(void) { return dialog_term(7); }
+static ABI int32_t invite_status(void) { return dialog_status(7); }
+static ABI int32_t signin_init(void) { return dialog_init(8); }
+static ABI int32_t signin_term(void) { return dialog_term(8); }
+static ABI int32_t signin_status(void) { return dialog_status(8); }
+static ABI int32_t offline_dialog_result(void) { return DIALOG_NOT_FINISHED; }
+
+static ABI int32_t speech_status(uint32_t mode,int32_t *state) {
+    (void)mode;
+    if (!state) return SYSTEM_PARAMETER;
+    *state=1; /* no speech synthesis backend */
+    return 0;
+}
+static ABI int32_t keyboard_absent(void) { return (int32_t)0x80BC0023; }
+static ABI int32_t keyboard_closed(void) { return (int32_t)0x80BC0002; }
+static ABI int32_t open_id_unavailable(void) { return (int32_t)0x80020001; }
 static const RuntimeExport exports[]={
+    {"sceVoiceSetMuteFlag",voice_mute}, {"sceVoiceSetMuteFlagAll",voice_all},
+    {"sceVoiceGetMuteFlag",voice_muted}, {"sceVoiceSetVolume",voice_gain},
+    {"sceVoiceGetVolume",voice_volume},
+    {"sceTextToSpeechGetStatusImpl",speech_status},
+    {"sceImeKeyboardOpen",keyboard_absent}, {"sceImeKeyboardGetResourceId",keyboard_absent},
+    {"sceImeKeyboardClose",keyboard_closed}, {"sceImeUpdate",ok_void},
+    {"sceKernelGetOpenPsId",open_id_unavailable},
+    {"sceRemoteplayInitialize",remote_init},
+    {"sceRemoteplayTerminate",remote_term},
+    {"sceSharePlayInitialize",share_init},
+    {"sceSharePlayTerminate",share_term},
+    {"sceNpPartyInitialize",party_init},
+    {"sceNpPartyTerminate",party_term},
+    {"sceGameLiveStreamingGetCurrentStatus2",stream_status},
+    {"sceShareUtilityTerminate",ok_void},
+    {"sceNpPartyRegisterHandlerA",ok_void},
+    {"sceNpPartyCheckCallback",ok_void},
+    {"sceNpUnregisterStateCallbackA",ok_void},
+    {"sceNpInGameMessageAbortHandle",ok_void},
+    {"sceNpAuthAbortRequest",ok_void},
+    {"sceNpWebApiDeleteHandle",ok_void},
+    {"sceNpWebApiDeleteExtdPushEventFilter",ok_void},
+    {"sceNpWebApiUnregisterExtdPushEventCallback",ok_void},
+    {"sceNpCommerceHidePsStoreIcon",ok_void},
+    {"sceNpCommerceShowPsStoreIcon",ok_void},
+    {"sceCoredumpAttachMemoryRegionAsUserFile",ok_void},
+    {"sceCoredumpAttachUserMemoryFile",ok_void},
+    {"sceSystemServiceReenableMusicPlayer",ok_void},
+    {"sceNetCtlInit",net_init},
+    {"sceNetCtlGetResult",netctl_result},
+    {"sceNetGetpeername",net_unreachable},
+    {"sceNetEtherNtostr",net_ether},
+    {"inet_pton",net_pton},
+    {"socket",offline_socket},
+    {"connect",offline_socket},
+    {"send",offline_socket},
+    {"recv",offline_socket},
+    {"sendto",offline_socket},
+    {"recvfrom",offline_socket},
+    {"shutdown",offline_socket},
+    {"accept",offline_socket},
+    {"getpeername",offline_socket},
+    {"getsockopt",offline_socket},
+    {"setsockopt",offline_socket},
+    {"sceNpRegisterStateCallbackA",np_register},
+    {"sceNpAuthCreateRequest",np_request},
+    {"sceNpCheckNpAvailabilityA",np_signed_out},
+    {"sceNpGetParentalControlInfoA",np_signed_out},
+    {"sceNpAuthGetAuthorizationCodeA",np_signed_out},
+    {"sceInvitationDialogOpenA",np_signed_out},
+    {"sceSigninDialogOpen",np_signed_out},
+    {"sceHttpCreateConnection",http_object},
+    {"sceHttpParseResponseHeader",http_fail},
+    {"sceHttpGetAllResponseHeaders",http_fail},
+    {"sceNpProfileDialogOpenA",profile_open},
+    {"sceNpProfileDialogClose",profile_close},
+    {"sceNpCommerceDialogClose",commerce_close},
+    {"sceNpCommerceDialogGetResult",profile_result},
+    {"sceInvitationDialogGetResultA",offline_dialog_result},
+    {"sceInvitationDialogInitialize",invite_init},
+    {"sceInvitationDialogTerminate",invite_term},
+    {"sceInvitationDialogUpdateStatus",invite_status},
+    {"sceSigninDialogInitialize",signin_init},
+    {"sceSigninDialogTerminate",signin_term},
+    {"sceSigninDialogUpdateStatus",signin_status},
+    {"sceNpSignalingGetConnectionFromPeerAddressA",np_signed_out},
+    {"sceNpSignalingGetConnectionInfoA",np_signed_out},
+    {"sceNpSignalingTerminateConnection",np_signed_out},
+    {"sceNpSignalingCreateContextA",np_signed_out},
+    {"sceNpSignalingGetPeerNetInfoResult",np_signed_out},
+    {"sceNpSignalingActivateConnectionA",np_signed_out},
+    {"sceNpSignalingSetContextOption",np_signed_out},
+    {"sceNpWebApiCreateExtdPushEventFilter",np_signed_out},
+    {"sceNpWebApiAddHttpRequestHeader",np_signed_out},
+    {"sceNpWebApiCreateHandle",np_signed_out},
+    {"sceNpWebApiRegisterExtdPushEventCallbackA",np_signed_out},
     {"sceSystemServiceParamGetString",system_string},
     {"scePlayGoDialogInitialize",pg_init},
     {"scePlayGoDialogOpen",pg_open},
@@ -787,7 +964,7 @@ static const RuntimeExport exports[]={
     {"sceNpScoreGetRankingByNpIdPcId",np_signed_out}, {"sceNpScoreGetRankingByRange",np_signed_out},
     {"sceNpScoreRecordGameData",np_signed_out}, {"sceNpScoreRecordScore",np_signed_out},
     {"sceNpScoreSetPlayerCharacterId",ok_void},
-    {"sceVoiceCreatePort",voice_port}, {"sceVoiceDeletePort",ok_void},
+    {"sceVoiceCreatePort",voice_port}, {"sceVoiceDeletePort",voice_delete},
     {"sceVoiceConnectIPortToOPort",ok_void}, {"sceVoiceDisconnectIPortFromOPort",ok_void},
     {"sceVoiceStart",ok_void}, {"sceVoiceStop",ok_void}, {"sceVoiceGetPortInfo",voice_info},
     {"sceVoiceReadFromOPort",voice_read}, {"sceVoiceWriteToIPort",voice_write},

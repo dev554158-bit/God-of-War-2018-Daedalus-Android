@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
+#include <cstring>
 
 #include <cstring>
 #include "common/assert.h"
@@ -953,21 +954,28 @@ struct PM4CmdReleaseMem {
     }
 
     void SignalFence(auto&& signal_irq, auto&& gds_to_mem) const {
+        SignalFence(signal_irq, gds_to_mem, [](void* dst,u64 value,u32 bytes) {
+            std::memcpy(dst,&value,bytes);
+        });
+    }
+
+    void SignalFence(auto&& signal_irq, auto&& gds_to_mem, auto&& write) const {
         switch (data_sel.Value()) {
+        case DataSelect::None: break;
         case DataSelect::Data32Low: {
-            *Address<u32*>() = DataDWord();
+            write(Address<u32*>(), DataDWord(), sizeof(u32));
             break;
         }
         case DataSelect::Data64: {
-            *Address<u64*>() = DataQWord();
+            write(Address<u64*>(), DataQWord(), sizeof(u64));
             break;
         }
         case DataSelect::GpuClock64: {
-            *Address<u64*>() = GetGpuClock64();
+            write(Address<u64*>(), GetGpuClock64(), sizeof(u64));
             break;
         }
         case DataSelect::PerfCounter: {
-            *Address<u64*>() = GetGpuPerfCounter();
+            write(Address<u64*>(), GetGpuPerfCounter(), sizeof(u64));
             break;
         }
         case DataSelect::GdsMemStore: {
@@ -984,6 +992,7 @@ struct PM4CmdReleaseMem {
             // No interrupt
             break;
         }
+        case InterruptSelect::IrqOnly:
         case InterruptSelect::IrqUndocumented:
             [[fallthrough]];
         case InterruptSelect::IrqWhenWriteConfirm: {
