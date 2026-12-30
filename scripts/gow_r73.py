@@ -173,6 +173,9 @@ def promote(dest, result):
     title = (dest/'title').read_text()
     report = dict(line.split('=',1) for line in result.read_text().splitlines())
     n = int(report['total'])
+    expected = dest/'expected195'
+    if expected.exists() and (expected.is_symlink() or int(expected.read_text()) != n):
+        raise ValueError('offline reconstructed recipes missing before promotion')
     if (report['status'] != 'complete' or n <= 0 or n != int(report['loaded']) or
             n != sum(1 for _ in recipes(dest, title).glob('*.key')) or not (dest/'saved').is_file()):
         raise ValueError('incomplete offline result')

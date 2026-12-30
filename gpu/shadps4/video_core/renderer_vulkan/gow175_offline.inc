@@ -23,6 +23,50 @@ inline bool Publish(const std::filesystem::path& file,const void* data,size_t by
     std::filesystem::rename(temp,file,ec);
     return !ec;
 }
+// R195: only operate on the locked, uncommitted generation. Android may
+// deny link(2) even inside app-private storage. Move completed files on the
+// same filesystem, with dependencies first and no replacement of donors.
+template<class Stop>
+bool Merge195(const std::filesystem::path& scratch,const std::filesystem::path& dest,
+              bool has_profile,unsigned expected,Stop stop,bool locked=true) {
+    namespace fs=std::filesystem;
+    std::vector<fs::path> deps,keys;
+    std::error_code ec;
+    for(fs::directory_iterator it(scratch,ec),end; !ec && it!=end; it.increment(ec)) {
+        const auto name=it->path().filename();
+        if(has_profile && name=="profile.bin") continue;
+        if(!fs::is_regular_file(it->symlink_status(ec)) || ec) return false;
+        const auto status=fs::symlink_status(dest/name,ec);
+        if(status.type()!=fs::file_type::not_found) return false;
+        ec.clear();
+        (name.extension()==".key" ? keys : deps).push_back(name);
+    }
+    if(ec || keys.size()!=expected) return false;
+    deps.insert(deps.end(),keys.begin(),keys.end());
+    size_t done=0;
+    for(const auto& name:deps) {
+        if(stop()) break;
+        // The per-generation lock excludes other writers during this move.
+        if(locked) {
+            fs::rename(scratch/name,dest/name,ec);
+        } else {
+            // Standard offline preparation has no private generation lock.
+            // copy_file with no overwrite option refuses existing targets.
+            if(!fs::copy_file(scratch/name,dest/name,fs::copy_options::none,ec)) break;
+        }
+        if(ec) break;
+        ++done;
+    }
+    if(done==deps.size()) return true;
+    std::fprintf(stderr,"GOW195 transfer failed code=%d moved=%zu\n",ec.value(),done);
+    while(done) {
+        const auto& name=deps[--done];
+        if(locked) fs::rename(dest/name,scratch/name,ec);
+        else fs::remove(dest/name,ec);
+        if(ec) std::fprintf(stderr,"GOW195 rollback error=%d\n",ec.value());
+    }
+    return false;
+}
 inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool turnip830,
                     const std::function<void(u32,u32)>& progress) {
     const auto title=std::string(Common::ElfInfo::Instance().GameSerial());
@@ -91,9 +135,9 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
     auto cancelled=[&]{return cancel && std::filesystem::exists(cancel,ec);};
     std::unordered_map<u64,bool> ready;
     std::unordered_map<u64,u16> masks;
-    u32 changed179=0;
+    u32 changed179=0,donors195=0,reused195=0;
     std::unordered_map<u64,Shader::HwFragmentRuntimeInfo> fragments;
-    u32 eligible=0,compiled=0,published=0;
+    u32 eligible=0,compiled=0,published=0,blocked195=0;
     for(u32 i=0;i<stages;++i) {
         if(cancelled()) return false;
         if(progress && i%16==0) progress(i,stages+keys);
@@ -113,6 +157,7 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
                                       std::filesystem::exists(dest/metadata,ec));
         u64 previousDigest{};
         if(donor) {
+            ++donors195;
             std::ifstream prior(dest/metadata,std::ios::binary);
             u32 ver{},abi{};u64 id{},perm{};
             Shader::Backend::Bindings old{};
@@ -129,7 +174,7 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
             if(!file.read(reinterpret_cast<char*>(previous.data()),size))continue;
             previousDigest=XXH3_64bits(previous.data(),size);
             if(!adapt){
-                if(previousDigest==row.output_digest)ready[row.key]=true;
+                if(previousDigest==row.output_digest) { ready[row.key]=true; ++reused195; }
                 continue;
             }
         }
@@ -177,7 +222,7 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
             masks.emplace(row.key,mask);
             changed179+=emitted!=row.output_digest;
             if(donor) {
-                if(previousDigest==emitted)ready[row.key]=true;
+                if(previousDigest==emitted) { ready[row.key]=true; ++reused195; }
                 continue;
             }
         }
@@ -213,7 +258,7 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
                 std::memcpy(data.data()+len-12+j*2,&mask,2);
             }
         }
-        if(!ok) continue;
+        if(!ok) { ++blocked195; continue; }
         const auto filename=fmt::format("{}_{:#018x}.key",compute?'c':'g',name);
         if(existing && std::filesystem::exists(dest/filename,ec))continue;
         if(len==1604) {
@@ -242,24 +287,38 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
         ++published;
     }
     std::fprintf(stderr,"GOW179 active profile modules changed=%u\n",changed179);
+    std::fprintf(stderr,"GOW195 donorStages=%u exactDonors=%u rejectedDonors=%u\n",
+                 donors195,reused195,donors195-reused195);
+    std::fprintf(stderr,"GOW195 stages=%u eligible=%u emitted=%u ready=%zu blockedKeys=%u staged=%u/%u\n",
+                 stages,eligible,compiled,ready.size(),blocked195,published,keys);
+    if(!published || cancelled()) return false;
+    const auto* generation=std::getenv("GOW123_ROOT");
+    const auto marker=generation ? std::filesystem::path(generation)/"expected195" : std::filesystem::path{};
+    if(generation) {
+        unsigned count=0;
+        if(existing) {
+            for(std::filesystem::directory_iterator it(dest,ec),end; !ec && it!=end; it.increment(ec))
+                count+=it->path().extension()==".key";
+        }
+        if(ec) return false;
+        const auto total=std::to_string(count+published);
+        if(!Publish(marker,total.data(),total.size())) return false;
+    }
+    bool committed=false;
+    if(has_profile || Publish(scratch/"profile.bin",&profile,sizeof(profile))) {
+        if(shell) {
+            committed=Merge195(scratch,dest,has_profile,published,cancelled,generation!=nullptr);
+        } else {
+            std::filesystem::rename(scratch,dest,ec);
+            committed=!ec;
+        }
+    }
+    if(!committed) {
+        std::fprintf(stderr,"GOW195 publish failed staged=%u code=%d\n",published,ec.value());
+        return false;
+    }
     std::fprintf(stderr,"GOW176 WAD=%u emitted=%u exactIncludingReuse=%zu newKeys=%u/%u\n",
                  eligible,compiled,ready.size(),published,keys);
-    if(!published||cancelled()||!Publish(scratch/"profile.bin",&profile,sizeof(profile)))return false;
-    if(shell) {
-        // Never replace an existing driver cache. Publish dependencies before any key.
-        for(bool keys_only : {false,true}) {
-            for(std::filesystem::directory_iterator it(scratch,ec),end; !ec && it!=end; it.increment(ec)) {
-                const auto& path=it->path();
-                if(keys_only!=(path.extension()==".key") ||
-                   (has_profile && path.filename()=="profile.bin")) continue;
-                std::filesystem::create_hard_link(path,dest/path.filename(),ec);
-                if(ec)return false;
-            }
-            if(ec)return false;
-        }
-        return true;
-    }
-    std::filesystem::rename(scratch,dest,ec);
-    return !ec;
+    return true;
 }
 } // namespace Learned175

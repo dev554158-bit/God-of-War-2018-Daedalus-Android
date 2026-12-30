@@ -259,19 +259,26 @@ class MainActivity : ComponentActivity() {
                 precompileProcess = process
                 check(!closing)
                 var pending181 = false
+                var optional195 = 0
+                var added195 = 0
                 logFile.bufferedWriter(Charsets.UTF_8).use { output ->
                     process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
                         val portuguese=resources.configuration.locales[0].language=="pt"
                         lines.forEach { line ->
-                            if (line.startsWith("GOW193 ") || line.startsWith("GOW194 ") ||
+                            if (line.startsWith("GOW195 ") || line.startsWith("GOW179 ") ||
+                                line.startsWith("GOW193 ") || line.startsWith("GOW194 ") ||
                                 line.startsWith("GOW180 ") || line.startsWith("GOW181 ") ||
                                 line.startsWith("GOW176 ") || line.startsWith("GOW175 ") ||
                                 line.startsWith("GOW111 offline") || line.startsWith("GOW123 ") ||
                                 line.startsWith("GOW2018 offline") || line.startsWith("GOW137 prepared") ||
                                 line.startsWith("Driver pipeline cache:")) trace194(line.take(512))
+                            if (line.startsWith("GOW176 WAD=")) {
+                                added195 = line.substringAfter("newKeys=", "").substringBefore('/').toIntOrNull() ?: 0
+                            }
                             if (line.startsWith("GOW180 broad ")) {
                                 val counts = Regex("(planned|attempted|built)=([0-9]+)").findAll(line)
                                     .associate { it.groupValues[1] to it.groupValues[2] }
+                                optional195 = counts["built"]?.toIntOrNull() ?: 0
                                 if (counts["planned"] != counts["built"]) pending181 = true
                             }
                             if (line.startsWith("GOW181 optional save failed") ||
@@ -303,6 +310,9 @@ class MainActivity : ComponentActivity() {
                         if (exit == 0 && pending181 && report.isNotEmpty()) {
                             if (pt) "Cache principal salvo. Parte das previsões ficou pendente."
                             else "Main cache saved. Some predictions are still pending."
+                        } else if (exit == 0 && report.isNotEmpty() && (added195 > 0 || optional195 > 0)) {
+                            if (pt) "$report Receitas novas já incluídas: $added195. Pipelines opcionais criadas no driver: $optional195."
+                            else "$report New recipes included: $added195. Optional pipelines created by the driver: $optional195."
                         } else report
                     }.ifEmpty {
                         if (pt) "Sem relatório válido. Verifique o log de cache."
