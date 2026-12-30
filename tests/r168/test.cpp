@@ -43,6 +43,13 @@ int main() {
         const u32 w[]={packet(op,2),65535,0,draw,3,0};
         assert(!count(w));
     }
+    u32 padded[]={packet(Op::ContextControl,2),0,0,draw,3,0,packet(Op::Nop,3),0,0,0,draw,3,0};
+    assert(count(padded)==2);
+    padded[9]=1;
+    assert(count(padded)==1);
+    padded[9]=0;
+    padded[7]=0x68750776;
+    assert(count(padded)==1);
     const u32 bank[]={packet(Op::SetShReg,3),0x1ff,0,0,draw,3,0};
     assert(!count(bank));
     const u32 short_draw[]={draw,3};

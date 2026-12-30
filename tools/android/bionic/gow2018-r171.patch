@@ -1,0 +1,224 @@
+diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.cpp b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+index 426ea30..47f582e 100644
+--- a/gpu/shadps4/video_core/amdgpu/liverpool.cpp
++++ b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+@@ -1105,7 +1105,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+             // Start at shader setup when the rest of the material group
+             // is already in this command buffer. A direct draw can also be
+             // the first safe packet after a barrier or a split submission.
+-            if (stream168 && (opcode==PM4ItOpcode::SetShReg || Gow168::Direct(opcode))) {
++            if (stream168 && (opcode==PM4ItOpcode::SetShReg || Gow168::Direct(opcode) ||
++                              (opcode==PM4ItOpcode::ContextControl &&
++                               reinterpret_cast<uintptr_t>(dcb.data())==base_addr))) {
+                 if (!covered168 && !packet_predicated && stream168->CanLead168() &&
+                     !num_commands.load(std::memory_order_acquire))
+                     covered168=stream168->Lead168(dcb);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow168_region.h b/gpu/shadps4/video_core/renderer_vulkan/gow168_region.h
+index a161794..b64557a 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow168_region.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow168_region.h
+@@ -15,7 +15,8 @@ constexpr bool Direct(Op op) {
+ // conditional execution, markers with payloads, writes, copies, CE or waits.
+ constexpr bool Safe(Op op, unsigned n, u32 arg) {
+     switch (op) {
+-    case Op::Nop: return n==1;
++    case Op::ContextControl: return n==2; // ignored by Liverpool
++    case Op::Nop: return n==1 || arg==0; // remaining padding checked below
+     case Op::IndexType:
+     case Op::IndexBufferSize:
+     case Op::NumInstances: return n==1;
+@@ -76,6 +77,9 @@ Run Scan(std::span<const u32> words, unsigned limit, Apply&& apply) {
+         const unsigned n=1+((head>>16)&0x3fff);
+         const auto op=static_cast<Op>((head>>8)&255);
+         if (n>=packet.size() || n>4095-out.words || !Safe(op,n,packet[1])) break;
++        if (op==Op::Nop && n>1) {
++            for (unsigned i=2;i<=n;++i) if (packet[i]) return out;
++        }
+         if (!apply(packet.first(n+1),op)) break;
+         out.words+=n+1;
+         out.draws+=unsigned(Direct(op));
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow170_library.h b/gpu/shadps4/video_core/renderer_vulkan/gow170_library.h
+index dd37768..57593b0 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow170_library.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow170_library.h
+@@ -16,6 +16,7 @@
+ // Four-part reuse inspired by ducvd89/Bloodborne-Android (vk_gpl.h).
+ // No lookup by shader hash, no guest pointers retained, no on-disk key changes.
+ namespace Gow170 {
++inline std::atomic<unsigned> shared171{};
+ inline std::atomic<unsigned> allHits{}, vertexHits{}, splits{}, reused{}, failures{}, links{};
+ struct Policy {
+     std::atomic<bool> vertexHeavy{}, disabled{}, restored{};
+@@ -47,25 +48,69 @@ struct VertexKey {
+     bool operator==(const VertexKey&) const = default;
+ };
+ class PartPool {
++    // Reserve only when the owner is running and can call the driver directly.
++    // Never wait on a queued producer, another part, or while holding mutex.
+     struct Entry {
+         VertexKey key;
+         vk::UniquePipeline lib;
++        std::atomic<bool> ready{};
++        explicit Entry(const VertexKey& k) : key(k) {}
++        void Publish() {
++            ready.store(true,std::memory_order_release);
++            ready.notify_all();
++        }
+     };
+     std::array<std::shared_ptr<Entry>,16> slots{};
+     std::mutex mutex;
+     unsigned next{};
+ public:
+-    std::shared_ptr<vk::UniquePipeline> Find(const VertexKey& key) {
++    using Part=std::shared_ptr<vk::UniquePipeline>;
++    struct Pending {
++        std::shared_ptr<Entry> item;
++        explicit operator bool() const { return bool(item); }
++        Part Get() const {
++            ++shared171;
++            item->ready.wait(false,std::memory_order_acquire);
++            return {item,&item->lib};
++        }
++    };
++    Pending Pin(const VertexKey& key) {
+         std::lock_guard lock(mutex);
+-        for (auto& e:slots)
+-            if (e && e->key==key) return {e,&e->lib};
++        for (auto& e:slots) if (e && e->key==key) return {e};
+         return {};
+     }
+-    void Insert(VertexKey key,vk::UniquePipeline lib) {
+-        auto item=std::make_shared<Entry>(Entry{std::move(key),std::move(lib)});
++    Part Find(const VertexKey& key) {
+         std::lock_guard lock(mutex);
+-        for (auto& e:slots) if (e && e->key==item->key) return;
+-        slots[next++%slots.size()].swap(item);
++        for (auto& e:slots)
++            if (e && e->key==key && e->ready.load(std::memory_order_acquire) && e->lib)
++                return {e,&e->lib};
++        return {};
++    }
++    template<class Make>
++    Part Obtain(const VertexKey& key,Make&& make,bool& joined) {
++        std::shared_ptr<Entry> item,evicted;
++        {
++            std::lock_guard lock(mutex);
++            for (auto& e:slots) if (e && e->key==key) {item=e;break;}
++            joined=bool(item);
++            if (!joined) {
++                item=std::make_shared<Entry>(key);
++                auto& slot=slots[next++%slots.size()];
++                evicted.swap(slot);
++                slot=item;
++            }
++        }
++        if (joined) {
++            ++shared171;
++            item->ready.wait(false,std::memory_order_acquire);
++        } else {
++            struct Finish {
++                Entry* item;
++                ~Finish() { item->Publish(); }
++            } finish{item.get()};
++            item->lib=make();
++        }
++        return {item,&item->lib};
+     }
+     void Clear() {
+         decltype(slots) old{};
+@@ -83,8 +128,8 @@ inline void Report() {
+     const auto attempts=splits.exchange(0), hits=reused.exchange(0);
+     const auto errors=failures.exchange(0), built=links.exchange(0);
+     if (attempts || hits || errors || built)
+-        std::fprintf(stderr,"GOW170 split=%u fragmentReuse=%u vertexReuse=%u linked=%u fallback=%u fullHits=%u\n",
+-                     attempts,hits,vertexHits.exchange(0),built,errors,allHits.exchange(0));
++        std::fprintf(stderr,"GOW170 split=%u fragmentReuse=%u vertexReuse=%u linked=%u fallback=%u fullHits=%u coalesced=%u\n",
++                     attempts,hits,vertexHits.exchange(0),built,errors,allHits.exchange(0),shared171.exchange(0));
+ }
+ 
+ // Dynamic vertex input and fixed shader entry points only. Layout equality
+@@ -155,47 +200,64 @@ vk::UniquePipeline Link(const vk::GraphicsPipelineCreateInfo& full, Queue& q,
+     }
+     using Clock=std::chrono::steady_clock;
+     long long vt{},ft{};
++    std::array<bool,4> hit{};
++    for (unsigned i=0;i<4;++i) hit[i]=bool(found[i]);
++    auto obtain=[&](unsigned i) {
++        if (found[i]) return;
++        if (alternate && i==1) {
++            fresh[i]=create(ci[i]); // temporary module
++            return;
++        }
++        found[i]=pool[i].Obtain(keys[i],[&]{return create(ci[i]);},hit[i]);
++    };
+     const bool both=!found[1] && !found[2];
+     auto run=[&](bool vertex) {
+         const auto start=Clock::now();
+         const unsigned idx=vertex?1:2;
+-        if (!found[idx]) fresh[idx]=create(ci[idx]);
++        obtain(idx);
+         (vertex ? vt : ft)=(Clock::now()-start).count();
+     };
+     if (both) {
+         const bool heavy=policy.vertexHeavy.load();
+         auto other=q.Fork170([&]{run(!heavy);});
+-        if (!other.valid()) return {};
+-        ++splits;
+-        struct Join {
+-            std::shared_future<void>& job;
+-            ~Join(){ job.wait(); }
+-        } join{other};
+-        run(heavy);
+-        other.get();
++        if (!other.valid()) {
++            // Busy pool: only split with a live producer for the exact
++            // complement. Finish the independent work before joining it.
++            auto fragment=pool[2].Pin(keys[2]);
++            auto vertex=pool[1].Pin(keys[1]);
++            if (!fragment && !vertex) return {};
++            if (!fragment) run(false);
++            if (!vertex) run(true);
++            if (fragment) { found[2]=fragment.Get(); hit[2]=true; }
++            if (vertex) { found[1]=vertex.Get(); hit[1]=true; }
++        } else {
++            ++splits;
++            struct Join {
++                std::shared_future<void>& job;
++                ~Join(){ job.wait(); }
++            } join{other};
++            run(heavy);
++            other.get();
++        }
+     } else {
+         run(true);
+         run(false);
+     }
+     const auto start=Clock::now();
+-    for (unsigned i:{0u,3u}) if (!found[i]) fresh[i]=create(ci[i]);
++    for (unsigned i:{0u,3u}) obtain(i);
+     vk::Pipeline parts[4]{};
+     for (unsigned i=0;i<4;++i) {
+         parts[i]=found[i]? **found[i] : *fresh[i];
+-        if (!parts[i]) { ++failures; policy.disabled=true; return {}; }
++        if (!parts[i]) { ++failures; policy.disabled=true; q.vertices170->Clear(); return {}; }
+     }
+     const vk::PipelineLibraryCreateInfoKHR libraries{.libraryCount=4,.pLibraries=parts};
+     const vk::GraphicsPipelineCreateInfo finalInfo{.pNext=&libraries,.layout=full.layout};
+     auto result=create(finalInfo);
+-    if (!result) { ++failures; policy.disabled=true; return {}; }
+-    if (both) policy.Sample(vt,ft,(Clock::now()-start).count());
+-    if (found[1]) ++vertexHits;
+-    if (found[2]) ++reused;
+-    if (found[0] && found[1] && found[2] && found[3]) ++allHits;
+-    // A single-instance VS has a temporary module. Never cache its handle.
+-    for (unsigned i=0;i<4;++i)
+-        if (!found[i] && !(alternate && i==1))
+-            pool[i].Insert(std::move(keys[i]),std::move(fresh[i]));
++    if (!result) { ++failures; policy.disabled=true; q.vertices170->Clear(); return {}; }
++    if (both && !hit[1] && !hit[2]) policy.Sample(vt,ft,(Clock::now()-start).count());
++    if (hit[1]) ++vertexHits;
++    if (hit[2]) ++reused;
++    if (hit[0] && hit[1] && hit[2] && hit[3]) ++allHits;
+     ++links;
+     return result;
+ }

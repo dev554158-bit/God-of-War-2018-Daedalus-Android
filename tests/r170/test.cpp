@@ -86,6 +86,70 @@ int main() {
     assert(live<=64);
     q.vertices170->Clear();
     assert(!live);
+    {
+        Gow170::PartPool pool;
+        const Gow170::VertexKey k{stages[0].module,{1,2,3}};
+        std::atomic<unsigned> calls{};
+        std::promise<void> start,release;
+        auto barrier=release.get_future().share();
+        auto request=[&]{
+            bool joined=false;
+            auto v=pool.Obtain(k,[&]{
+                if (++calls==1) start.set_value();
+                barrier.wait();
+                return vk::UniquePipeline{};
+            },joined);
+            assert(v && !*v);
+        };
+        auto owner=q.Submit(request);
+        start.get_future().wait();
+        auto other=q.Submit(request);
+        while (!Gow170::shared171.load()) std::this_thread::yield();
+        release.set_value();
+        owner.get();
+        other.get();
+        assert(calls==1);
+        pool.Clear();
+    }
+    {
+        std::promise<void> release;
+        auto gate=release.get_future().share();
+        std::atomic<int> entered{};
+        for(int i=0;i<4;++i) q.Submit([&]{ ++entered; gate.wait(); });
+        while(entered.load()!=4) std::this_thread::yield();
+        assert(!build());
+        const int before=fragment;
+        std::promise<void> started,finish;
+        auto future=finish.get_future();
+        Gow170::VertexKey key{stages[1].module,{1,9,
+            uint32_t(samples.rasterizationSamples),0,0,0,0}};
+        key.state[1]=cache.vertex.state.back();
+        auto owner=std::async(std::launch::async,[&]{
+            bool joined=false;
+            auto part=q.vertices170->parts[2].Obtain(key,[&]{
+                started.set_value();
+                future.wait();
+                vk::GraphicsPipelineLibraryCreateInfoEXT lib{
+                    .pNext=&rendering,.flags=vk::GraphicsPipelineLibraryFlagBitsEXT::eFragmentShader};
+                vk::GraphicsPipelineCreateInfo ci{.pNext=&lib,.flags=vk::PipelineCreateFlagBits::eLibraryKHR,
+                    .stageCount=1,.pStages=stages+1};
+                return create(ci);
+            },joined);
+            assert(!joined && *part);
+        });
+        started.get_future().wait();
+        const auto old=Gow170::shared171.load();
+        auto follower=std::async(std::launch::async,[&]{assert(build());});
+        while (Gow170::shared171.load()==old) std::this_thread::yield();
+        finish.set_value();
+        follower.get();
+        owner.get();
+        assert(fragment==before+1);
+        release.set_value();
+        q.Drain();
+        q.vertices170->Clear();
+        assert(!live);
+    }
     reject=true;
     assert(!build());
     assert(Gow170::policy.disabled && !live);
