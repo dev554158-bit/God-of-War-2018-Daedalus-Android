@@ -73,14 +73,15 @@ export GOW2018_FILTER_GEOMETRY=0 GOW2018_SHADER_TABLES=1 GOW2018_IMPORT_LOG=1
 export GOW3_DIRECT_MEMORY_ACCESS=0 GOW3_FRAMES_AHEAD=2 GOW3_STALE_READBACK=0
 # TLOU2 uses precise buffer readbacks. A CPU fault waits for the GPU copy.
 export GOW3_READBACK_LINEAR=0 GOW3_READBACKS=2 GOW3_DEFERRED_READBACK=1
-export GOW3_COPY_GPU_BUFFERS=1 GOW3_DRAW_PIPE=1 GOW3_FRAME_STATS=1
+# One owner for draw state, Vulkan command recording and guest label publication.
+export GOW3_COPY_GPU_BUFFERS=1 GOW3_DRAW_PIPE=0 GOW3_VK_RECORD_THREAD=0 GOW3_FRAME_STATS=1
 export GOW3_GPU_PROFILE=0
 if [ "$(setting tlou2_gpu_timing)" = 1 ]; then export GOW3_GPU_PROFILE=1; fi
 export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"
 rm -f "$GOW2018_CAPTURE_DIR/request"
 export GOW3_UPSCALER=none GOW3_VBLANK_HZ=60 GOW3_ENGINE_FPS=30 GOW3_FPS_LIMIT=30
 export DAEDALUS_RETAIL_MEMORY="${DAEDALUS_RETAIL_MEMORY:-pro}"
-export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
+# Keep the base renderer from $runtime/lib for direct recording.
 probe="$runtime/bin/gow3-probe"
 case "$action" in vulkan) exec "$probe" --vulkan-only ;; esac
 # GOW3_GAME_DIR: the game's folder (eboot.bin, sce_module, sce_sys). Default: gow3port/game.
@@ -118,7 +119,7 @@ if [ "$mode" = 720p ]; then
 else
     export GOW3_SCREEN_W=1920 GOW3_SCREEN_H=1080 GOW3_OUTPUT_RES=1920x1080
 fi
-echo "TLOU2 R12 profile=$title_profile mode=$mode fps=30 driver=$turnip memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1 readbacks=$GOW3_READBACKS fences=$TLOU2_GPU_FENCES srt=range"
+echo "TLOU2 R13 profile=$title_profile mode=$mode fps=30 driver=$turnip memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1 readbacks=$GOW3_READBACKS fences=$TLOU2_GPU_FENCES srt=range renderer=base drawPipe=$GOW3_DRAW_PIPE vkRecorder=$GOW3_VK_RECORD_THREAD"
 cd "$base"
 # Only retry an incompatible virtual address layout before starting guest code.
 attempt=1

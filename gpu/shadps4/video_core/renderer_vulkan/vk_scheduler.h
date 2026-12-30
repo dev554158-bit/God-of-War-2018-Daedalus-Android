@@ -896,6 +896,20 @@ public:
     // Register against the open tick before advancing it. The priority FIFO waits
     // on the device timeline even when WAIT_REG_MEM stops command processing.
     void SignalAfterGpu(std::function<void()> signal) {
+        // Direct recording has a single owner. Complete the tick on that owner
+        // before publishing the guest write/IRQ, without a second FIFO handoff.
+        if (!recording_threaded) {
+            static std::atomic<unsigned> sequence{};
+            const auto n=sequence.fetch_add(1,std::memory_order_relaxed)+1;
+            if (n<=16) std::fprintf(stderr,"TLOU2 direct fence %u submit\n",n);
+            WaitHostCopies();
+            Finish();
+            WaitHostCopies();
+            if (n<=16) std::fprintf(stderr,"TLOU2 direct fence %u complete\n",n);
+            signal();
+            if (n<=16) std::fprintf(stderr,"TLOU2 direct fence %u published\n",n);
+            return;
+        }
         deferred_signals_issued.fetch_add(1, std::memory_order_relaxed);
         DeferPriorityOperation([cb=std::move(signal), done=deferred_signals_done] {
             cb();

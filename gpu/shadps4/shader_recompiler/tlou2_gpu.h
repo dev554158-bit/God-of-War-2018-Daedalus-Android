@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdlib>
 #include <span>
+#include <atomic>
+#include <cstdio>
 
 namespace Shader::Tlou2 {
 inline bool Enabled() {
@@ -13,6 +15,21 @@ inline bool Enabled() {
     }();
     return active;
 }
+
+// Identify the unfinished boot packet even if the presentation counters never advance.
+struct TlouBootPacket {
+    const char* kind;
+    unsigned id{};
+    explicit TlouBootPacket(const char* label) : kind(label) {
+        static std::atomic<unsigned> count{};
+        if (!Enabled() || count.load(std::memory_order_relaxed)>=32) return;
+        id=count.fetch_add(1,std::memory_order_relaxed)+1;
+        std::fprintf(stderr,"TLOU2 record %u %s begin\n",id,kind);
+    }
+    ~TlouBootPacket() {
+        if (id) std::fprintf(stderr,"TLOU2 record %u %s end\n",id,kind);
+    }
+};
 
 // Only pipeline selection owns the command stream. Compiler workers and
 // diagnostic replays must not submit or wait on their own work.

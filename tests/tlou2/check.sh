@@ -28,6 +28,10 @@ for test in services content locks images http dates unwind; do
         -Wl,--gc-sections "$test.c" -o "$temp/$test"
     "$temp/$test"
 done
+runner="$src/tools/android/bionic/run-bionic.sh"
+grep -q 'GOW3_DRAW_PIPE=0 GOW3_VK_RECORD_THREAD=0' "$runner"
+grep -q 'LD_LIBRARY_PATH="\$runtime/lib:' "$runner"
+if grep -q '^export LD_LIBRARY_PATH=.*runtime/parallel' "$runner"; then exit 1; fi
 # Check both the launch policy and the enum that consumes it.
 grep -q ' GOW3_READBACKS=2 ' "$src/tools/android/bionic/run-bionic.sh"
 grep -q 'GpuReadbacksMode : int { Disabled, Relaxed, Precise }' "$src/gpu/shim/core/emulator_settings.h"

@@ -1382,6 +1382,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         FrameCapture::Poll();
         scheduler.PopPendingOperations();
     }
+    Shader::Tlou2::TlouBootPacket boot_packet{"DrawRecord"};
     const auto& regs = Regs();
     Shader::Tlou2::VertexScope tlou2_inputs;
     if (!CheckTLOU2Inputs(*pipeline, tlou2_inputs)) return;
@@ -1668,6 +1669,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         FrameCapture::Poll();
         scheduler.PopPendingOperations();
     }
+    Shader::Tlou2::TlouBootPacket boot_packet{"DrawIndirectRecord"};
     Shader::Tlou2::VertexScope tlou2_inputs;
     if (!CheckTLOU2Inputs(*pipeline, tlou2_inputs)) return;
     const VAddr count_address = indirect.count;
@@ -1858,6 +1860,7 @@ void Rasterizer::DispatchDirect() {
 }
 
 void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredication& pred) {
+    Shader::Tlou2::TlouBootPacket boot_packet{"DispatchRecord"};
     FrameCapture::Poll();
     gbuffer_draw = false;
 
@@ -1968,6 +1971,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
 
 void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr address, u32 size,
                                         const DrawPredication& pred) {
+    Shader::Tlou2::TlouBootPacket boot_packet{"DispatchIndirectRecord"};
     scheduler.PopPendingOperations();
     const u32 offset = 0;
 
