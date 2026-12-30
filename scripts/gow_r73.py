@@ -123,6 +123,9 @@ def begin(home, legacy, action, title=TITLE):
         atomic(dest/'seed137', 'verified')
     if cold175:
         atomic(dest/'cold175','pending')
+        if (donor/'profile.bin').is_file() and not (donor/'profile.bin').is_symlink():
+            from pipelines174 import seed_orphans177
+            seed_orphans177(donor,target)
     if donor.is_dir() and not cold175:
         for src in donor.iterdir():
             if src.name != 'profile.bin' and src.suffix not in ('.meta','.spv','.key'):

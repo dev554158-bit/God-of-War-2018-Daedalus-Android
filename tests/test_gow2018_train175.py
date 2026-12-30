@@ -103,3 +103,54 @@ class Offline175(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I',added.read_bytes(),8)[0],expected)
         self.catalog(known)
         self.assertEqual(self.prepare(),base)
+
+    def test_stage_join177(self):
+        profile,stages,keys=p.learned176()
+        folder=r.recipes(self.root)
+        folder.mkdir(parents=True)
+        (folder/'profile.bin').write_bytes(profile)
+        name,(ids,record)=next((n,v) for n,v in keys.items() if len(v[0])==2)
+        a,b=sorted(ids)
+        self.catalog([stages[a][0]])
+        seed,row=stages[b]
+        perm=struct.unpack_from('<I',row,32)[0]
+        binary=folder/f'0x{seed:016x}_{perm}.spv'
+        meta=folder/f'0x{b:016x}.meta'
+        def eligible():
+            path=p.prepare175(self.root,r.TITLE,'01.35',self.wad,folder)
+            return bool(path and record in path.read_bytes())
+        self.assertFalse(eligible())
+        binary.touch()
+        self.assertFalse(eligible())
+        meta.touch()
+        self.assertTrue(eligible())
+        (folder/name).touch()
+        self.assertFalse(eligible())
+        (folder/name).unlink()
+        (folder/'profile.bin').write_bytes(bytes(144))
+        self.assertFalse(eligible())
+
+    def test_unfinished_cache177(self):
+        profile,stages,_=p.learned176()
+        key,(seed,row)=next(iter(stages.items()))
+        perm=struct.unpack_from('<I',row,32)[0]
+        donor=r.recipes(self.root)
+        donor.mkdir(parents=True)
+        bucket='a'*64
+        (donor/'profile.bin').write_bytes(profile[:38]+bucket.encode()+profile[102:])
+        binary=donor/f'0x{seed:016x}_{perm}.spv'
+        meta=donor/f'0x{key:016x}.meta'
+        binary.write_bytes(b'fixture')
+        meta.write_bytes(struct.pack('<IIQQ',12,142,key,perm)+row[40:332])
+        self.catalog([1])
+        home=self.root/'r73'
+        home.mkdir()
+        with patch.dict(os.environ,GOW175_MODEL='fixture',GOW137_WAD=str(self.wad),
+                        GOW131_CACHE_ID=bucket):
+            dest=r.recipes(r.begin(home,self.root,'precompile'))
+            self.assertEqual((dest/binary.name).read_bytes(),binary.read_bytes())
+            self.assertEqual((dest/meta.name).read_bytes(),meta.read_bytes())
+            os.environ['GOW131_CACHE_ID']='b'*64
+            dest=r.recipes(r.begin(home,self.root,'precompile'))
+            self.assertFalse(any(dest.iterdir()))
+        self.assertTrue(meta.exists() and binary.exists())

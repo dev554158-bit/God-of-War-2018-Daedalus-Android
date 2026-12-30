@@ -403,7 +403,7 @@ if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] &&
         fi
     fi
 fi
-unset GOW175_MODEL GOW174_PLAN GOW174_WAD_PATH GOW174_INCOMING
+unset plan174 GOW175_MODEL GOW174_PLAN GOW174_WAD_PATH GOW174_INCOMING
 if [ "$action" = precompile ]; then
     export GOW174_WAD_PATH="$TMPDIR/wad174-$$"
     rm -f "$GOW174_WAD_PATH"
@@ -566,8 +566,14 @@ if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] && [ -n "${GOW131_CACHE_ID:-}"
             rm -f "$GOW174_WAD_PATH"
         fi
         plan174="$TMPDIR/keys174-$$"
-        rm -f "$plan174"
+        rm -f "$plan174" "$plan174.state"
         "$python" "$base/scripts/pipelines174.py" precompile "$game" "$root106" "$GOW3_GPU_USER_DIR" "$stages174" "$plan174" || { code=$?; [ "$code" != 80 ] || exit 80; exit 5; }
+        if [ -f "$plan174.state" ]; then
+            unset GOW175_MODEL
+            if [ -s "$plan174.state" ]; then
+                export GOW175_MODEL="$plan174.state" GOW137_WAD="$stages174"
+            fi
+        fi
         if [ -s "$plan174" ]; then export GOW174_PLAN="$plan174"; fi
     elif [ "$action" = game ]; then
         "$python" "$base/scripts/pipelines174.py" game "$game" "$root106" "$base/user" "" "" ||
@@ -589,7 +595,7 @@ while :; do
     fi
     "$@" "$out/boot-linked.bin" --content-profile "$out/content.bin" --patches "$out/patches.bin" \
  --app0 "$game" --user "$base/user" --timeout "${GOW3_TIMEOUT:-0}" || status=$?
-    if [ "$status" -ne 86 ] && [ -n "${GOW174_PLAN:-}" ]; then rm -f "$GOW174_PLAN"; fi
+    if [ "$status" -ne 86 ] && [ -n "${plan174:-}" ]; then rm -f "$plan174" "$plan174.state"; fi
     # No compatible learned stages. Run the existing host-only path once,
     # retaining the previous live cache. Never retry crashes, timeouts or cancellation.
     if [ "$status" = 5 ] && [ "$action" = precompile ] && [ -n "$generation" ] &&

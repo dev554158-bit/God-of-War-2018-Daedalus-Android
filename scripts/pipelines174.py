@@ -305,18 +305,73 @@ def learned176():
     return raw[12:156],stages,keys
 
 
-def prepare175(root,title,version,wad):
+def seed_orphans177(donor,target):
+    # A stopped session may have written stage pairs before the first key.
+    # Only the private, matching runtime bucket is a donor. Never move the originals.
+    if not os.getenv('GOW137_WAD') or donor.is_symlink():
+        return
+    src=donor/'profile.bin'
+    if src.stat().st_size!=144:
+        return
+    data=src.read_bytes()
+    profile,stages,_=learned176()
+    bucket=os.getenv('GOW131_CACHE_ID','')
+    if (not BUCKET.fullmatch(bucket) or data[:38]!=profile[:38] or
+            data[38:102]!=bucket.encode() or data[102:]!=profile[102:]):
+        return
+    known=set(catalog(Path(os.environ['GOW137_WAD'])))
+    count=0
+    for key,(seed,row) in stages.items():
+        if seed in known:
+            continue
+        perm=struct.unpack_from('<I',row,32)[0]
+        meta=donor/f'0x{key:016x}.meta'
+        binary=donor/f'0x{seed:016x}_{perm}.spv'
+        if any(p.is_symlink() or not p.is_file() or not 0<p.stat().st_size<=16<<20
+               for p in (meta,binary)):
+            continue
+        check_cancel()
+        with meta.open('rb') as f:
+            if f.read(316)!=struct.pack('<IIQQ',12,142,key,perm)+row[40:332]:
+                continue
+        if not count:
+            shutil.copyfile(src,target/src.name)
+        for path in (meta,binary):
+            shutil.copyfile(path,target/path.name)
+        count+=1
+    print('GOW177 retained local stage pairs',count,file=sys.stderr)
+
+
+def prepare175(root,title,version,wad,target=None,output=None):
     if title!=TITLE or version not in ('01.35','1.35') or not wad.is_file():
         return
-    if (root/'incoming174'/title/'selected').exists():
+    if target is None and (root/'incoming174'/title/'selected').exists():
         return
     profile,stages,keys=learned176()
     known=set(catalog(wad))
     hit={k for k,(seed,_) in stages.items() if seed in known}
+    local=set()
+    names=set()
+    if target is not None:
+        # Use the selected generation only. Never mix profiles or dereference
+        # guest pointers. Native replay verifies each binary and specialization.
+        if not (target/'profile.bin').is_file():
+            return
+        saved=(target/'profile.bin').read_bytes()
+        if len(saved)!=144 or saved[:38]!=profile[:38] or saved[102:]!=profile[102:]:
+            return
+        names={p.name for p in target.iterdir() if not p.is_symlink() and p.is_file()}
+        for k,(seed,row) in stages.items():
+            perm=struct.unpack_from('<I',row,32)[0]
+            if f'0x{k:016x}.meta' in names and f'0x{seed:016x}_{perm}.spv' in names:
+                local.add(k)
+    available=hit|local
     selected=[]
     used=set()
-    for ids,record in keys.values():
-        if ids<=hit:
+    mixed=0
+    for name,(ids,record) in keys.items():
+        if name not in names and ids<=available:
+            mixed+=int(not ids<=hit)
             used.update(ids)
             selected.append(record)
     if not selected:
@@ -325,12 +380,12 @@ def prepare175(root,title,version,wad):
     raw+=b''.join(stages[k][1] for k in sorted(used))+b''.join(selected)
     # The selected subset changes when WADs are added or removed.
     sha=hashlib.sha256(raw).hexdigest()
-    path=wad.parent/('state176-'+sha)
+    path=output or wad.parent/('state176-'+sha)
     if not path.is_file() or digest(path)!=sha:
-        with tempfile.NamedTemporaryFile(dir=wad.parent,delete=False) as f:
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
             f.write(raw)
         Path(f.name).replace(path)
-    print('GOW176 candidate keys',len(selected),'stages',len(used),file=sys.stderr)
+    print('GOW177 candidate keys',len(selected),'stages',len(used),'requireLocal',mixed,file=sys.stderr)
     return path
 
 
@@ -378,6 +433,15 @@ def main(args):
             raise
         print('GOW174 offline import',title,root.name[:12],file=sys.stderr)
     if wad and target.is_dir():
+        # Re-select after generation choice and import. No new keys is a normal warm hit.
+        if not source and (target/'profile.bin').is_file() and Path(__file__).with_name('gow175_model.py').is_file():
+            try:
+                output=Path(plan+'.state')
+                output.unlink(missing_ok=True)
+                if not prepare175(root,title,version,Path(wad),target,output):
+                    output.touch()
+            except (ValueError,OSError,struct.error) as err:
+                print('GOW177 optional join skipped',type(err).__name__,file=sys.stderr)
         try:
             rows=index(target,False)
             names, counts=rank(rows,catalog(Path(wad)))
