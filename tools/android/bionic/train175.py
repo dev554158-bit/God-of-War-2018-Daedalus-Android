@@ -71,27 +71,35 @@ def fit(folder,path):
     for spv in folder.glob('*.spv'):
         h,p=spv.stem.split('_')
         seed,perm=int(h,16),int(p)
-        if seed not in code:continue
+        # Keep the reference output even when training lacks its source WAD.
         k=stage_id(seed,perm)
         meta=(folder/f'0x{k:016x}.meta').read_bytes()
         state,flat=lesson(meta,seed)
-        stages[k]=struct.pack('<QQQQII',k,seed,code[seed],fingerprint(spv.read_bytes()),perm,len(flat))+state+struct.pack('<%dI'%len(flat),*flat)
+        stages[k]=struct.pack('<QQQQII',k,seed,code.get(seed,0),fingerprint(spv.read_bytes()),perm,len(flat))+state+struct.pack('<%dI'%len(flat),*flat)
     keys=[]
     used=set()
     for name,shaders in rows.items():
         data=(folder/name).read_bytes()
         compute=name.startswith('c_')
-        if len(data)!=(16 if compute else 1612):continue
+        need(len(data)==16 if compute else len(data)>=1612,'key size')
         ids=[k for k in struct.unpack_from('<Q' if compute else '<6Q',data,8) if k]
         if not all(k in stages for k in ids):continue
         if not compute:
-            need(all(not any(data[x:x+8]) for x in (872,1264,1528,1544,1568,1584,1592)),'dynamic key')
+            need(all(not any(data[x:x+8]) for x in (872,1264,1528,1544,1568)),'dynamic key')
+            if len(data)>1612:
+                # Store only a digest for the two locally generated auxiliary shaders.
+                t=struct.unpack_from('<Q',data,1584)[0]
+                e=struct.unpack_from('<Q',data,1592+4*t)[0]
+                need(t and e and len(data)==1612+4*(t+e) and data[352]&31 in (17,19),'auxiliary key')
+                data=data[:1584]+struct.pack('<Q',fingerprint(data[1584:-12]))+data[-12:]
+            else:
+                need(not any(data[1584:1600]),'embedded shader')
             data=data[:360]+bytes(1176)+data[1536:1540]+bytes(4)+data[1544:]
         used.update(ids)
         keys.append(struct.pack('<QI',int(name[2:-4],16),len(data))+data)
     # The device must have an equivalent shader profile; the path tag is local.
     profile=(folder/'profile.bin').read_bytes()
-    raw=struct.pack('<III',175,len(used),len(keys))+profile[:38]+bytes(64)+profile[102:]
+    raw=struct.pack('<III',176,len(used),len(keys))+profile[:38]+bytes(64)+profile[102:]
     raw+=b''.join(stages[k] for k in sorted(used))+b''.join(keys)
     print('stages',len(used),'keys',len(keys),'compute',sum(len(x)==28 for x in keys))
     return base64.b64encode(zlib.compress(raw,9))

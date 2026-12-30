@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "shader_recompiler/frontend/decode.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +24,8 @@ static vector<GcnInst> dictionary;
 static unordered_map<string,u32> indices;
 static unordered_map<u64,bool> seen;
 static vector<u32> rows;
+static unordered_map<u64,unsigned> wanted;
+static size_t reserved_words=0;
 static u32 count137=0;
 static void add(const char* p,size_t size) {
     if(size<40 || word(p)!=0xbeeb03ff) return;
@@ -34,11 +37,18 @@ static void add(const char* p,size_t size) {
        word(p+bytes-4)!=0xbf810000) return;
     u64 id; memcpy(&id,p+off+16,8);
     if (!id || seen.contains(id) || count137>=32768 || rows.size()>12000000) return;
+    auto target=wanted.find(id);
+    if(target!=wanted.end() && target->second!=(flags&255))return;
+    // Reserve space for late regional shaders. The ordinary decoder can
+    // consume code-only rows after the instruction dictionary fills up.
+    if(target==wanted.end() && (rows.size()+bytes/2+4+reserved_words>12000000 ||
+       count137+wanted.size()>=32768))return;
     vector<u32> code(bytes/4+8);
     memcpy(code.data(),p,bytes);
     GcnCodeSlice slice(code.data(),code.data()+bytes/4);
     GcnDecodeContext ctx{};
     vector<u32> stream;
+    bool raw=false;
     while(!slice.atEnd()) {
         auto start=slice.position();
         auto inst=ctx.decodeInstruction(slice);
@@ -46,10 +56,20 @@ static void add(const char* p,size_t size) {
         if(len<1 || len>4 || slice.position()>code.data()+bytes/4 ||
            inst.src_count>GcnMaxSrcCount || inst.dst_count>GcnMaxDstCount) return;
         string key(reinterpret_cast<const char*>(start),len*4);
-        if(dictionary.size()>=300000) return;
+        if(dictionary.size()>=300000) {
+            if(target==wanted.end())return;
+            raw=true;
+            continue;
+        }
         auto [it,fresh]=indices.try_emplace(key,u32(dictionary.size()));
         if(fresh) dictionary.push_back(inst);
         stream.push_back(it->second);
+    }
+    if(raw)stream.assign(1,0xffffffffu); // Catalog::Read rejects this and falls back to decoding.
+    if(rows.size()+4+bytes/4+stream.size()>12000000)return;
+    if(target!=wanted.end()){
+        wanted.erase(target);
+        reserved_words=min<size_t>(6000000,wanted.size()*4096);
     }
     seen.emplace(id,true);
     rows.insert(rows.end(),{u32(id),u32(id>>32),bytes/4,u32(stream.size())});
@@ -86,8 +106,21 @@ int main(int argc,char** argv) try {
     }
     const auto dir=child(child(child(argv[1],"exec"),"wad"),"orbis_le");
     vector<fs::path> files;
-    for(auto& e:fs::directory_iterator(dir))
-        if(lower(e.path()).ends_with(".wad") && e.is_regular_file()) files.push_back(e.path());
+    if(!starter) {
+        if(const char* path=getenv("GOW176_TARGETS")) {
+            ifstream input(path);
+            u64 hash;unsigned kind;
+            while(input>>hash>>kind) wanted.emplace(hash,kind);
+            if(!input.eof() || wanted.size()>4096)return 2;
+            reserved_words=min<size_t>(6000000,wanted.size()*4096);
+        }
+        for(auto& e:fs::recursive_directory_iterator(dir))
+            if(!e.is_symlink() && e.is_regular_file() && lower(e.path()).ends_with(".wad"))
+                files.push_back(e.path());
+    } else {
+        for(auto& e:fs::directory_iterator(dir))
+            if(lower(e.path()).ends_with(".wad") && e.is_regular_file())files.push_back(e.path());
+    }
     sort(files.begin(),files.end(),[](auto& a,auto& b){
         auto rank=[](auto& p){auto s=lower(p);return s=="r_perm.wad"?0:s=="r_system.wad"?1:2;};
         return pair(rank(a),a)<pair(rank(b),b);
@@ -95,6 +128,7 @@ int main(int argc,char** argv) try {
     constexpr size_t step=8<<20,overlap=262144+28;
     vector<char> buf(step+overlap);
     unsigned scanned=0;
+    const char* cancel=starter?nullptr:getenv("GOW111_CANCEL");
     for(auto& f:files) {
         if(starter && lower(f)!="r_perm.wad" && lower(f)!="r_system.wad") continue;
         ifstream in(f,ios::binary);
@@ -104,6 +138,7 @@ int main(int argc,char** argv) try {
         for(;;){
             if(starter && (blocks++>=8 || count137>=4096 || rows.size()>2000000 ||
                            dictionary.size()>starter_limit)) break;
+            if(cancel && access(cancel,F_OK)==0)return 80;
             in.read(buf.data()+keep,buf.size()-keep);
             size_t got=keep+in.gcount(), end=got==buf.size()?step:got;
             auto p=buf.data();

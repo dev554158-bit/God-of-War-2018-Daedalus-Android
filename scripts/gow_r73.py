@@ -99,7 +99,7 @@ def begin(home, legacy, action, title=TITLE):
     incoming = os.getenv('GOW174_INCOMING')
     if incoming and not any(donor.glob('*.key')):
         donor = Path(incoming)
-    cold175 = (not incoming and not prior and title == TITLE and
+    cold175 = (not any(donor.glob("*.key")) and not incoming and not prior and title == TITLE and
                action == 'precompile' and os.getenv('GOW175_MODEL'))
     if not any(donor.glob('*.key')) and not cold175:
         # Let the standard cache seed from compatible buckets or compile the
@@ -257,8 +257,18 @@ def main():
                 source=Path(game)
                 for part in ('exec','wad','orbis_le'):
                     source=next(x for x in source.iterdir() if x.name.lower()==part)
-                stamps=sorted((f.name,st.st_size,st.st_mtime_ns) for f in source.iterdir()
-                              if f.suffix.lower()=='.wad' and (st:=f.stat()))
+                stamps=sorted((str(f.relative_to(source)),st.st_size,st.st_mtime_ns) for f in source.rglob('*')
+                              if f.suffix.lower()=='.wad' and not f.is_symlink() and f.is_file() and (st:=f.stat()))
+                env=os.environ.copy()
+                env.pop('GOW176_TARGETS',None)
+                if title==TITLE and sfo.get('APP_VER') in ('01.35','1.35') and Path(__file__).with_name('gow175_model.py').exists():
+                    from pipelines174 import learned176
+                    _,stages,_=learned176()
+                    kinds={seed:{0:65,1:69,6:81}[row[56]] for seed,row in stages.values()}
+                    targets=''.join(f'{seed} {kind}\n' for seed,kind in sorted(kinds.items()))
+                    atomic(folder/'wanted176',targets)
+                    env['GOW176_TARGETS']=str(folder/'wanted176')
+                    stamps.append(targets)
                 tag=hashlib.sha256(json.dumps(stamps).encode()).hexdigest()
                 meta=folder/'sources'
                 if data.is_file() and manifest.is_file() and meta.is_file():
@@ -268,7 +278,7 @@ def main():
                             atomic(Path(marker),str(data))
                         print(int(fields[2]))
                         return
-                n=int(subprocess.check_output([helper,game,str(data)],text=True))
+                n=int(subprocess.check_output([helper,game,str(data)],text=True,env=env))
                 if not 0<n<=32768:
                     raise ValueError('invalid WAD count')
                 sha=digest(data)

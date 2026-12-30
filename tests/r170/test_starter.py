@@ -54,3 +54,40 @@ class Starter(unittest.TestCase):
                 self.assertEqual(len(blob),pos+4*words)
                 self.assertEqual(struct.unpack_from('<QII',blob,pos),(44,5,4))
                 self.assertEqual(blob[pos+16:pos+36],raw[:20])
+
+class Regional176(unittest.TestCase):
+    def test_unseen_nested_shader_and_full_dictionary(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            wad=base/'game/EXEC/Wad/ORBIS_LE'
+            region=wad/'region'/'new'
+            region.mkdir(parents=True)
+            tool=base/'reader'
+            # Lower only the dictionary threshold to exercise the actual overflow path.
+            src=base/'tools/android/bionic'
+            src.mkdir(parents=True)
+            (base/'gpu').symlink_to(root/'gpu',target_is_directory=True)
+            text=(root/'tools/android/bionic/wad137.cpp').read_text()
+            (src/'wad137.cpp').write_text(text.replace('dictionary.size()>=300000','dictionary.size()>=1'))
+            subprocess.run(['python3',root/'tools/android/bionic/build_wad137.py',
+                            shutil.which('g++'),tool],cwd=base,check=True)
+            def shader(kind,seed):
+                return struct.pack('<IIII8sIIQI',0xbeeb03ff,1,0xbf810000,0,
+                                   b'OrbShdr\x07',12*256+kind,0,seed,0)
+            (wad/'R_Perm.wad').write_bytes(shader(65,222))
+            (region/'Unseen.WAD').write_bytes(shader(65,123)+shader(69,123))
+            target=base/'wanted'
+            target.write_text('123 69\n')
+            env=dict(os.environ,GOW176_TARGETS=str(target))
+            out=base/'catalog'
+            cmd=[tool,base/'game',out]
+            subprocess.run(cmd,env=env,check=True)
+            data=out.read_bytes()
+            _,width,n,items,_=struct.unpack_from('<5I',data)
+            self.assertEqual(n,1)
+            self.assertEqual(struct.unpack_from('<QII',data,20+items*width),(123,3,1))
+            self.assertEqual(data[-4:],b'\xff'*4)
+            cancelled=subprocess.run(cmd,env=dict(env,GOW111_CANCEL=str(target)))
+            self.assertEqual(cancelled.returncode,80)
+            self.assertEqual(data,out.read_bytes())

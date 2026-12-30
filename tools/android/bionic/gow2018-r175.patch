@@ -58,17 +58,18 @@ diff --git a/gpu/shadps4/shader_recompiler/ir/passes/flatten_extended_userdata_p
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
-@@ -1,6 +1,9 @@
+@@ -1,6 +1,10 @@
  // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
  // SPDX-License-Identifier: GPL-2.0-or-later
  
++#include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
 +#include "common/hash.h"
 +#include "shader_recompiler/recompiler.h"
 +#include "shader_recompiler/backend/spirv/emit_spirv.h"
  #include "gow123_feedback.h"
  #include "gow109_recipes.h"
  #include "gow166_plan.h"
-@@ -53,7 +56,9 @@
+@@ -53,7 +57,9 @@
  
  #include "gow59_vertex.h"
  
@@ -78,7 +79,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
  
  namespace PipelineBinaryCache {
  bool ValidKey(const Key& key) {
-@@ -1042,6 +1047,8 @@
+@@ -1042,6 +1048,8 @@
          std::fprintf(stderr,"GOW137 cold host=%u guest=0\n",hostCount137);
          return {hostCount137, hostCount137, true, true};
      };

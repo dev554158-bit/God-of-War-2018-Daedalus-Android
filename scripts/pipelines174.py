@@ -276,43 +276,61 @@ def migrate(owner, target):
     return True
 
 
-def prepare175(root,title,version,wad):
-    if title!=TITLE or version not in ('01.35','1.35') or not wad.is_file():
-        return
-    if (root/'incoming174'/title/'selected').exists() or any(recipes(root,title).glob('*.key')):
-        return
+def learned176():
     import base64, zlib
     from gow175_model import TABLE, SHA256
     raw=zlib.decompress(base64.b64decode(TABLE,validate=True))
     need(hashlib.sha256(raw).hexdigest()==SHA256,'learned state integrity')
     magic,n,count=struct.unpack_from('<III',raw)
-    need(magic==175 and 0<n<=4096 and 0<count<=4096,'model')
-    known=set(catalog(wad))
+    need(magic==176 and 0<n<=4096 and 0<count<=4096,'model')
     offset=156
-    hit=set()
+    stages={}
     for _ in range(n):
         key,seed,_,_,perm,words=struct.unpack_from('<QQQQII',raw,offset)
-        need(key==stage_id(seed,perm) and 16<=words<=65536,'stage')
-        if seed in known:
-            hit.add(key)
-        offset+=332+4*words
-    complete=0
+        need(key==stage_id(seed,perm) and 16<=words<=65536 and key not in stages,'stage')
+        end=offset+332+4*words
+        stages[key]=(seed,raw[offset:end])
+        offset=end
+    keys={}
     for _ in range(count):
-        _,size=struct.unpack_from('<QI',raw,offset)
-        need(size in (16,1612),'key')
+        name,size=struct.unpack_from('<QI',raw,offset)
+        need(size in (16,1604,1612),'key')
         ids=set(struct.unpack_from('<Q' if size==16 else '<6Q',raw,offset+20))-{0}
-        if ids and ids<=hit:
-            complete+=1
-        offset+=12+size
+        filename=('c' if size==16 else 'g')+f'_0x{name:016x}.key'
+        need(ids and all(k in stages for k in ids) and filename not in keys,'dependency')
+        end=offset+12+size
+        keys[filename]=(ids,raw[offset:end])
+        offset=end
     need(offset==len(raw),'model extent')
-    if not complete:
+    return raw[12:156],stages,keys
+
+
+def prepare175(root,title,version,wad):
+    if title!=TITLE or version not in ('01.35','1.35') or not wad.is_file():
         return
-    path=wad.parent/('state175-'+SHA256)
-    if not path.is_file() or digest(path)!=SHA256:
+    if (root/'incoming174'/title/'selected').exists():
+        return
+    profile,stages,keys=learned176()
+    known=set(catalog(wad))
+    hit={k for k,(seed,_) in stages.items() if seed in known}
+    selected=[]
+    used=set()
+    for ids,record in keys.values():
+        if ids<=hit:
+            used.update(ids)
+            selected.append(record)
+    if not selected:
+        return
+    raw=struct.pack('<III',176,len(used),len(selected))+profile
+    raw+=b''.join(stages[k][1] for k in sorted(used))+b''.join(selected)
+    # The selected subset changes when WADs are added or removed.
+    sha=hashlib.sha256(raw).hexdigest()
+    path=wad.parent/('state176-'+sha)
+    if not path.is_file() or digest(path)!=sha:
         with tempfile.NamedTemporaryFile(dir=wad.parent,delete=False) as f:
             f.write(raw)
         Path(f.name).replace(path)
-    print('GOW175 candidate keys',complete,file=sys.stderr)
+    print('GOW176 candidate keys',len(selected),'stages',len(used),file=sys.stderr)
     return path
 
 

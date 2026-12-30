@@ -33,13 +33,18 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
         std::string(Common::ElfInfo::Instance().GameSerial())!="CUSA07408") return false;
     const auto dest=std::filesystem::path(root)/"cache"/"CUSA07408";
     std::error_code ec;
-    bool shell=false, has_profile=false;
+    bool shell=false, has_profile=false, existing=false;
     if (std::filesystem::exists(dest,ec)) {
         if (std::filesystem::is_symlink(dest,ec) || ec) return false;
         for(std::filesystem::directory_iterator it(dest,ec),end; !ec && it!=end; it.increment(ec)) {
             if(it->is_symlink(ec) || ec) return false;
             shell=true;
             if(it->path().filename()=="driver-v1" && it->is_directory(ec)) continue;
+            const auto ext=it->path().extension();
+            if((ext==".meta"||ext==".spv"||ext==".key") && it->is_regular_file(ec)) {
+                existing=true;
+                continue;
+            }
             if(it->path().filename()!="profile.bin" || !it->is_regular_file(ec) ||
                it->file_size(ec)!=sizeof(profile) || ec) return false;
             Shader::Profile saved{};
@@ -48,11 +53,11 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
             has_profile=true;
         }
     }
-    if (ec) return false;
+    if (ec || (existing && !has_profile)) return false;
     std::ifstream in(model,std::ios::binary);
     u32 magic{},stages{},keys{};
     Shader::Profile src{};
-    if (!Read(in,magic)||magic!=175||!Read(in,stages)||!Read(in,keys)||
+    if (!Read(in,magic)||magic!=176||!Read(in,stages)||!Read(in,keys)||
         stages>4096||keys>4096||!Read(in,src)||sizeof(src)!=144||
         sizeof(Shader::RuntimeInfo)!=280||sizeof(Shader::Backend::Bindings)!=12) return false;
     src.gow_cache_identity=profile.gow_cache_identity;
@@ -68,6 +73,7 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
     const auto* cancel=std::getenv("GOW111_CANCEL");
     auto cancelled=[&]{return cancel && std::filesystem::exists(cancel,ec);};
     std::unordered_map<u64,bool> ready;
+    std::unordered_map<u64,Shader::HwFragmentRuntimeInfo> fragments;
     u32 eligible=0,compiled=0,published=0;
     for(u32 i=0;i<stages;++i) {
         if(cancelled()) return false;
@@ -79,8 +85,32 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
             row.permutation>65535||HashCombine(row.seed,u64(row.permutation))!=row.key) return false;
         std::vector<u32> flat(row.words);
         if(!in.read(reinterpret_cast<char*>(flat.data()),row.words*4))return false;
+        if(rt.hw_stage==Shader::HwStage::Fragment)fragments.emplace(row.key,rt.hw.fs);
+        const auto binary=fmt::format("{:#018x}_{}.spv",row.seed,row.permutation);
+        const auto metadata=fmt::format("{:#018x}.meta",row.key);
+        // A donor may already contain this permutation. Never replace it or
+        // use it for a different specialization, even if the filename matches.
+        if(existing && (std::filesystem::exists(dest/binary,ec) ||
+                        std::filesystem::exists(dest/metadata,ec))) {
+            std::ifstream prior(dest/metadata,std::ios::binary);
+            u32 ver{},abi{};u64 id{},perm{};
+            Shader::Backend::Bindings old{};
+            Shader::RuntimeInfo state{};
+            if(!Read(prior,ver)||ver!=Serialization::ShaderMetaVersion||
+               !Read(prior,abi)||abi!=Serialization::GowShaderVersion()||
+               !Read(prior,id)||id!=row.key||!Read(prior,perm)||perm!=row.permutation||
+               !Read(prior,old)||old!=start||!Read(prior,state)||
+               std::memcmp(&state,&rt,sizeof(rt)))continue;
+            const auto size=std::filesystem::file_size(dest/binary,ec);
+            if(ec||!size||size>(16u<<20)||size%4)continue;
+            std::vector<u8> previous(size);
+            std::ifstream file(dest/binary,std::ios::binary);
+            if(file.read(reinterpret_cast<char*>(previous.data()),size) &&
+               XXH3_64bits(previous.data(),size)==row.output_digest)ready[row.key]=true;
+            continue;
+        }
         auto code=Shader::Wad137::Code175(row.seed);
-        if(code.empty() || XXH3_64bits(code.data(),code.size_bytes())!=row.code_digest)continue;
+        if(code.empty() || (row.code_digest && XXH3_64bits(code.data(),code.size_bytes())!=row.code_digest))continue;
         ++eligible;
         if(rt.hw_stage==Shader::HwStage::Vertex && rt.hw.vs.motion_vectors)continue;
         Shader::ShaderParams params{std::span<const u32,16>(flat.data(),16),code,row.seed};
@@ -105,15 +135,15 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
         spec.Serialize(ar);
         info.Serialize(ar);
         auto bytes=ar.TakeOff();
-        if(!Publish(scratch/fmt::format("{:#018x}_{}.spv",row.seed,row.permutation),spv.data(),spv.size()*4)||
-           !Publish(scratch/fmt::format("{:#018x}.meta",row.key),bytes.data(),bytes.size()))return false;
+        if(!Publish(scratch/binary,spv.data(),spv.size()*4)||
+           !Publish(scratch/metadata,bytes.data(),bytes.size()))return false;
         ready[row.key]=true;
     }
     for(u32 i=0;i<keys;++i) {
         if(cancelled()) return false;
         u64 name{};
         u32 len{};
-        if(!Read(in,name)||!Read(in,len)||(len!=16 && len!=1612))return false;
+        if(!Read(in,name)||!Read(in,len)||(len!=16 && len!=1604 && len!=1612))return false;
         std::vector<u8> data(len);
         if(!in.read(reinterpret_cast<char*>(data.data()),len))return false;
         const bool compute=len==16;
@@ -124,11 +154,34 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
             if(id&&!ready.contains(id))ok=false;
         }
         if(!ok) continue;
-        if(!Publish(scratch/fmt::format("{}_{:#018x}.key",compute?'c':'g',name),
+        const auto filename=fmt::format("{}_{:#018x}.key",compute?'c':'g',name);
+        if(existing && std::filesystem::exists(dest/filename,ec))continue;
+        if(len==1604) {
+            // Recreate RectList/QuadList support exactly as the graphics pipeline does.
+            using namespace Shader::Backend::SPIRV;
+            u64 fs{},expected{};
+            std::memcpy(&fs,data.data()+8,8);
+            std::memcpy(&expected,data.data()+1584,8);
+            if(fs && !fragments.contains(fs))continue;
+            const auto inputs=fs?fragments.at(fs):Shader::HwFragmentRuntimeInfo{};
+            const auto primitive=data[352]&31;
+            if((primitive!=17 && primitive!=19)||inputs.num_inputs>32)continue;
+            const auto type=primitive==17?AuxShaderType::RectListTCS:AuxShaderType::QuadListTCS;
+            Serialization::Archive ar;
+            Serialization::Writer writer{ar};
+            writer.Write(EmitAuxilaryTessShader(type,inputs));
+            writer.Write(EmitAuxilaryTessShader(AuxShaderType::PassthroughTES,inputs));
+            auto support=ar.TakeOff();
+            if(XXH3_64bits(support.data(),support.size())!=expected)continue;
+            data.erase(data.begin()+1584,data.begin()+1592);
+            data.insert(data.begin()+1584,support.begin(),support.end());
+            len=data.size();
+        }
+        if(!Publish(scratch/filename,
                     data.data(),len))return false;
         ++published;
     }
-    std::fprintf(stderr,"GOW175 WAD=%u emitted=%u exact=%zu keys=%u/%u\n",
+    std::fprintf(stderr,"GOW176 WAD=%u emitted=%u exactIncludingReuse=%zu newKeys=%u/%u\n",
                  eligible,compiled,ready.size(),published,keys);
     if(!published||cancelled()||!Publish(scratch/"profile.bin",&profile,sizeof(profile)))return false;
     if(shell) {
