@@ -84,7 +84,7 @@ static void capture(std::string path) {
     Gow57::prepare(code,id);
     auto info=profile(id);
     if (info) assert(code.size()==info->words-7*(info->middle?207:87));
-    else assert(code.size()==lookup(id)->words-(lookup(id)->slots==80?796:956));
+    else assert(code.size()==lookup(id)->words-(10*lookup(id)->slots-4));
     const auto saved=code;
     assert(!prune(code,id) && !lower(code,id) && code==saved);
     std::vector<bool> labels(code.at(3));

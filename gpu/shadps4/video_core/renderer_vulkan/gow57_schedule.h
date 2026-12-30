@@ -10,6 +10,7 @@
 #include <cstring>
 #include "gow161_gpu.h"
 #include "gow162_gpu.h"
+#include "gow163_gpu.h"
 namespace Gow57 {
 using W=uint32_t;
 inline bool movable(W op,W mode) {
@@ -693,6 +694,7 @@ inline bool experimental115() {
     return allow;
 }
 inline bool candidate(uint64_t id) {
+    if (::Vulkan::Gow163::candidate(id)) return true;
     if (::Vulkan::Gow162::profile(id) || ::Vulkan::Gow162::lookup(id)) return true;
     if (enabled() && experimental115()) for (const auto& row:schedules111) if (row.shader==id) return true;
     if(enabled() && (fixed110(id) || material102(id))) return true;
@@ -767,5 +769,6 @@ inline void prepare(std::vector<W>& code,uint64_t id) {
     }
     ::Vulkan::Gow161::prepare(code,id);
     ::Vulkan::Gow162::prepare(code,id);
+    ::Vulkan::Gow163::prepare(code,id);
 }
 }

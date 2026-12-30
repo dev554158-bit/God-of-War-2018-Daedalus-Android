@@ -90,6 +90,7 @@ struct Lookup {
     W header, slots;
 };
 inline constexpr Lookup lookups[]{
+    {0x24ea4a07,16893,0x7a9f10206c6038bfull,0x7a9f10206c6038bfull,103,76},
     {0x5aaf6262,21530,0x74966feb0ec7ac26ull,0xce6b930edf0236e6ull,115,96},
     {0x0bbbebd2,23075,0x700bb2fc079879bfull,0x700bb2fc079879bfull,119,96},
     {0xafdbc1fc,18921,0x14d076a69469307cull,0x14d076a69469307cull,118,80},
