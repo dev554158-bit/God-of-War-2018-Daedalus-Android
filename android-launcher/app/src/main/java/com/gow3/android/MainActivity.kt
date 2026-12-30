@@ -248,10 +248,14 @@ class MainActivity : ComponentActivity() {
                 val process = builder.start()
                 precompileProcess = process
                 check(!closing)
+                var pending181 = false
                 logFile.bufferedWriter(Charsets.UTF_8).use { output ->
                     process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
                         val portuguese=resources.configuration.locales[0].language=="pt"
                         lines.forEach { line ->
+                            if (line.startsWith("GOW181 optional save failed") ||
+                                line.startsWith("GOW181 optional stop") ||
+                                line.startsWith("GOW181 mandatory checkpoint=0")) pending181 = true
                             output.write(line)
                             output.newLine()
                             if (line.startsWith("GOW111 offline ")) {
@@ -273,7 +277,12 @@ class MainActivity : ComponentActivity() {
                 precompileProcess = null
                 val pt = resources.configuration.locales[0].language == "pt"
                 val message = when (exit) {
-                    0, 5 -> readPipelinePrecompileResult(resultFile, exit).ifEmpty {
+                    0, 5 -> readPipelinePrecompileResult(resultFile, exit).let { report ->
+                        if (exit == 0 && pending181 && report.isNotEmpty()) {
+                            if (pt) "Cache principal salvo. Parte das previsões ficou pendente."
+                            else "Main cache saved. Some predictions are still pending."
+                        } else report
+                    }.ifEmpty {
                         if (pt) "Sem relatório válido. Verifique o log de cache."
                         else "Missing or invalid cache report. Check the cache log."
                     }
@@ -440,7 +449,22 @@ class MainActivity : ComponentActivity() {
                 val process = builder.start()
                 child = process
                 val report = process.inputStream.bufferedReader().use { it.readText().trim().takeLast(220) }
-                check(process.waitFor() == 0) { report.substringAfterLast('\n') }
+                check(process.waitFor() == 0) {
+                    val reason = report.substringAfterLast('\n')
+                    when {
+                        reason.contains("game version ") -> {
+                            val pair = reason.substringAfter("game version ")
+                            if (pt) "Versões incompatíveis ($pair)." else "Incompatible versions ($pair)."
+                        }
+                        reason.contains("missing recipes174.json") ->
+                            if (pt) "ZIP sem manifesto. Exporte pelo menu de pipelines."
+                            else "Missing manifest. Export from the pipeline menu."
+                        reason.contains("checksum") ->
+                            if (pt) "O conteúdo do ZIP não confere com o manifesto."
+                            else "ZIP contents do not match the manifest."
+                        else -> reason
+                    }
+                }
                 if (!importing) checkNotNull(contentResolver.openOutputStream(uri,"wt")).use { out ->
                     archive.inputStream().use { it.copyTo(out) }
                 }

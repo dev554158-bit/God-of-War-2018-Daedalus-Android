@@ -47,7 +47,7 @@ def slot(root, title=TITLE):
     if len(files) != 1:
         raise ValueError('missing or ambiguous primary cache')
     f = files[0]
-    if f.is_symlink() or not 80 < f.stat().st_size <= 48 + (128 << 20):
+    if f.is_symlink() or not 80 < f.stat().st_size <= 48 + (256 << 20):
         raise ValueError('invalid slot size')
     with f.open('rb') as inp:
         magic, vendor, device, driver, uuid, size, _ = struct.unpack('<4I16sQQ', inp.read(48))
@@ -121,6 +121,11 @@ def begin(home, legacy, action, title=TITLE):
         if digest(dst) != slot(prior, title)['sha']:
             raise ValueError('offline primary changed')
         atomic(dest/'seed137', 'verified')
+    # Keep gameplay bytes separate from verified generations. Pass only
+    # a private path. Native checks the device, driver, UUID and profile.
+    if os.getenv('GOW137_INCREMENTAL')=='1' and not cold175 and donor==recipes(prior or legacy,title):
+        if (donor/'driver-v1').is_dir() and not (donor/'driver-v1').is_symlink():
+            atomic(dest/'played181',str(donor/'driver-v1'))
     if cold175:
         atomic(dest/'cold175','pending')
         if (donor/'profile.bin').is_file() and not (donor/'profile.bin').is_symlink():

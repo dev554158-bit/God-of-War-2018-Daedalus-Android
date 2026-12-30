@@ -8,6 +8,7 @@
 #include <fstream>
 // Configure Vulkan C and C++ headers together before the first Vulkan include.
 #include "vk_common.h"
+#include "gow181_incremental.h"
 
 namespace Gow123 {
 inline const char* Root() {
@@ -48,7 +49,8 @@ auto CreatePipeline(const Info& info, const char* kind, Create create) {
     chain.pPipelineCreationFeedback = &feedback;
     ci.pNext = &chain;
     const auto start = std::chrono::steady_clock::now();
-    auto result = create(ci);
+    auto result = Gow181::Missing(ci,vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT,
+        static_cast<vk::Result>(VK_PIPELINE_COMPILE_REQUIRED),create,[&]{feedback={};});
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count();
     const bool ok = static_cast<int>(result.result) == VK_SUCCESS;

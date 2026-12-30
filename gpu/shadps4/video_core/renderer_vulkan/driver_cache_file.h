@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace Vulkan::DriverCacheFile {
-constexpr std::size_t MaxBytes = 128u << 20;
+constexpr std::size_t MaxBytes = 256u << 20;
 struct Identity {
     std::uint32_t vendor{}, device{}, driver{};
     std::array<std::uint8_t, 16> uuid{};
@@ -69,7 +69,7 @@ inline std::vector<std::uint8_t> Load(const std::filesystem::path& path, const I
     if (!file) return {};
     const auto size = file.tellg();
     if (size < 80 || size > std::streamoff(MaxBytes + 48)) return {};
-    // Keep only one payload live, even for a full 128 MiB cache.
+    // Keep only one payload live, even for a full 256 MiB cache.
     std::array<std::uint8_t,48> header{};
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size) - header.size());
     file.seekg(0);
@@ -78,8 +78,24 @@ inline std::vector<std::uint8_t> Load(const std::filesystem::path& path, const I
         !Validate(header,bytes,id)) return {};
     return bytes;
 }
+// Verify the closed temporary file before replacing a good checkpoint.
+// Compare in chunks instead of allocating another complete Vulkan cache.
+inline bool Matches181(const std::filesystem::path& path, std::span<const std::uint8_t> data,
+                       const Identity& id) {
+    auto header=Header(data,id);
+    if (header.empty()) return false;
+    std::ifstream file(path,std::ios::binary);
+    std::array<char,16384> buf{};
+    if (!file.read(buf.data(),48) || std::memcmp(buf.data(),header.data(),48)) return false;
+    while (!data.empty()) {
+        const auto n=data.size()<buf.size()?data.size():buf.size();
+        if (!file.read(buf.data(),n) || std::memcmp(buf.data(),data.data(),n)) return false;
+        data=data.subspan(n);
+    }
+    return file.peek()==std::char_traits<char>::eof() && !file.bad();
+}
 inline bool Save(const std::filesystem::path& path, std::span<const std::uint8_t> data,
-                 const Identity& id) {
+                 const Identity& id, bool verify181=false) {
     const auto bytes = Header(data, id);
     if (bytes.empty()) return false;
     std::error_code error;
@@ -90,7 +106,20 @@ inline bool Save(const std::filesystem::path& path, std::span<const std::uint8_t
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         if (!file.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size())) ||
             !file.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size())) ||
-            !(file.flush())) return false;
+            !(file.flush())) {
+            file.close();
+            std::filesystem::remove(temporary,error);
+            return false;
+        }
+        file.close();
+        if (!file) {
+            std::filesystem::remove(temporary,error);
+            return false;
+        }
+    }
+    if (verify181 && !Matches181(temporary,data,id)) {
+        std::filesystem::remove(temporary,error);
+        return false;
     }
     std::filesystem::rename(temporary, path, error);
     if (error) { std::error_code ignored; std::filesystem::remove(temporary, ignored); }
