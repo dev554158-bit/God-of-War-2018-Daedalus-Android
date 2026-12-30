@@ -111,14 +111,16 @@ static void exact(){
     }
     assert(broad==64 && exactHits==16);
 }
-enum class MemoryType {HostUncached,Other};
+enum class MemoryType {HostUncached,DeviceLocal,Other};
+namespace Gow197 {bool compact=false; bool Compact(){return compact;}}
 namespace Gow118 {bool enabled(){return true;}atomic<bool> trim{};}
 struct Buffer {u64 size;u64 SizeBytes()const{return size;}};
 struct LargeBuffer{Buffer* buffer;u64 last_used_frame,tick;bool held;};
 constexpr u64 MiB=1<<20,BLOCK_SIZE=16*MiB;
 u64 RoundAllocationSize(u64 n){return n;}
 LargeBuffer* choose(vector<LargeBuffer>& cache,bool pressure156=true,bool deferred=false,
-                    MemoryType type=MemoryType::HostUncached){
+                    MemoryType type=MemoryType::HostUncached,bool low=false){
+    struct {bool active;} pressure197{low};
     const u64 size=32*MiB,frame=500;bool reclaim138=true;
     struct {bool IsFree(u64 t){return t<10;}} scheduler;
 #include "borrow.inc"
@@ -128,6 +130,12 @@ void staging(){
     Buffer cold{64*MiB},small{36*MiB},huge{65*MiB};
     vector<LargeBuffer> c{{&cold,0,2,true},{&cold,490,1,false},{&cold,0,11,false},{&huge,0,1,false}};
     assert(!choose(c));
+    assert(choose(c,false,false,MemoryType::HostUncached,true)==&c[1]);
+    assert(!choose(c,false,true,MemoryType::HostUncached,true));
+    Gow197::compact=true;
+    assert(choose(c,false,false,MemoryType::DeviceLocal)==&c[1]);
+    assert(!choose(c,false,true,MemoryType::DeviceLocal));
+    Gow197::compact=false;
     c.push_back({&cold,0,9,false});
     assert(choose(c)==&c.back()&&!choose(c,false)&&!choose(c,true,true)&&!choose(c,true,false,MemoryType::Other));
     c.push_back({&small,499,2,false});

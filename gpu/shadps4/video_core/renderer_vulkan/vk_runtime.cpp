@@ -14,6 +14,7 @@
 #include "video_core/texture_cache/image.h"
 
 #include <vulkan/vulkan_format_traits.hpp>
+#include "gow197_memory.h"
 
 namespace Vulkan {
 
@@ -415,8 +416,7 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
-void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
-                                  const VideoCore::Buffer* buffer, u64 offset) {
+void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst) {
     const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
     const u32 num_layers = std::min(src->info.resources.layers, dst->info.resources.layers);
     ASSERT(src->info.resources.layers == dst->info.resources.layers && num_mips == 1);
@@ -424,6 +424,27 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
     SetBackingSamples(dst, dst->info.num_samples, false);
     SetBackingSamples(src, src->info.num_samples);
 
+    // Both copies use the source extent. Cover both format footprints and
+    // align the next pool suballocation for storage-buffer descriptors.
+    const auto footprint = [&](vk::Format format) {
+        const auto block = vk::blockExtent(format);
+        const auto& size = src->info.size;
+        return Gow197::Packed(size.width, size.height, size.depth, num_layers,
+                              block[0], block[1], vk::blockSize(format));
+    };
+    const u64 copy_size = std::max(footprint(src->info.pixel_format),
+                                   footprint(dst->info.pixel_format));
+    const u64 alignment = std::max<u64>(256, instance.StorageMinAlignment());
+    const auto bytes = (copy_size + alignment - 1) & ~(alignment - 1);
+    const auto ref = staging_pool.Request(bytes, VideoCore::MemoryType::DeviceLocal, alignment);
+    if (Gow197::Compact()) {
+        static thread_local u64 copies{};
+        if ((++copies & 1023u) == 1)
+            std::fprintf(stderr, "GOW197 depthCopy count=%llu bytes=%llu layers=%u\n",
+                         (unsigned long long)copies, (unsigned long long)bytes, num_layers);
+    }
+    const auto* buffer = ref.buffer;
+    const u64 offset = ref.offset;
     vk::BufferImageCopy buffer_copy = {
         .bufferOffset = offset,
         .bufferRowLength = 0,
@@ -437,7 +458,6 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
         .imageOffset = {0, 0, 0},
         .imageExtent = {src->info.size.width, src->info.size.height, src->info.size.depth},
     };
-    const auto copy_size = BufferImageCopySize(buffer_copy, src->info.pixel_format);
 
     scheduler.EndRendering();
 
@@ -538,10 +558,7 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
             CopyImage(src, dst);
         } else {
             // Perform depth from/to color copy using the intermediate copy buffer.
-            static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
-            const auto copy_ref =
-                staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal);
-            CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);
+            CopyImageWithBuffer(src, dst);
         }
     } else if (src->info.num_samples == 1 && dst->info.num_samples > 1 &&
                dst->info.props.is_depth) {

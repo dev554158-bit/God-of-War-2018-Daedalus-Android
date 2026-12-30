@@ -3,6 +3,7 @@
 #include <sys/mman.h>
 #include "gow138_wait.h"
 #include "gow116_memory.h"
+#include "gow197_memory.h"
 #include "gow138_ram.h"
 #include "gow125_copy.h"
 using namespace std;
@@ -161,6 +162,7 @@ struct StagingBufferPool {
     array<vector<LargeBuffer>,3> large_caches{};
     struct {bool IsFree(u64 tick){return tick<10;}} scheduler;
     u64 frame{},trimmed{},cold_reuses146{},accelerated156{},keep_blocks=32;
+    Gow197::Pressure pressure197;
     unsigned highSamples156{};
     bool reclaim138{},pressure156{};
     void TrimPressure155(u64){abort();}
@@ -172,6 +174,7 @@ struct StagingBufferPool {
 #include "cache.inc"
 static u64 pressure(){
     StagingBufferPool p;
+    p.pressure197.next=~u64{0}; // Isolate the original GPU-only policy.
     StagingBufferPool::Buffer ready{1},busy{40};
     auto& ring=p.rings[0];auto& cache=p.large_caches[0];
     ring.blocks.assign(39,{&ready,0});

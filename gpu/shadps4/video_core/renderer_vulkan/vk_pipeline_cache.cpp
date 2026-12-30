@@ -351,8 +351,11 @@ struct PipelineCache::DriverCacheState {
         for (size_t index = 0; index < caches.size(); ++index) {
             const auto bytes = DriverCacheFile::Capture([&](size_t* count, void* dst) {
                 return api.vkGetPipelineCacheData(device, caches[index], count, dst);
-            });
-            if (bytes.empty()) continue;
+            }, std::getenv("GOW3_ANDROID_PORT") && !std::getenv("GOW3_PRECOMPILE_ONLY"));
+            if (bytes.empty()) {
+                if (!index) return false; // keep the generation pending, skip worker copies
+                continue;
+            }
             const auto size = bytes.size();
             const u64 hash = DriverCacheFile::Checksum(bytes);
             if (saved_hashes[index] == hash && DriverCacheFile::Matches181(File(index),bytes,identity)) {

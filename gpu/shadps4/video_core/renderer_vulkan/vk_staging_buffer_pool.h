@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "common/types.h"
+#include "gow197_memory.h"
 #include "video_core/buffer_cache/buffer.h"
 
 namespace Vulkan {
@@ -50,6 +51,7 @@ public:
     void TickFrame();
 
 private:
+    Gow197::Pressure pressure197;
     struct Block {
         std::unique_ptr<VideoCore::StreamBuffer> buffer;
         u64 last_used_frame;

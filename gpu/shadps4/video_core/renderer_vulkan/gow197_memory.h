@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
+#include "gow116_memory.h"
+
+namespace Gow197 {
+using Bytes = std::uint64_t;
+constexpr Bytes MiB = 1ull << 20;
+inline bool Compact() {
+    static const bool compact=[] {
+        const char* profile=std::getenv("GOW138_RAM_PROFILE");
+        const std::string_view name=profile ? profile : "";
+        return name=="8" || name=="12";
+    }();
+    return compact;
+}
+// VkBufferImageCopy with tightly packed rows and zero bufferImageHeight.
+constexpr Bytes Packed(Bytes width, Bytes height, Bytes depth, Bytes layers,
+                       Bytes blockWidth, Bytes blockHeight, Bytes blockBytes) {
+    return ((width+blockWidth-1)/blockWidth)*((height+blockHeight-1)/blockHeight)
+           *depth*layers*blockBytes;
+}
+inline std::atomic<bool> lowRam{false};
+inline unsigned QueueDepth(unsigned requested) {
+    return requested > 1 && lowRam.load(std::memory_order_relaxed) ? 1 : requested;
+}
+struct Memory {
+    Bytes total{}, available{};
+    bool known{};
+    Bytes reserve() const { return std::clamp<Bytes>(total/8, 512*MiB, 1536*MiB); }
+    bool defer(Bytes size) const {
+        // The driver's contiguous output and dirty file pages can coexist.
+        return known && (available <= reserve() || size > (available-reserve())/2);
+    }
+};
+inline Memory Sample() {
+    Memory m;
+#if defined(__ANDROID__) || defined(__linux__)
+    if (auto* file=std::fopen("/proc/meminfo","r")) {
+        char line[160];
+        unsigned long long kb;
+        while (std::fgets(line,sizeof(line),file)) {
+            if (std::sscanf(line,"MemTotal: %llu",&kb)==1) m.total=kb*1024;
+            if (std::sscanf(line,"MemAvailable: %llu",&kb)==1) {
+                m.available=kb*1024;
+                m.known=true;
+                break;
+            }
+        }
+        std::fclose(file);
+    }
+#endif
+    return m;
+}
+
+struct Pressure {
+    Memory memory{};
+    bool active{};
+    Bytes next{}, lastLog{}, released{};
+    struct Stamp { Bytes time{}, frame{}; };
+    Stamp history[12]{};
+    unsigned cursor{};
+
+    void update(Memory m, Bytes now, Bytes frame) {
+        memory=m;
+        const auto reserve=m.reserve();
+        active=m.known && m.available < reserve+(active ? reserve/4 : 0);
+        history[cursor]={now,frame};
+        cursor=(cursor+1)%12;
+        next=now+250;
+    }
+    bool urgent() const { return active && memory.available < memory.reserve()/2; }
+    Bytes cutoff(Bytes now, Bytes frame) const {
+        Bytes result=0;
+        if (!active) return result;
+        // Require both elapsed time and completed frames. Never recycle a
+        // just-used block because the application was in the background.
+        for (auto stamp:history)
+            if (stamp.frame && now>=stamp.time+(urgent()?500:1500) && frame>=stamp.frame+4)
+                result=std::max(result,stamp.frame);
+        return result;
+    }
+    template<class Rings, class Caches, class Scheduler>
+    Bytes reclaim(Rings& rings, Caches& caches, Scheduler& scheduler, unsigned upload,
+                  Bytes keep, Bytes blockSize, Bytes frame, Bytes now) {
+        const auto limit=cutoff(now,frame);
+        if (!limit) return 0;
+        Bytes total=0, largest=0;
+        std::size_t chosen=0, entry=0;
+        for (auto& ring:rings) total+=ring.blocks.size()*blockSize;
+        for (std::size_t c=0;c<caches.size();++c) {
+            auto& cache=caches[c];
+            for (std::size_t i=0;i<cache.size();++i) {
+                const auto& item=cache[i];
+                const auto size=item.buffer->SizeBytes();
+                total+=size;
+                if (size>largest && !item.held && item.last_used_frame<limit &&
+                    scheduler.IsFree(item.tick)) {
+                    largest=size;
+                    chosen=c;
+                    entry=i;
+                }
+            }
+        }
+        // These are targets for idle retention, never limits on transfers.
+        if (total <= (urgent()?384:640)*MiB) return 0;
+        if (largest>=blockSize) {
+            auto& cache=caches[chosen];
+            cache.erase(cache.begin()+entry);
+            return largest;
+        }
+        for (std::size_t c=0;c<rings.size();++c) {
+            auto& ring=rings[c];
+            if (ring.blocks.size()<=Gow118::floor_blocks(c==upload,keep)) continue;
+            for (std::size_t i=ring.blocks.size();i-- > 0;) {
+                const auto& b=ring.blocks[i];
+                if (i==ring.current || b.last_used_frame>=limit ||
+                    !scheduler.IsFree(b.buffer->LastTick())) continue;
+                ring.blocks.erase(ring.blocks.begin()+i);
+                if (i<ring.current) --ring.current;
+                return blockSize;
+            }
+        }
+        if (largest) {
+            auto& cache=caches[chosen];
+            cache.erase(cache.begin()+entry);
+        }
+        return largest;
+    }
+};
+}

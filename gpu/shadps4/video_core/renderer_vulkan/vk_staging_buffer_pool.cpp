@@ -25,18 +25,18 @@ using VideoCore::MemoryType;
 namespace {
 
 // gow3: staging memory is populated (allocated and cleared) by the kernel on first CPU access,
-// ~2 ms per 16 MiB block. Streaming bursts a few seconds apart re-created the blocks trimmed
-// in between and copies into them ran at 0.3 GB/s (stutter). Blocks now live 30 s idle, the
-// upload ring keeps GOW3_STAGING_KEEP_MB (512) and is populated at startup.
+// ~2 ms per 16 MiB block. Pre-touch only two on smaller devices, then grow on demand.
 constexpr u64 RING_IDLE_FRAMES = 3000;
 constexpr u64 LARGE_IDLE_FRAMES = 3000;
-constexpr u64 PREWARM_BLOCKS = 8;
+const u64 PREWARM_BLOCKS = Gow197::Compact() ? 2 : 8;
 constexpr u64 LARGE_MIN_GRANULARITY = 64_KB;
 constexpr u64 BLOCK_SIZE = 16_MB;
 
 u64 RoundAllocationSize(u64 size) {
     const u64 step = std::max(std::bit_floor(size) / 4, LARGE_MIN_GRANULARITY);
-    return Common::AlignUp(size, step);
+    // Keep large buffers close to requested size. A 65 MiB transfer
+    // previously occupied an 80 MiB allocation, even on the 8/12 GiB profiles.
+    return Common::AlignUp(size, Gow197::Compact() ? std::min<u64>(step,1_MB) : step);
 }
 
 } // Anonymous namespace
@@ -178,6 +178,38 @@ void StagingBufferPool::TickFrame() {
     }
     // At low FPS a frame-only timeout can retain idle allocations for
     // minutes. Never add destruction to the normal maintenance frame.
+    // Pack active uploads toward the start of the ring so the tail can age out.
+    // Skip the normal trim passes and release at most one allocation per frame.
+    if (Gow118::enabled()) {
+        const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (u64(now)>=pressure197.next) {
+            pressure197.update(Gow197::Sample(),now,frame);
+            Gow197::lowRam.store(pressure197.active,std::memory_order_relaxed);
+        }
+        if (pressure197.active) {
+            if (frame%4==0) for (auto& ring:rings) ring.current=0;
+            if (frame%16!=0 && frame%4!=2 && (pressure197.urgent() || frame%2==1)) {
+                const auto bytes=pressure197.reclaim(rings,large_caches,scheduler,
+                    u32(MemoryType::HostUncached),keep_blocks,BLOCK_SIZE,frame,now);
+                trimmed+=bytes;
+                pressure197.released+=bytes;
+            }
+            if (u64(now)>=pressure197.lastLog+5000) {
+                pressure197.lastLog=now;
+                u64 blocks=0,large=0,held=0;
+                for (const auto& ring:rings) blocks+=ring.blocks.size()*BLOCK_SIZE;
+                for (const auto& cache:large_caches) for (const auto& e:cache) {
+                    large+=e.buffer->SizeBytes();
+                    if (e.held) held+=e.buffer->SizeBytes();
+                }
+                std::fprintf(stderr,"GOW197 availableMiB=%llu ringMiB=%llu largeMiB=%llu heldMiB=%llu releasedMiB=%llu\n",
+                    (unsigned long long)(pressure197.memory.available>>20),
+                    (unsigned long long)(blocks>>20),(unsigned long long)(large>>20),
+                    (unsigned long long)(held>>20),(unsigned long long)(pressure197.released>>20));
+            }
+        }
+    }
     static const bool wall155 = [] {
         const char* enabled = std::getenv("GOW155_STAGING");
         return enabled && enabled[0] == '1';

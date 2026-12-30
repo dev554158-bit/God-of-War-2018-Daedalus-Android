@@ -262,14 +262,16 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp b
 index a0f6a31..2f88535 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
-@@ -119,10 +119,17 @@ StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool
+@@ -119,10 +119,19 @@ StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool
      const bool pressure146 = !deferred && size > BLOCK_SIZE && Gow118::enabled() &&
          (reclaim138 || Gow118::trim.load(std::memory_order_relaxed));
      const auto ceiling146 = pressure146 ? std::max(max_size, size + std::min<u64>(size / 2, BLOCK_SIZE)) : max_size;
-+    // Only borrow cold oversize uploads under sustained pressure.
++    // Under RAM pressure prefer an available best fit over another allocation.
 +    // Never grow an allocation, steal a deferred readback or wait for a tick.
 +    static const bool borrow160 = !std::getenv("GOW160_NO_BORROW");
-+    const bool tight160 = borrow160 && pressure146 && pressure156 && type==MemoryType::HostUncached;
++    const bool reuse197 = borrow160 && (Gow197::Compact() || pressure197.active) && !deferred &&
++                          size>BLOCK_SIZE && (type==MemoryType::HostUncached || type==MemoryType::DeviceLocal);
++    const bool tight160 = reuse197 || (borrow160 && pressure146 && pressure156 && type==MemoryType::HostUncached);
 +    const u64 ceiling160 = tight160 ? std::max(ceiling146, size+std::min<u64>(size,4*BLOCK_SIZE))
 +                                     : ceiling146;
      LargeBuffer* best{};
@@ -277,8 +279,9 @@ index a0f6a31..2f88535 100644
          const u64 entry_size = entry.buffer->SizeBytes();
 -        if (entry.held || entry_size < size || entry_size > ceiling146 ||
 +        if (entry.held || entry_size < size || entry_size > ceiling160 ||
-+            (entry_size > ceiling146 && frame - entry.last_used_frame < 240) ||
-             (entry_size > max_size && frame - entry.last_used_frame < 120) ||
++            (!reuse197 && entry_size > ceiling146 && frame - entry.last_used_frame < 240) ||
+-            (entry_size > max_size && frame - entry.last_used_frame < 120) ||
++            (!reuse197 && entry_size > max_size && frame - entry.last_used_frame < 120) ||
              !scheduler.IsFree(entry.tick)) {
              continue;
 @@ -142,6 +149,13 @@ StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool

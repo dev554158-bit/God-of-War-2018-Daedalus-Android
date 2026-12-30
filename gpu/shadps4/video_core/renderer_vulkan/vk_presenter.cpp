@@ -32,6 +32,7 @@
 #include <chrono>
 #include <cmath>
 #include <csetjmp>
+#include "gow197_memory.h"
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -628,7 +629,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // ahead and then blocked wherever a resource ran out, so flips (and the guest's frame
     // timing) came in bursts: 12.5/25 ms alternation at 80 FPS. 0 turns it off.
     // The in-game menu changes it live (Gow3Settings::frames_queued; GOW3_FRAMES_AHEAD at start).
-    const u32 frames_ahead = u32(std::max(0, Gow3Settings::Get().frames_queued.load()));
+    const u32 frames_ahead = Gow197::QueueDepth(u32(std::max(0, Gow3Settings::Get().frames_queued.load())));
     if (!frames_ahead) {
         recent_frame_ticks.clear();
     } else {

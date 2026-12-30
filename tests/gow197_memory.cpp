@@ -1,0 +1,79 @@
+#include "driver_cache_file.h"
+#include <cassert>
+#include <array>
+using namespace Gow197;
+constexpr Memory device{11429508ull*1024,74020ull*1024,true};
+struct Buffer {
+    Bytes tick, size;
+    Bytes LastTick() const {return tick;}
+    Bytes SizeBytes() const {return size;}
+};
+struct Block {Buffer* buffer; Bytes last_used_frame;};
+struct Ring {std::vector<Block> blocks; std::size_t current{};};
+struct Entry {Buffer* buffer; Bytes tick,last_used_frame; bool held;};
+struct Scheduler {bool IsFree(Bytes tick) const {return tick<10;}};
+int main() {
+    static_assert(Packed(960,540,1,1,1,1,4)==2073600);
+    static_assert(Packed(1920,1080,1,2,1,1,4)==16588800);
+    static_assert(Packed(17,9,1,1,4,4,16)==240);
+    static_assert(Packed(8192,8192,1,1,1,1,4)==256*MiB);
+    namespace D=Vulkan::DriverCacheFile;
+    int reads=0;
+    auto query=[&](std::size_t* size,void* dst){
+        if (!dst) *size=156888638;
+        else ++reads;
+        return 0;
+    };
+    assert(D::Capture(query,true,[]{return device;}).empty() && reads==0);
+    // Last observed system memory before each R196 gameplay snapshot on NX789J.
+    for (auto available:{568192,1118544,1514844,445724,274544,164120,87704,152348,146796,208480}) {
+        Memory sample{device.total,Bytes(available)*1024,true};
+        assert(sample.defer(150012302));
+    }
+    auto small=[&](std::size_t* size,void* dst){
+        if (!dst) *size=64;
+        else ++reads;
+        return 0;
+    };
+    assert(D::Capture(small,false,[]{return device;}).size()==64);
+    assert(D::Capture(small,true,[]{return Memory{device.total,2048*MiB,true};}).size()==64);
+    assert(reads==2);
+    Pressure p;
+    p.update(device,1000,1);
+    lowRam=p.active;
+    assert(p.urgent() && QueueDepth(2)==1 && QueueDepth(0)==0);
+    Scheduler scheduler;
+    Buffer ready{1,16*MiB}, busy{11,16*MiB}, big{1,32*MiB};
+    std::array<Ring,3> rings{};
+    std::array<std::vector<Entry>,3> caches{};
+    auto& ring=rings[1];
+    ring.blocks.assign(64,{&ready,0});
+    ring.current=60;
+    ring.blocks[2].buffer=&busy;
+    auto& uploads=caches[1];
+    uploads.assign(39,{&big,1,0,false});
+    uploads[0].held=true;
+    uploads[1].tick=12;
+    uploads[2].last_used_frame=5;
+    auto collect=[&](Bytes frame,Bytes now){
+        return p.reclaim(rings,caches,scheduler,1,16,16*MiB,frame,now);
+    };
+    assert(!collect(3,1600) && !collect(9,1499));
+    Bytes released=0;
+    for (unsigned i=0;i<150;++i) {
+        auto n=collect(10+i,1600+i*16);
+        assert(n<=32*MiB);
+        released+=n;
+        assert(ring.current<ring.blocks.size());
+        assert(ring.blocks[2].buffer==&busy);
+        assert(uploads[0].held && uploads[1].tick==12 && uploads[2].last_used_frame==5);
+    }
+    assert(uploads.size()==3 && ring.blocks.size()==18);
+    assert(released==1888*MiB);
+    p.update({device.total,1500*MiB,true},5000,170);
+    assert(p.active && !p.urgent());
+    p.update({device.total,2048*MiB,true},5250,186);
+    lowRam=p.active;
+    assert(!p.active && QueueDepth(2)==2 && !collect(200,6000));
+    assert(!Memory{}.defer(200*MiB));
+}

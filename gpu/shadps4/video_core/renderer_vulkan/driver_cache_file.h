@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "gow197_memory.h"
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -34,23 +35,11 @@ inline bool Fits(std::uintmax_t size) {
            size <= std::uintmax_t(std::numeric_limits<std::streamsize>::max()) - 48;
 }
 inline bool MemoryAvailable(std::size_t size) {
-#if defined(__linux__) || defined(__ANDROID__)
-    if (auto* f = std::fopen("/proc/meminfo", "r")) {
-        char line[128];
-        unsigned long long kb = 0;
-        while (std::fgets(line, sizeof(line), f)) {
-            if (std::sscanf(line, "MemAvailable: %llu", &kb) == 1) {
-                std::fclose(f);
-                return (size + 1023) / 1024 <= kb;
-            }
-        }
-        std::fclose(f);
-    }
-#endif
-    return true; // Let the allocator decide when the OS has no estimate.
+    auto m=Gow197::Sample();
+    return !m.known || size<=m.available;
 }
 template<class Read>
-inline std::vector<std::uint8_t> Capture(Read read) {
+inline std::vector<std::uint8_t> Capture(Read read, bool live=false, Gow197::Memory (*sample)()=Gow197::Sample) {
     std::size_t lastCapacity = 0;
     unsigned stalled = 0;
     std::size_t reserve = 0;
@@ -65,9 +54,17 @@ inline std::vector<std::uint8_t> Capture(Read read) {
         }
         if (!result && Fits(size)) {
             if (size < reserve) size = reserve;
+            if (live) {
+                const auto memory=sample();
+                if (memory.defer(size)) {
+                    std::fprintf(stderr,"GOW197 checkpoint deferred bytes=%zu availableMiB=%llu\n",
+                        size,(unsigned long long)(memory.available>>20));
+                    return {};
+                }
+            }
             std::vector<std::uint8_t> data;
             try {
-                if (!MemoryAvailable(size))
+                if (!live && !MemoryAvailable(size))
                     std::fprintf(stderr,"GOW_CACHE_WARNING phase=memory-estimate bytes=%zu\n",size);
                 data.resize(size);
             } catch (const std::bad_alloc&) {
