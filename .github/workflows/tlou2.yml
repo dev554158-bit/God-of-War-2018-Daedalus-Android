@@ -44,6 +44,7 @@ jobs:
       - name: TLOU2 compatibility tests
         run: |
           bash tests/tlou2/check.sh .
+          bash tests/tlou2/parallel.sh .
           bash tools/android/bionic/build_prepare.sh host
           python -m unittest discover -s tests -p 'test_bionic_prepare.py'
       - name: Fetch native dependencies

@@ -21,6 +21,7 @@ chip=$("$runtime/bin/kgsl-chip-id" 2>/dev/null || true)
 export TLOU2_TEXTURE_POOL="${TLOU2_TEXTURE_POOL:-768}"
 export GOW3_ANDROID_PORT=1 DAEDALUS_TLOU2_GPU=1 DAEDALUS_TLOU2_LIGHTS=1
 export TLOU2_GPU_FENCES="${TLOU2_GPU_FENCES:-1}"
+export GOW2018_LABELS=0
 turnip=${GOW3_BIONIC_DRIVER:-auto}
 # A KGSL chip id identifies Adreno. Mali and Xclipse have no KGSL device.
 # gen8 remains the on-disk name to preserve driver and pipeline cache identity.

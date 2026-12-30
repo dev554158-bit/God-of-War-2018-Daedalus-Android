@@ -748,12 +748,14 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
     const bool safe_to_delete = !keep &&
         scheduler.CurrentTick() - cache_image.tick_accessed_last > NumFramesBeforeRemoval;
 
+    if (tlou && image_info.guest_address == cache_image.info.guest_address &&
+        Shader::Tlou2::SeparateAllocation(image_info, cache_image.info)) {
+        if (safe_to_delete) FreeImage(cache_image_id);
+        return {merged_image_id, -1, -1};
+    }
+
     // Equal address
     if (image_info.guest_address == cache_image.info.guest_address) {
-        if (tlou && Shader::Tlou2::SeparateAllocation(image_info, cache_image.info)) {
-            if (safe_to_delete) FreeImage(cache_image_id);
-            return {merged_image_id, -1, -1};
-        }
         const u32 lhs_block_size = image_info.num_bits * image_info.num_samples;
         const u32 rhs_block_size = cache_image.info.num_bits * cache_image.info.num_samples;
         // gow3: the top rows of a cached image with the same layout. God of War III reads its

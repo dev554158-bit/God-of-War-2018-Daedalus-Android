@@ -1798,23 +1798,23 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::ReleaseMem: {
-            const auto packet = *reinterpret_cast<const PM4CmdReleaseMem*>(header);
-            if (rasterizer && Shader::Tlou2::OrderedFences() &&
-                packet.data_sel.Value() != DataSelect::GdsMemStore) {
-                rasterizer->ProcessDownloadImages();
-                rasterizer->SignalAfterGpu([packet, pipe=queue.pipe_id] {
-                    packet.SignalFence([pipe] {
-                        Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe));
-                    }, [](VAddr,u16,u16) { UNREACHABLE(); }, [](void* dst,u64 value,u32 bytes) {
-                        if (!Core::Memory::Instance()->TryWriteBacking(dst,&value,bytes))
-                            std::memcpy(dst,&value,bytes);
-                    });
-                });
-                break;
-            }
             // gow3: copies deferred to the recording thread precede writes the guest sees, and
             // so do graphics fences deferred to it (the pipe was drained before this packet).
             if (rasterizer) {
+                const auto packet = *reinterpret_cast<const PM4CmdReleaseMem*>(header);
+                if (Shader::Tlou2::OrderedFences() &&
+                    packet.data_sel.Value() != DataSelect::GdsMemStore) {
+                    rasterizer->ProcessDownloadImages();
+                    rasterizer->SignalAfterGpu([packet, pipe=queue.pipe_id] {
+                        packet.SignalFence([pipe] {
+                            Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe));
+                        }, [](VAddr,u16,u16) { UNREACHABLE(); }, [](void* dst,u64 value,u32 bytes) {
+                            if (!Core::Memory::Instance()->TryWriteBacking(dst,&value,bytes))
+                                std::memcpy(dst,&value,bytes);
+                        });
+                    });
+                    break;
+                }
                 rasterizer->WaitHostCopies();
                 rasterizer->WaitDeferredSignals();
             }

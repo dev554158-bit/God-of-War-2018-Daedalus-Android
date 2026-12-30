@@ -863,26 +863,6 @@ void Rasterizer::TrackWrite127(VAddr address, u64 size, u64 position) {
     pending_max = std::max(pending_max, end);
 }
 
-void Rasterizer::SyncSrtRead(void* self, uint64_t address, uint64_t bytes) {
-    auto& r=*static_cast<Rasterizer*>(self);
-    if (r.draw_pipe && r.PendingWriteOverlaps(address,bytes)) {
-        r.DrainDrawPipe();
-        r.scheduler.WaitHostCopies();
-    }
-    // Inline on the command thread. Sending a command back to it would deadlock.
-    // Split at guest page boundaries so one descriptor may straddle two arenas.
-    while (bytes) {
-        const auto n=std::min<uint64_t>(bytes,16384-(address & 16383));
-        if (r.buffer_cache.IsRegionGpuModified(address,n)) {
-            r.DrainDrawPipe();
-            if (r.IsMapped(address,n) && r.buffer_cache.IsRegionGpuModified(address,n))
-                r.buffer_cache.ReadMemory(address,n,false,true);
-        }
-        bytes-=n;
-        address+=n;
-    }
-}
-
 bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
     if (pending_writes.empty() || address >= pending_max || address + size <= pending_min) {
         return false;
@@ -4577,6 +4557,26 @@ void Rasterizer::NoteFrameStart() {
         }
         std::printf("\n");
         lag_histogram = {};
+    }
+}
+
+void Rasterizer::SyncSrtRead(void* self, uint64_t address, uint64_t bytes) {
+    auto& r=*static_cast<Rasterizer*>(self);
+    if (r.draw_pipe && r.PendingWriteOverlaps(address,bytes)) {
+        r.DrainDrawPipe();
+        r.scheduler.WaitHostCopies();
+    }
+    // Inline on the command thread. Sending a command back to it would deadlock.
+    // Split at guest page boundaries so one descriptor may straddle two arenas.
+    while (bytes) {
+        const auto n=std::min<uint64_t>(bytes,16384-(address & 16383));
+        if (r.buffer_cache.IsRegionGpuModified(address,n)) {
+            r.DrainDrawPipe();
+            if (r.IsMapped(address,n) && r.buffer_cache.IsRegionGpuModified(address,n))
+                r.buffer_cache.ReadMemory(address,n,false,true);
+        }
+        bytes-=n;
+        address+=n;
     }
 }
 
