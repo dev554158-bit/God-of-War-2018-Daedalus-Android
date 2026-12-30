@@ -81,7 +81,7 @@ index 7d8db79..84f923b 100644
                      if (passed139) break;
                      if (armed139 || hazard143()) rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
 @@ -2082,11 +2105,14 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
-         case PM4ItOpcode::WaitRegMem: {
+             // Generic WAIT_REG_MEM path.
              const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
              ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
 +            ++w145.compute;

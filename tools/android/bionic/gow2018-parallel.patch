@@ -258,7 +258,7 @@ diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.cpp b/gpu/shadps4/video_cor
          }
          case PM4ItOpcode::DmaData: {
 @@ -1731,12 +1869,45 @@
-         case PM4ItOpcode::WaitRegMem: {
+             // Generic WAIT_REG_MEM path.
              const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
              ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
 +            // Do not accept a stale value still in memory while an ordered

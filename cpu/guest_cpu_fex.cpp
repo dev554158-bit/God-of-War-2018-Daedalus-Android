@@ -333,6 +333,14 @@ void guest_cpu_init(void* (*map)(size_t size, int prot)) {
     FEXCore::Config::Set(FEXCore::Config::CONFIG_VECTORTSOENABLED, "0");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MEMCPYSETTSOENABLED, "0");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_HALFBARRIERTSOENABLED, "0");
+    // ND job queues and CPU-written GPU labels assume x86 store ordering.
+    const char* nd_profile = std::getenv("DAEDALUS_TLOU2_GPU");
+    const bool nd_order = nd_profile && nd_profile[0]=='1' && !nd_profile[1];
+    if (nd_order) {
+        FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, "1");
+        FEXCore::Config::Set(FEXCore::Config::CONFIG_VECTORTSOENABLED, "1");
+        FEXCore::Config::Set(FEXCore::Config::CONFIG_MEMCPYSETTSOENABLED, "1");
+    }
     const bool tso_enabled = FEXCore::Config::GetConv<bool>(
         FEXCore::Config::CONFIG_TSOENABLED).value_or(true);
     const bool vector_tso_enabled = FEXCore::Config::GetConv<bool>(
@@ -345,7 +353,9 @@ void guest_cpu_init(void* (*map)(size_t size, int prot)) {
         (std::uint64_t(vector_tso_enabled) << 1) |
         (std::uint64_t(memcpy_set_tso_enabled) << 2) |
         (std::uint64_t(half_barrier_tso_enabled) << 3);
-    if (tso_mask) Fatal("failed to disable GOW18 FEX TSO policy", tso_mask, 0);
+    if (tso_mask != (nd_order ? 7u : 0u)) Fatal("unexpected FEX ordering", tso_mask, 0);
+    if (nd_order) std::fprintf(stderr,"TLOU2 FEX memory model: TSO=1 vectorTSO=1 memcpySetTSO=1 halfBarrierTSO=0\n");
+    else
     std::fprintf(stderr, "GOW18 FEX memory model: TSO=0 vectorTSO=0 memcpySetTSO=0 halfBarrierTSO=0\n");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
     // The launcher ships gow3-fex-compatible.json, but this embedded
@@ -354,7 +364,7 @@ void guest_cpu_init(void* (*map)(size_t size, int prot)) {
     // applied. DynamicL1Cache saves memory but, per FEX's option metadata,
     // can cause JIT cache resizing stutters. This device-oriented profile
     // keeps a fixed L1 unless GOW3_FEX_DYNAMIC_L1=1 is explicitly selected.
-    // TSO options are forced off above for the GOW18 CPU path.
+    // Keep the L1 policy independent of memory ordering.
     const bool dynamic_l1 = [] {
         const char* value = std::getenv("GOW3_FEX_DYNAMIC_L1");
         return value && value[0] == '1';

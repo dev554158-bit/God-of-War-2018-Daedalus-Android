@@ -13,6 +13,7 @@ cc -O2 -I"$src/src" flex_split.c -pthread -o "$temp/split"
 for offset in 2 37 84; do "$temp/split" "$offset"; done
 python3 shader.py "$src"
 python3 fences.py "$src"
+python3 wait_progress.py "$src"
 python3 boot_imports.py "$src"
 cc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections "$src/tests/r147/prt.c" -o "$temp/prt"
 printf '1100000000 98304\n1300000000 262144\n4210000000 262144\n' | "$temp/prt"

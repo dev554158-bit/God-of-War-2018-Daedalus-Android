@@ -33,6 +33,7 @@
 #ifdef __ANDROID__
 #include <unwind.h>
 #include <sys/prctl.h>
+#include "tlou2_progress.inc"
 #else
 #include <execinfo.h>
 #endif
@@ -1055,6 +1056,9 @@ int main(int argc, char **argv) {
     }
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);
     entered_game=1;
+#ifdef __ANDROID__
+    if (getenv("DAEDALUS_TLOU2_GPU")) tlou_progress_start();
+#endif
     /* Static: the host stack may lie above 47-bit guest addresses (arm64 hosts). */
     static struct { uint64_t argc; const char *argv[2]; } params = {1, {"/app0/eboot.bin", NULL}};
 #ifdef _WIN32

@@ -48,6 +48,25 @@ static_assert(Liverpool::NumComputeRings <= MAX_NAMES);
 
 static const char* acb_task_name[] = NAME_ARRAY(ACB_TASK, MAX_NAMES);
 
+// A stalled queue must submit the open tick once and return to ProcessCommands.
+struct TlouWaitProgress {
+    unsigned polls{};
+    std::chrono::steady_clock::time_point start{};
+    bool reported{};
+    void Poll(const char* queue, const PM4CmdWaitRegMem& packet, Vulkan::Rasterizer* r) {
+        if (polls++ == 0) {
+            start=std::chrono::steady_clock::now();
+            if (r && packet.mem_space.Value()==PM4CmdWaitRegMem::MemSpace::Memory)
+                r->Flush();
+        } else if ((polls & 1023u)==0 && !reported &&
+                   std::chrono::steady_clock::now()-start >= std::chrono::milliseconds(500)) {
+            reported=true;
+            std::fprintf(stderr,"TLOU2 WAIT_REG_MEM queue=%s addr=%#llx ref=%#x mask=%#x polls=%u\n",
+                         queue,(unsigned long long)packet.Address<VAddr>(),packet.ref,packet.mask,polls);
+        }
+    }
+};
+
 #define YIELD(name)                                                                                \
     FIBER_EXIT;                                                                                    \
     co_yield {};                                                                                   \
@@ -1389,6 +1408,20 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 break;
             }
             case PM4ItOpcode::WaitRegMem: {
+                if (Shader::Tlou2::Enabled()) {
+                    // A flip command can arrive after Only(GfxQueueId) was checked.
+                    // Return to ProcessCommands while blocked, including for video labels.
+                    const auto* packet = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+                    if (rasterizer && !rasterizer->DrawPipeIdle())
+                        rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                    TlouWaitProgress progress;
+                    while (!packet->Test(regs.reg_array)) {
+                        progress.Poll("gfx", *packet, rasterizer);
+                        YIELD_GFX();
+                    }
+                    break;
+                }
+                // Generic WAIT_REG_MEM path.
                 const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
                 // ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
                 // Optimization: VO label waits are special because the emulator
@@ -1790,6 +1823,20 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::WaitRegMem: {
+            if (Shader::Tlou2::Enabled()) {
+                // A flip command can arrive after Only(GfxQueueId) was checked.
+                // Return to ProcessCommands while blocked, including for video labels.
+                const auto* packet = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+                if (rasterizer && !rasterizer->DrawPipeIdle())
+                    rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                TlouWaitProgress progress;
+                while (!packet->Test(regs.reg_array)) {
+                    progress.Poll("compute", *packet, rasterizer);
+                    YIELD_ASC(vqid);
+                }
+                break;
+            }
+            // Generic WAIT_REG_MEM path.
             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
             while (!wait_reg_mem->Test(regs.reg_array)) {

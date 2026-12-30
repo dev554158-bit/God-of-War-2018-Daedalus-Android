@@ -9,6 +9,7 @@
 #include <cmath>
 #include <vector>
 #include <chrono>
+#include "shader_recompiler/tlou2_gpu.h"
 #include <cstdio>
 #include <cstdlib>
 #include <time.h>
@@ -619,6 +620,12 @@ void VideoOutDriver::Flip(const Request& req) {
         }
     }
 
+    if (Shader::Tlou2::Enabled()) {
+        static unsigned completed=0;
+        if (++completed<=8 || completed==60)
+            std::fprintf(stderr,"TLOU2 flip done=%u index=%d previous=%d eop=%d\n",
+                         completed,int(req.index),int(port->prev_index),int(req.eop));
+    }
     // Reset prev flip label
     if (port->prev_index != -1) {
         port->buffer_labels[port->prev_index] = 0;
@@ -671,6 +678,11 @@ bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
 }
 
 void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop) {
+    if (Shader::Tlou2::Enabled()) {
+        static std::atomic<unsigned> seen{};
+        const auto n=++seen;
+        if (n<=8 || n==60) std::fprintf(stderr,"TLOU2 flip prepare=%u index=%d eop=%d\n",n,int(index),int(is_eop));
+    }
     Vulkan::Frame* frame;
     if (index == -1) {
         frame = presenter->PrepareBlankFrame(false);

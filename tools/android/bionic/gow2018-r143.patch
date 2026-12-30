@@ -121,7 +121,7 @@ index 174879b..7d8db79 100644
              }
          }
 @@ -2059,6 +2082,11 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
-         case PM4ItOpcode::WaitRegMem: {
+             // Generic WAIT_REG_MEM path.
              const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
              ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
 +            if (rasterizer && flow143.end &&
