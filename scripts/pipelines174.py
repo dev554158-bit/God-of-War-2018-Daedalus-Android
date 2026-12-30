@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zipfile
 
-from gow_r73 import RECIPE173, SUPPORTED, TITLE, atomic, digest, current, recipes
+from gow_r73 import learned_title179, RECIPE173, SUPPORTED, TITLE, atomic, digest, current, recipes
 
 NAME = re.compile(r'profile\.bin|[gc]_0x[0-9a-f]{16}\.key|0x[0-9a-f]{16}(?:\.meta|_[0-9]{1,6}\.spv)')
 BUCKET = re.compile('[0-9a-f]{64}')
@@ -343,7 +343,7 @@ def seed_orphans177(donor,target):
 
 
 def prepare175(root,title,version,wad,target=None,output=None):
-    if title!=TITLE or version not in ('01.35','1.35') or not wad.is_file():
+    if not learned_title179(title,version) or not wad.is_file():
         return
     if target is None and (root/'incoming174'/title/'selected').exists():
         return
@@ -358,7 +358,9 @@ def prepare175(root,title,version,wad,target=None,output=None):
         if not (target/'profile.bin').is_file():
             return
         saved=(target/'profile.bin').read_bytes()
-        if len(saved)!=144 or saved[:38]!=profile[:38] or saved[102:]!=profile[102:]:
+        # This only selects candidates. Native replay compares the saved
+        # profile to the active GPU before reading local modules.
+        if len(saved)!=144 or saved[:24]!=profile[:24] or saved[36]!=profile[36] or saved[102:]!=profile[102:]:
             return
         names={p.name for p in target.iterdir() if not p.is_symlink() and p.is_file()}
         for k,(seed,row) in stages.items():

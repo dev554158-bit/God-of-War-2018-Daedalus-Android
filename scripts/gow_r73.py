@@ -99,7 +99,7 @@ def begin(home, legacy, action, title=TITLE):
     incoming = os.getenv('GOW174_INCOMING')
     if incoming and not any(donor.glob('*.key')):
         donor = Path(incoming)
-    cold175 = (not any(donor.glob("*.key")) and not incoming and not prior and title == TITLE and
+    cold175 = (not any(donor.glob("*.key")) and not incoming and not prior and title in SUPPORTED and
                action == 'precompile' and os.getenv('GOW175_MODEL'))
     if not any(donor.glob('*.key')) and not cold175:
         # Let the standard cache seed from compatible buckets or compile the
@@ -228,16 +228,24 @@ def seed173(source, root, title, version):
                     return True
 
 
-def embedded178(game,env,stamps):
+def learned_title179(title,version):
+    return (title in SUPPORTED and version in ('01.35','1.35') or
+            title=='CUSA07410' and version in ('01.36','1.36'))
+
+
+def embedded178(game,env,stamps,title=TITLE,version='01.35'):
     # Only scan the installed reference image. Never use the patched runner,
     # a downloaded cache or an executable selected by an environment variable.
-    from gow2018 import SHA
+    from gow2018 import SHA, EU138
+    if not learned_title179(title,version):
+        return
+    expected = EU138 if title=='CUSA07410' and version in ('01.36','1.36') else SHA
     exe=game/'eboot.bin'
     try:
         if (not exe.is_symlink() and exe.is_file() and exe.stat().st_size<=128<<20
-                and digest(exe)==SHA):
+                and digest(exe)==expected):
             env['GOW178_EMBEDDED']='1'
-            stamps.append(('eboot.bin',SHA))
+            stamps.append(('eboot.bin',expected))
     except OSError:
         pass
 
@@ -279,7 +287,7 @@ def main():
                 env=os.environ.copy()
                 env.pop('GOW176_TARGETS',None)
                 env.pop('GOW178_EMBEDDED',None)
-                if title==TITLE and sfo.get('APP_VER') in ('01.35','1.35') and Path(__file__).with_name('gow175_model.py').exists():
+                if learned_title179(title,sfo.get('APP_VER')) and Path(__file__).with_name('gow175_model.py').exists():
                     from pipelines174 import learned176
                     _,stages,_=learned176()
                     kinds={seed:{0:65,1:69,6:81}[row[56]] for seed,row in stages.values()}
@@ -287,7 +295,7 @@ def main():
                     atomic(folder/'wanted176',targets)
                     env['GOW176_TARGETS']=str(folder/'wanted176')
                     stamps.append(targets)
-                    embedded178(Path(game),env,stamps)
+                    embedded178(Path(game),env,stamps,title,sfo.get("APP_VER"))
                 tag=hashlib.sha256(json.dumps(stamps).encode()).hexdigest()
                 meta=folder/'sources'
                 if data.is_file() and manifest.is_file() and meta.is_file():

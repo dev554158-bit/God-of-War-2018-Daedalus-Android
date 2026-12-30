@@ -23,15 +23,19 @@ inline bool Publish(const std::filesystem::path& file,const void* data,size_t by
     std::filesystem::rename(temp,file,ec);
     return !ec;
 }
-inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
+inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool turnip830,
                     const std::function<void(u32,u32)>& progress) {
+    const auto title=std::string(Common::ElfInfo::Instance().GameSerial());
+    if(title!="CUSA07408" && title!="CUSA07410" && title!="CUSA07411" && title!="CUSA07412")return false;
     const auto* model=std::getenv("GOW175_MODEL");
     const auto* root=std::getenv("GOW3_GPU_USER_DIR");
     if (!model || !root || !std::getenv("GOW3_PRECOMPILE_ONLY") ||
         !std::getenv("GOW137_WAD") || EmulatorSettings.IsPipelineCacheArchived() ||
-        EmulatorSettings.IsDumpShaders() || EmulatorSettings.IsPatchShaders() || Serialization::GowShaderVersion()!=142 ||
-        std::string(Common::ElfInfo::Instance().GameSerial())!="CUSA07408") return false;
-    const auto dest=std::filesystem::path(root)/"cache"/"CUSA07408";
+        EmulatorSettings.IsDumpShaders() || EmulatorSettings.IsPatchShaders() || Serialization::GowShaderVersion()!=142) {
+        std::fprintf(stderr,"GOW179 replay disabled ABI=%u title=%s\n",Serialization::GowShaderVersion(),title.c_str());
+        return false;
+    }
+    const auto dest=std::filesystem::path(root)/"cache"/title;
     std::error_code ec;
     bool shell=false, has_profile=false, existing=false;
     if (std::filesystem::exists(dest,ec)) {
@@ -61,7 +65,20 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
         stages>4096||keys>4096||!Read(in,src)||sizeof(src)!=144||
         sizeof(Shader::RuntimeInfo)!=280||sizeof(Shader::Backend::Bindings)!=12) return false;
     src.gow_cache_identity=profile.gow_cache_identity;
-    if (src!=profile) {
+    // The reference compiler used the 840-only UBO allowlist. Rebuild
+    // affected stages and their descriptor masks for the actual 830.
+    const bool adapt=turnip830 && src.uniform_adreno840 && !profile.uniform_adreno840 &&
+                     profile.uniform_buffer_level==2 && profile.uniform_buffer_slots<=16;
+    auto compatible=src;
+    if(adapt) {
+        compatible.uniform_adreno840=false;
+        compatible.uniform_buffer_slots=profile.uniform_buffer_slots;
+        compatible.uniform_buffer_alignment=profile.uniform_buffer_alignment;
+        compatible.uniform_buffer_max_range=profile.uniform_buffer_max_range;
+    }
+    std::fprintf(stderr,"GOW179 title=%s adapt830=%d slots=%u align=%u\n",title.c_str(),
+                 int(adapt),profile.uniform_buffer_slots,profile.uniform_buffer_alignment);
+    if (compatible!=profile) {
         std::fprintf(stderr,"GOW175 incompatible device profile\n");
         return false;
     }
@@ -73,6 +90,8 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
     const auto* cancel=std::getenv("GOW111_CANCEL");
     auto cancelled=[&]{return cancel && std::filesystem::exists(cancel,ec);};
     std::unordered_map<u64,bool> ready;
+    std::unordered_map<u64,u16> masks;
+    u32 changed179=0;
     std::unordered_map<u64,Shader::HwFragmentRuntimeInfo> fragments;
     u32 eligible=0,compiled=0,published=0;
     for(u32 i=0;i<stages;++i) {
@@ -90,8 +109,10 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
         const auto metadata=fmt::format("{:#018x}.meta",row.key);
         // A donor may already contain this permutation. Never replace it or
         // use it for a different specialization, even if the filename matches.
-        if(existing && (std::filesystem::exists(dest/binary,ec) ||
-                        std::filesystem::exists(dest/metadata,ec))) {
+        const bool donor=existing && (std::filesystem::exists(dest/binary,ec) ||
+                                      std::filesystem::exists(dest/metadata,ec));
+        u64 previousDigest{};
+        if(donor) {
             std::ifstream prior(dest/metadata,std::ios::binary);
             u32 ver{},abi{};u64 id{},perm{};
             Shader::Backend::Bindings old{};
@@ -105,15 +126,33 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
             if(ec||!size||size>(16u<<20)||size%4)continue;
             std::vector<u8> previous(size);
             std::ifstream file(dest/binary,std::ios::binary);
-            if(file.read(reinterpret_cast<char*>(previous.data()),size) &&
-               XXH3_64bits(previous.data(),size)==row.output_digest)ready[row.key]=true;
-            continue;
+            if(!file.read(reinterpret_cast<char*>(previous.data()),size))continue;
+            previousDigest=XXH3_64bits(previous.data(),size);
+            if(!adapt){
+                if(previousDigest==row.output_digest)ready[row.key]=true;
+                continue;
+            }
         }
         auto code=Shader::Wad137::Code175(row.seed);
         if(code.empty() || (row.code_digest && XXH3_64bits(code.data(),code.size_bytes())!=row.code_digest))continue;
         ++eligible;
         if(rt.hw_stage==Shader::HwStage::Vertex && rt.hw.vs.motion_vectors)continue;
         Shader::ShaderParams params{std::span<const u32,16>(flat.data(),16),code,row.seed};
+        if(adapt) {
+            // Check the original fingerprint without submitting the reference
+            // module. Do not use 840 bytecode or its descriptor set on the 830.
+            auto referenceRuntime=rt;
+            Shader::Info reference(rt.hw_stage,rt.sw_stage,params);
+            reference.replay175=flat;
+            Shader::Gcn::FetchShaderSnapshot emptyRef{};
+            emptyRef.info=&reference;
+            Shader::Gcn::ScopedFetchShaderSnapshot snapshot(emptyRef);
+            auto bindings=start;
+            const auto irRef=Shader::TranslateProgram(code,pools,reference,referenceRuntime,src);
+            if(reference.translation_failed || reference.has_fetch_shader || reference.invalid175)continue;
+            const auto check=Shader::Backend::SPIRV::EmitSPIRV(src,referenceRuntime,irRef,bindings);
+            if(check.empty() || XXH3_64bits(check.data(),check.size()*4)!=row.output_digest)continue;
+        }
         Shader::Info info(rt.hw_stage,rt.sw_stage,params);
         info.replay175=flat;
         Shader::Gcn::FetchShaderSnapshot empty{};
@@ -124,7 +163,24 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
         if(info.translation_failed || info.has_fetch_shader || info.invalid175) continue;
         auto spv=Shader::Backend::SPIRV::EmitSPIRV(profile,rt,ir,binding);
         ++compiled;
-        if(spv.empty() || XXH3_64bits(spv.data(),spv.size()*4)!=row.output_digest)continue;
+        if(spv.empty() || spv.front()!=0x07230203u)continue;
+        const auto emitted=XXH3_64bits(spv.data(),spv.size()*4);
+        if(!adapt && emitted!=row.output_digest)continue;
+        if(adapt) {
+            u16 mask=0;
+            const auto slots=std::min<u32>(profile.uniform_buffer_slots,info.buffers.size());
+            for(u32 j=0;j<slots;++j) {
+                const auto& desc=info.buffers[j];
+                if(Shader::UniformBufferSizeLog2(profile,info,desc,desc.GetSharp(info),j))
+                    mask|=u16(1u<<j);
+            }
+            masks.emplace(row.key,mask);
+            changed179+=emitted!=row.output_digest;
+            if(donor) {
+                if(previousDigest==emitted)ready[row.key]=true;
+                continue;
+            }
+        }
         Shader::StageSpecialization spec(info,rt,profile,start);
         Serialization::Archive ar;
         Serialization::Writer meta{ar};
@@ -152,6 +208,10 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
             u64 id{};
             std::memcpy(&id,data.data()+8+j*8,8);
             if(id&&!ready.contains(id))ok=false;
+            if(adapt && !compute && id && ready.contains(id)) {
+                const auto mask=masks.at(id);
+                std::memcpy(data.data()+len-12+j*2,&mask,2);
+            }
         }
         if(!ok) continue;
         const auto filename=fmt::format("{}_{:#018x}.key",compute?'c':'g',name);
@@ -181,6 +241,7 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
                     data.data(),len))return false;
         ++published;
     }
+    std::fprintf(stderr,"GOW179 active profile modules changed=%u\n",changed179);
     std::fprintf(stderr,"GOW176 WAD=%u emitted=%u exactIncludingReuse=%zu newKeys=%u/%u\n",
                  eligible,compiled,ready.size(),published,keys);
     if(!published||cancelled()||!Publish(scratch/"profile.bin",&profile,sizeof(profile)))return false;

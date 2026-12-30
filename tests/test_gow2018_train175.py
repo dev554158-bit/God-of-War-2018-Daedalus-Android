@@ -60,7 +60,13 @@ class Offline175(unittest.TestCase):
             self.assertFalse((home/'active').exists())
 
     def test_gates(self):
-        self.assertIsNone(self.prepare('CUSA07410'))
+        self.assertIsNone(self.prepare('CUSA07410','01.00'))
+        self.assertIsNone(self.prepare('CUSA07408','01.36'))
+        self.assertIsNone(self.prepare('CUSA07411','01.36'))
+        self.assertIsNone(self.prepare('CUSA99999','01.35'))
+        for title in r.SUPPORTED:
+            self.assertIsNotNone(self.prepare(title,'01.35'))
+        self.assertIsNotNone(self.prepare('CUSA07410','01.36'))
         self.assertIsNone(self.prepare(version='01.00'))
         self.catalog([0])
         self.assertIsNone(self.prepare())
@@ -183,3 +189,22 @@ class Offline175(unittest.TestCase):
             r.embedded178(self.root,env,stamps)
             self.assertEqual(env,{'GOW178_EMBEDDED':'1'})
             self.assertEqual(stamps,[('eboot.bin',gow2018.SHA)])
+
+    def test_eu179_clean(self):
+        import gow2018
+        exe=self.root/'eboot.bin'
+        exe.write_bytes(b'eu fixture')
+        with patch.object(gow2018,'EU138',r.digest(exe)):
+            env,stamps={},[]
+            r.embedded178(self.root,env,stamps,'CUSA07408','01.35')
+            self.assertEqual(env,{})
+            r.embedded178(self.root,env,stamps,'CUSA07410','01.36')
+            self.assertEqual(env,{'GOW178_EMBEDDED':'1'})
+        home=self.root/'r73'
+        home.mkdir()
+        model_path=self.prepare('CUSA07410','01.36')
+        with patch.dict(os.environ,GOW175_MODEL=str(model_path)):
+            dest=r.begin(home,self.root,'precompile','CUSA07410')
+        self.assertTrue((dest/'cold175').exists())
+        self.assertTrue(r.recipes(dest,'CUSA07410').is_dir())
+        self.assertFalse(r.recipes(dest,'CUSA07408').exists())
