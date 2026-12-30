@@ -758,7 +758,7 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
             .resourceOffset = (start - base_block) << block_shift,
             .size = (end - start) << block_shift,
             .memory = backing.memory,
-            .memoryOffset = backing.offset + ((start - backing.start) << block_shift),
+            .memoryOffset = (backing.offset + (start - backing.start)) << block_shift,
         });
     });
 
@@ -788,7 +788,12 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     }
     Gow3Stats::Timer timer{Gow3Stats::t_resident};
 
+    // Sparse arenas are also addressed via the BDA page table.
+    const vk::MemoryAllocateFlagsInfo address_flags{
+        .flags = vk::MemoryAllocateFlagBits::eDeviceAddress,
+    };
     const vk::MemoryAllocateInfo alloc_info = {
+        .pNext = &address_flags,
         .allocationSize = resident_blocks << block_shift,
         .memoryTypeIndex = arena_memory_type_index,
     };
@@ -807,7 +812,7 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         backing.start = range.start;
         backing.end = range.end;
         backing.memory = device_memory;
-        backing.offset = memory_offset;
+        backing.offset = memory_offset >> block_shift;
         resident_ranges.Add(backing);
 
         LOG_INFO(Render, "Making range start={}, end={} resident", backing.start, backing.end);
@@ -1050,6 +1055,43 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
             .bindCount = static_cast<u32>(binds.binds.size()),
             .pBinds = binds.binds.data(),
         });
+    }
+
+    // Turnip compatibility: keep timeline semaphores out of vkQueueBindSparse.
+    // Serialize only residency changes. Normal draw submissions stay asynchronous.
+    static const bool host_order = std::getenv("DAEDALUS_TLOU2_GPU") != nullptr;
+    if (host_order) {
+        const auto device = instance.GetDevice();
+        const auto prior_tick = info.prior_draw_tick;
+        const auto phase = [&](const char* name) {
+            if (prior_tick < 64)
+                std::fprintf(stderr,"TLOU2 residency prior=%llu arenas=%zu phase=%s\n",
+                    (unsigned long long)prior_tick, buffer_binds.size(), name);
+        };
+        phase("prior");
+        if (prior_tick) scheduler.GetWorkSemaphore()->Wait(prior_tick);
+        const vk::BindSparseInfo batch{
+            .bufferBindCount = static_cast<u32>(buffer_binds.size()),
+            .pBufferBinds = buffer_binds.data(),
+        };
+        auto fence = Vulkan::Check(device.createFenceUnique({}));
+        phase("bind");
+        auto result = instance.GetSparseQueue().bindSparse(batch, *fence);
+        if (result == vk::Result::eSuccess) {
+            phase("wait");
+            do {
+                result = device.waitForFences(*fence, true, 2000000000ULL);
+                if (result == vk::Result::eTimeout)
+                    std::fprintf(stderr,"TLOU2 residency pending prior=%llu\n",(unsigned long long)prior_tick);
+            } while (result == vk::Result::eTimeout);
+        }
+        if (result != vk::Result::eSuccess) {
+            std::fprintf(stderr,"TLOU2 residency failed result=%d\n",int(result));
+            std::abort();
+        }
+        phase("ready");
+        pending_binds.clear();
+        return;
     }
 
     const u64 signal_tick = memory_semaphore.NextTick();

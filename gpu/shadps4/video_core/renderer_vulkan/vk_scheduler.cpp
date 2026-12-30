@@ -478,7 +478,7 @@ void Scheduler::AllocateWorkerCommandBuffers() {
 }
 
 void Scheduler::SubmitExecution(SubmitInfo& info) {
-    std::scoped_lock lk{submit_mutex};
+    std::scoped_lock serial{submit_order};
     const u64 signal_value = work_semaphore.NextTick();
 
     // BACHATA ARM64's bounded timeline policy: do not issue
@@ -507,20 +507,33 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     }
 #endif
 
-    if (on_submit) {
-        info.prior_draw_tick = signal_value > 1 ? signal_value - 1 : 0;
-        on_submit(info);
-    }
-
+    const auto phase = [&](const char* name) {
+        if (signal_value<=32) std::fprintf(stderr,"TLOU2 submit tick=%llu phase=%s\n",
+            (unsigned long long)signal_value,name);
+    };
+    phase("prepare");
+    if (before_end) before_end(info);
     EndRendering();
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {
         // Until the next submission's first timestamp: mostly the GPU waiting for it.
         profiler->Mark(0x5B317ull, [] { return std::string{"(between submissions: GPU idle)"}; });
     }
+    Gow3Copy::FlushBatch();
+    phase("record");
     SyncRecording();
+    phase("copy");
     // Guest memory copies into staging read by this submission (copy threads).
     WaitHostCopies();
+    phase("end");
     Check(current_cmdbuf.end());
+    // Only sparse binding and submission share a queue with the presenter.
+    phase("queue-lock");
+    std::unique_lock lk{submit_mutex};
+    phase("residency");
+    if (on_submit) {
+        info.prior_draw_tick = signal_value > 1 ? signal_value - 1 : 0;
+        on_submit(info);
+    }
 
     const vk::Semaphore timeline = work_semaphore.Handle();
     info.AddSignal(timeline, signal_value);
@@ -555,7 +568,12 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
 
     ImGui::Core::TextureManager::Submit();
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
-    ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    lk.unlock();
+    if (submit_result != vk::Result::eSuccess) {
+        std::fprintf(stderr,"TLOU2 queue failure tick=%llu result=%d\n",
+                     (unsigned long long)signal_value,int(submit_result));
+        std::abort();
+    }
 
     // On Android, completion is cached and advanced by the bounded wait
     // above, explicit guest readback waits, or the deferred-ops poller (which

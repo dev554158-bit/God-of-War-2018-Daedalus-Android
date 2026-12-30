@@ -704,7 +704,8 @@ public:
     void EndRendering();
 
     /// Sets a function to be called on every scheduler submission.
-    void SetSubmitCallback(SubmitFunc&& on_submit) {
+    void SetSubmitCallback(SubmitFunc&& prepare, SubmitFunc&& on_submit) {
+        before_end = std::move(prepare);
         this->on_submit = std::move(on_submit);
     }
 
@@ -954,6 +955,8 @@ private:
     Semaphore work_semaphore;
     CommandPool command_pool;
     DynamicState dynamic_state;
+    std::mutex submit_order;
+    SubmitFunc before_end{};
     SubmitFunc on_submit{};
     vk::CommandBuffer current_cmdbuf;
     std::condition_variable_any event_cv;
