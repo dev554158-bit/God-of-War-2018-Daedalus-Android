@@ -1,0 +1,372 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -146,6 +146,7 @@
+     ~PipelineCache();
+     vk::PipelineCache HostCache137() const { return *pipeline_cache; }
+     u32 hostCount137{};
++    u32 driverOnly166{};
+ 
+     /// Loads the pipelines of earlier sessions. gow3: called by the presenter once the window
+     /// can show a loading screen; `progress(done, total)` follows the pipelines read.
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "gow112_offline.h"
++#include "gow123_feedback.h"
+ #include <cstdio>
+ #include "gow88_output.h"
+ #include "gow159_boot.h"
+@@ -224,6 +225,7 @@
+         Gow3Overlay::SetLoading(true, done, total);
+         PresentLoadingFrame();
+     });
++    if (!offline111 && Gow123::standard166) Gow123::live = true;
+     if (!offline111) Gow3Overlay::SetLoading(false, 0, 0);
+ 
+     // Offline cache preparation starts the Vulkan renderer and rebuilds only persisted pipeline
+@@ -246,6 +248,7 @@
+             if (report) {
+                 report << "status=" << status << '\n'
+                        << "loaded=" << warmup_result.loaded << '\n'
++                       << "driver_only=" << cache.driverOnly166 << '\n'
+                        << "host_only=" << int(warmup_result.host_only) << '\n'
+                        << "total=" << warmup_result.total << '\n';
+                 report.close();
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+@@ -20,6 +20,7 @@
+     std::mutex mutex;
+     std::condition_variable work, idle;
+     std::deque<std::packaged_task<void()>> jobs;
++    const unsigned limit;
+     unsigned active{};
+     bool stop{};
+     std::vector<std::thread> workers;
+@@ -48,7 +49,8 @@
+         }
+     }
+ public:
+-    explicit Queue(unsigned count=2) {
++    size_t Workers() const { return workers.size(); }
++    explicit Queue(unsigned count=2, unsigned capacity=24) : limit(capacity) {
+         workers.reserve(count);
+         for (unsigned i=0;i<count;++i) {
+             try { workers.emplace_back([this,i]{Run(i);}); }
+@@ -65,7 +67,7 @@
+         auto ready=task.get_future().share();
+         {
+             std::lock_guard lock(mutex);
+-            if (!workers.empty() && jobs.size()<24 && !stop) {
++            if (!workers.empty() && jobs.size()<limit && !stop) {
+                 jobs.emplace_back(std::move(task));
+                 work.notify_one();
+                 return ready;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.h b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.h
+@@ -84,6 +84,8 @@
+         pending137.store(false,std::memory_order_release);
+         const auto us=std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now()-begin).count();
++        extern std::atomic<u64> g_gow3_compile_wait_ns;
++        g_gow3_compile_wait_ns.fetch_add(us*1000,std::memory_order_relaxed);
+         if (us >= 1000) std::fprintf(stderr,"GOW137 bind wait us=%lld\n",(long long)us);
+     }
+     vk::UniquePipeline pipeline;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <cstdlib>
+ #include "gow57_schedule.h"
++#include "gow165_cache.h"
+ #include <atomic>
+ #include <cstdio>
+ #include <chrono>
+@@ -605,20 +606,26 @@
+         create137(sdata,shader_stages,false);
+         return;
+     }
+-    // No enabled blend means the command cannot require a second square pass.
++    // Only MIN/MAX can need the second pass. Preserve its synchronous checks.
+     bool plain137=true;
+     for (u32 i=0; i<key.num_color_attachments; ++i)
+-        if (key.blend_controls[i].enable) plain137=false;
++        if (!Gow165::CanDefer(key.blend_controls[i])) plain137=false;
+     std::promise<std::pair<vk::Pipeline,vk::Pipeline>> promise137;
+     if (plain137) ticket137=promise137.get_future().share();
+-    driver137=queue137->Submit([this, promise137=std::move(promise137), plain137,
++    const auto caller165 = std::this_thread::get_id();
++    driver137=queue137->Submit([this, caller165, promise137=std::move(promise137), plain137,
+                                create137, data=sdata, stages137=std::move(shader_stages),
+                                dirty137]() mutable {
+         const auto begin=Clock::now();
+         create137(data,stages137,true);
+         if (plain137) promise137.set_value(std::make_pair(*pipeline,*single59));
+         if (dirty137) dirty137->fetch_add(1,std::memory_order_release);
+-        const auto us=NsSince(begin)/1000;
++        const auto elapsed165=NsSince(begin);
++        if (std::this_thread::get_id() != caller165) {
++            extern std::atomic<u64> g_gow3_async_ns;
++            g_gow3_async_ns.fetch_add(elapsed165,std::memory_order_relaxed);
++        }
++        const auto us=elapsed165/1000;
+         if (us>=2000) std::fprintf(stderr,"GOW137 driver us=%llu\n",(unsigned long long)us);
+     });
+     pending137.store(true,std::memory_order_release);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -2,6 +2,8 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "gow123_feedback.h"
++#include "gow165_cache.h"
++#include "gow138_ram.h"
+ #include <atomic>
+ #include <chrono>
+ #include <cstdlib>
+@@ -331,6 +333,7 @@
+ }
+ 
+ struct PipelineCache::DriverCacheState {
++    bool standard_offline165{};
+     DriverCacheFile::Identity identity;
+     std::filesystem::path directory;
+     std::mutex mutex;
+@@ -373,6 +376,8 @@
+                 if (index == 0 && Gow123::Root() && !Gow123::Restore() &&
+                     (DriverCacheFile::Load(File(0), identity) != bytes || !Gow123::Mark("saved")))
+                     return false;
++                if (index == 0 && standard_offline165)
++                    std::fprintf(stderr,"GOW165 offline snapshot=%d\n", int(Gow165::Publish(directory)));
+                 saved_hashes[index] = hash;
+                 if (index == 0) primary_saved = true;
+                 std::printf("Driver pipeline cache: saved %zu bytes (slot %zu)\n", size, index);
+@@ -400,6 +405,13 @@
+             state.identity.device, state.identity.driver, DriverCacheFile::Checksum(state.identity.uuid));
+         state.directory = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+             Common::ElfInfo::Instance().GameSerial() / "driver-v1" / key;
++        state.standard_offline165 = !Gow123::Root() && std::getenv("GOW165_TURNIP") &&
++            std::getenv("GOW3_PRECOMPILE_ONLY") && instance.GetDriverID() == vk::DriverId::eMesaTurnip;
++        if (state.standard_offline165) {
++            auto prior = Gow165::TakeProfile(state.directory,state.identity,profile);
++            std::fprintf(stderr,"GOW165 offline verifiedBytes=%zu\n",prior.size());
++            return prior;
++        }
+         if (!load_saved_cache) {
+             std::printf("Driver pipeline cache: loading disabled for clean offline rebuild; saving remains enabled\n");
+             return {};
+@@ -634,11 +646,19 @@
+         LOG_INFO(Render_Vulkan, "gow3: async graphics compilation ready ({} capture, {} compile workers)",
+                  capture_count, count);
+     }
++    if (!Gow123::Root() && std::getenv("GOW165_TURNIP") &&
++        instance.GetDriverID()==vk::DriverId::eMesaTurnip && !instance.GetPipelineBinaryGlobalKey().keySize)
++        Gow123::standard166 = true;
+     StartDriverCache();
+-    if (std::getenv("GOW137_ORDERED") && std::getenv("GOW2018_REQUIRE_PIPELINES") &&
++    const bool turnip165 = std::getenv("GOW165_TURNIP") &&
++                           instance.GetDriverID() == vk::DriverId::eMesaTurnip;
++    if ((std::getenv("GOW137_ORDERED") || turnip165) &&
++        std::getenv("GOW2018_REQUIRE_PIPELINES") &&
+         !std::getenv("GOW3_PRECOMPILE_ONLY") && !EmulatorSettings.IsShaderCollect() &&
+         !instance.GetPipelineBinaryGlobalKey().keySize) {
+-        builds137 = std::make_unique<Gow137::Queue>(2);
++        const unsigned limit = Gow138Ram::selected().workers == 2 ? 8u : 24u;
++        builds137 = std::make_unique<Gow137::Queue>(2, limit);
++        std::fprintf(stderr, "GOW165 ordered workers=%zu limit=%u\n",builds137->Workers(),limit);
+         std::fprintf(stderr,"GOW137 ordered driver builds enabled\n");
+     }
+ }
+@@ -1039,14 +1059,16 @@
+             sel.fetch_shader = program.modules.at(index).spec.fetch_shader_data;
+         }
+         GraphicsPipeline::SerializationSupport sdata{};
++        // A direct recorder must bind immediately. Avoid enqueue + wait there.
++        auto* ordered165 = builds137 && scheduler.IsRecordingDeferred() ? builds137.get() : nullptr;
+         it.value() = std::make_unique<GraphicsPipeline>(
+             instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
+             sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false,
+-            builds137.get(), driver_cache ? &driver_cache->generation : nullptr);
++            ordered165, driver_cache ? &driver_cache->generation : nullptr);
+ 
+         RegisterPipelineData(sel.graphics_key, pipeline_hash, sdata);
+         ++num_new_pipelines;
+-        if (!builds137 && driver_cache) driver_cache->generation.fetch_add(1, std::memory_order_release);
++        if (!ordered165 && driver_cache) driver_cache->generation.fetch_add(1, std::memory_order_release);
+ 
+         if (EmulatorSettings.IsShaderCollect()) {
+             for (auto stage = 0; stage < MaxShaderStages; ++stage) {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "gow123_feedback.h"
+ #include "gow109_recipes.h"
++#include "gow166_plan.h"
+ #include "common/elf_info.h"
+ #include <algorithm>
+ #include <atomic>
+@@ -741,6 +742,9 @@
+         it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
+                                                        *pipeline_cache, compute_key,
+                                                        *sel.infos[0], sel.modules[0], sdata, true);
++        // Offline never submits guest commands. Only the cache, modules and
++        // key reservations need to survive until the final checkpoint.
++        if (std::getenv("GOW3_PRECOMPILE_ONLY")) it.value().reset();
+     }
+ 
+     sel.infos.fill(nullptr);
+@@ -849,6 +853,9 @@
+         it.value() = std::make_unique<GraphicsPipeline>(
+             instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
+             sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, true);
++        // Offline never submits guest commands. Only the cache, modules and
++        // key reservations need to survive until the final checkpoint.
++        if (std::getenv("GOW3_PRECOMPILE_ONLY")) it.value().reset();
+     }
+ 
+     sel.infos.fill(nullptr);
+@@ -1006,16 +1013,26 @@
+         std::fprintf(stderr,"GOW137 cold host=%u guest=0\n",hostCount137);
+         return {hostCount137, hostCount137, true, true};
+     };
+-    if (!CheckCacheProfile()) {
+-        if (missingProfile137) return cold137();
+-        return {};
+-    }
++    const bool local166 = CheckCacheProfile();
++    if (!local166 && !missingProfile137) return {};
++    auto& store166 = Storage::DataBase::Instance();
++    const auto localKeys166 = local166 ? u32(store166.CountBlobs(Storage::BlobType::PipelineKey)) : 0u;
++    Gow166::Plan plan166;
++    if (const auto* root=std::getenv("GOW3_GPU_USER_DIR");
++        root && std::getenv("GOW3_PRECOMPILE_ONLY") && std::getenv("GOW165_TURNIP") &&
++        !Gow123::Root() && !EmulatorSettings.IsPipelineCacheArchived() &&
++        instance.GetDriverID()==vk::DriverId::eMesaTurnip && !instance.GetPipelineBinaryGlobalKey().keySize) {
++        plan166=Gow166::Find(root,profile,std::string(Common::ElfInfo::Instance().GameSerial()),
++                             localKeys166,Serialization::PipelineKeyVersion,
++                             Serialization::ShaderMetaVersion,Serialization::GowShaderVersion());
++        std::fprintf(stderr,"GOW166 offline local=%u replay=%u\n",localKeys166,plan166.keys);
++    }
++    if (!local166 && !plan166.keys) return cold137();
+ 
+     reused_stages116=0;
+     u32 num_pipelines{};
+     u32 num_total_pipelines{};
+-    const u32 expected =
+-        u32(Storage::DataBase::Instance().CountBlobs(Storage::BlobType::PipelineKey));
++    const u32 expected = localKeys166 + plan166.keys;
+     const auto started = std::chrono::steady_clock::now();
+     // Reserve before starting workers. No module or selection outlives its
+     // own database. Avoid unbounded allocation on an oversized directory.
+@@ -1023,7 +1040,8 @@
+     graphics_pipelines.reserve(graphics_pipelines.size()+reserve);
+     program_cache.reserve(program_cache.size()+reserve);
+     for (auto& index : warm_stages116) index.reserve(reserve/4);
+-    const u32 warmup_threads = Gow138Ram::selected().cap(WarmupPool::Threads());
++    const bool offline165 = std::getenv("GOW3_PRECOMPILE_ONLY") != nullptr;
++    const u32 warmup_threads = offline165 ? 0 : Gow138Ram::selected().cap(WarmupPool::Threads());
+     std::unique_ptr<WarmupPool> pool;
+     if (warmup_threads) {
+         pool = std::make_unique<WarmupPool>(warmup_threads);
+@@ -1037,8 +1055,7 @@
+         }
+     };
+ 
+-    Storage::DataBase::Instance().ForEachBlob(
+-        Storage::BlobType::PipelineKey, [&](std::vector<u8>&& data) {
++    const auto load166 = [&](std::vector<u8>&& data) {
+             ++num_total_pipelines;
+             report();
+ 
+@@ -1064,7 +1081,30 @@
+             if (result) {
+                 ++num_pipelines;
+             }
+-        });
++    };
++    if (local166)
++        store166.ForEachBlob(Storage::BlobType::PipelineKey,load166);
++    if (plan166.keys && num_pipelines == localKeys166 && num_total_pipelines == localKeys166) {
++        // Dedicated process, no guest and no Vulkan workers. The only
++        // cross-pass state is the native cache built on this device.
++        sel.infos.fill(nullptr);
++        sel.modules.fill(nullptr);
++        sel.fetch_shader.reset();
++        for (auto& index : warm_stages116) index.clear();
++        graphics_pipelines.clear();
++        compute_pipelines.clear();
++        for (const auto& entry:program_cache) {
++            if (!entry.second) continue;
++            for (const auto& module:entry.second->modules)
++                if (module.module) instance.GetDevice().destroyShaderModule(module.module);
++        }
++        program_cache.clear();
++        store166.ReplayReadPath(plan166.directory);
++        store166.ForEachBlob(Storage::BlobType::PipelineKey,load166);
++        store166.ReplayReadPath({});
++        driverOnly166 = num_pipelines-localKeys166;
++        std::fprintf(stderr,"GOW166 driver-only built=%u expected=%u\n",driverOnly166,plan166.keys);
++    }
+ 
+     for (auto& index : warm_stages116) {
+         index.clear();
+@@ -1107,6 +1147,12 @@
+     }
+ 
+     Storage::DataBase::Instance().FinishPreload();
++    if (offline165) {
++        std::fprintf(stderr,"GOW165 offline released=%u read=%u expected=%u\n",
++                     num_pipelines,num_total_pipelines,expected);
++        // A key missed by the walk must prevent publishing a partial cache.
++        num_total_pipelines = std::max(num_total_pipelines,expected);
++    }
+     Gow123::Warm(num_pipelines, num_total_pipelines);
+     if (!num_total_pipelines && !expected) return cold137();
+     return {num_pipelines, num_total_pipelines, true};
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "video_core/gow140_trace.h"
+ #include "gow109_draw.h"
++#include "gow165_cache.h"
+ #include "gow125_packet.h"
+ #include "gow88_output.h"
+ #include "video_core/gow_graphics_log.h"
+@@ -46,6 +47,7 @@
+ #include "gow59_vertex.h"
+ 
+ namespace Vulkan {
++extern std::atomic<u64> g_gow3_compile_wait_ns;
+ // Opt-in capture on the GPU command stream. Keep only a grid of original
+ // texels, without tone mapping or interpreting HDR as 8-bit display color.
+ namespace {
+@@ -1838,7 +1840,7 @@
+             }
+         };
+         if (ticket137.valid()) {
+-            const auto& ready=ticket137.get();
++            const auto& ready=Gow165::Wait(ticket137, g_gow3_compile_wait_ns);
+             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics,
+                 candidate59 && ready.second ? ready.second : ready.first);
+         } else if (need_bind) cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+@@ -2080,7 +2082,7 @@
+     }
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+-        const auto actual137=ticket137.valid() ? ticket137.get().first : handle;
++        const auto actual137=ticket137.valid() ? Gow165::Wait(ticket137, g_gow3_compile_wait_ns).first : handle;
+         for (const vk::Pipeline bound : {actual137, square}) {
+             if (filtered || skip92) break;
+             if (!bound) {

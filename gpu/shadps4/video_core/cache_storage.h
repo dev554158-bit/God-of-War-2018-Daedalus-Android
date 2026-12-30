@@ -32,6 +32,12 @@ public:
         return opened;
     }
     void FinishPreload();
+
+    // Used only inside the serial offline renderer. Writes, Clear() and
+    // the driver's cache continue to target the selected game profile.
+    void ReplayReadPath(const std::filesystem::path& source) {
+        replay_path = source;
+    }
     /// gow3: removes every cached blob (an incompatible cache is rebuilt, not ignored).
     void Clear();
 
@@ -52,6 +58,10 @@ public:
 
 private:
     std::jthread io_worker{};
+    const std::filesystem::path& ReadPath() const {
+        return replay_path.empty() ? cache_path : replay_path;
+    }
+    std::filesystem::path replay_path{};
     std::filesystem::path cache_path{};
     bool opened{};
 };

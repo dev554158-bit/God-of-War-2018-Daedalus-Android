@@ -317,6 +317,14 @@ class MainActivity : ComponentActivity() {
         if ((exit == 0) != (values["status"] == "complete")) return ""
         if (exit == 0 && (total == 0L || loaded != total)) return ""
         val gcn = values["wad_gcn"]?.toIntOrNull() ?: 0
+        val driverOnly = values["driver_only"]?.toLongOrNull() ?: 0L
+        if (exit == 0 && driverOnly in 1L..loaded) {
+            val local = loaded - driverOnly
+            return if (resources.configuration.locales[0].language == "pt")
+                "$local pipelines do perfil atual. O driver preparou mais $driverOnly a partir de outras cenas. Efeitos novos ainda podem exigir compilação."
+            else
+                "$local pipelines from this profile. The driver prepared $driverOnly more from recorded scenes. New effects may still need compilation."
+        }
         if (exit == 0 && gcn > 0) {
             val host = values["host_only"] == "1"
             return if (resources.configuration.locales[0].language == "pt") {

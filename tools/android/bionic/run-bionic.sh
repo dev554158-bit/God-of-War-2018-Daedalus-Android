@@ -452,7 +452,14 @@ export GOW2018_IMPORT_LOG=1 GOW3_PRESENT_THREAD=1 GOW3_STALE_READBACK=0 GOW3_FRA
 export GOW3_THREAD_TRACE="${GOW3_THREAD_TRACE:-1}"
 echo "GOW2018 CPU thread trace: ${GOW3_THREAD_TRACE} (250 ms /proc sampling; profiler cost logged)"
 # R123: the probe above must not select or publish an optimized generation.
-unset GOW123_ROOT GOW123_RESTORE
+unset GOW123_ROOT GOW123_RESTORE GOW165_TURNIP
+# No recovery or system-driver opt-in. The renderer checks the actual
+# Vulkan driver and binary mode again. IR3 search remains allowlisted below.
+if [ "${level:-0}" = 0 ] && [ "${GOW165_DISABLE:-0}" != 1 ] &&
+   { [ "$turnip" = custom ] || [ "$turnip" = gen8 ]; } &&
+   { [ "$action" = game ] || [ "$action" = precompile ]; }; then
+    export GOW165_TURNIP=1
+fi
 generation=
 companion135=0
 if { [ "$turnip" = custom ] || [ "$turnip" = gen8 ]; } && [ "${level:-0}" = 0 ] &&

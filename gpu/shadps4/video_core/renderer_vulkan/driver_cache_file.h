@@ -27,9 +27,10 @@ inline bool ValidPayload(std::span<const std::uint8_t> data, const Identity& id)
            header[2] == id.vendor && header[3] == id.device &&
            std::memcmp(data.data() + 16, id.uuid.data(), 16) == 0;
 }
-inline std::vector<std::uint8_t> Encode(std::span<const std::uint8_t> data, const Identity& id) {
+inline std::vector<std::uint8_t> Header(std::span<const std::uint8_t> data, const Identity& id) {
     if (!ValidPayload(data, id)) return {};
     std::vector<std::uint8_t> out;
+    out.reserve(48);
     const auto append = [&](auto value) {
         auto* bytes = reinterpret_cast<const std::uint8_t*>(&value);
         out.insert(out.end(), bytes, bytes + sizeof(value));
@@ -38,19 +39,29 @@ inline std::vector<std::uint8_t> Encode(std::span<const std::uint8_t> data, cons
     append(id.vendor); append(id.device); append(id.driver);
     out.insert(out.end(), id.uuid.begin(), id.uuid.end());
     append(std::uint64_t(data.size())); append(Checksum(data));
-    out.insert(out.end(), data.begin(), data.end());
     return out;
 }
-inline std::vector<std::uint8_t> Decode(std::span<const std::uint8_t> file, const Identity& id) {
-    if (file.size() < 80 || file.size() > MaxBytes + 48) return {};
+inline std::vector<std::uint8_t> Encode(std::span<const std::uint8_t> data, const Identity& id) {
+    auto out = Header(data,id);
+    if (out.empty()) return {};
+    out.insert(out.end(),data.begin(),data.end());
+    return out;
+}
+inline bool Validate(std::span<const std::uint8_t> file,
+                     std::span<const std::uint8_t> data, const Identity& id) {
+    if (file.size() != 48 || data.size() < 32 || data.size() > MaxBytes) return false;
     std::array<std::uint32_t, 4> header{};
     std::uint64_t size{}, hash{};
     std::memcpy(header.data(), file.data(), 16);
     std::memcpy(&size, file.data() + 32, 8); std::memcpy(&hash, file.data() + 40, 8);
     if (header != std::array<std::uint32_t, 4>{0x31434447, id.vendor, id.device, id.driver} ||
-        std::memcmp(file.data() + 16, id.uuid.data(), 16) || size != file.size() - 48) return {};
+        std::memcmp(file.data() + 16, id.uuid.data(), 16) || size != data.size()) return false;
+    return ValidPayload(data,id) && Checksum(data) == hash;
+}
+inline std::vector<std::uint8_t> Decode(std::span<const std::uint8_t> file, const Identity& id) {
+    if (file.size() < 80 || file.size() > MaxBytes + 48) return {};
     const auto data = file.subspan(48);
-    if (!ValidPayload(data, id) || Checksum(data) != hash) return {};
+    if (!Validate(file.first(48),data,id)) return {};
     return {data.begin(), data.end()};
 }
 inline std::vector<std::uint8_t> Load(const std::filesystem::path& path, const Identity& id) {
@@ -58,14 +69,18 @@ inline std::vector<std::uint8_t> Load(const std::filesystem::path& path, const I
     if (!file) return {};
     const auto size = file.tellg();
     if (size < 80 || size > std::streamoff(MaxBytes + 48)) return {};
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    // Keep only one payload live, even for a full 128 MiB cache.
+    std::array<std::uint8_t,48> header{};
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size) - header.size());
     file.seekg(0);
-    if (!file.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()))) return {};
-    return Decode(bytes, id);
+    if (!file.read(reinterpret_cast<char*>(header.data()),header.size()) ||
+        !file.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size())) ||
+        !Validate(header,bytes,id)) return {};
+    return bytes;
 }
 inline bool Save(const std::filesystem::path& path, std::span<const std::uint8_t> data,
                  const Identity& id) {
-    const auto bytes = Encode(data, id);
+    const auto bytes = Header(data, id);
     if (bytes.empty()) return false;
     std::error_code error;
     std::filesystem::create_directories(path.parent_path(), error);
@@ -74,6 +89,7 @@ inline bool Save(const std::filesystem::path& path, std::span<const std::uint8_t
     {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         if (!file.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size())) ||
+            !file.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size())) ||
             !(file.flush())) return false;
     }
     std::filesystem::rename(temporary, path, error);

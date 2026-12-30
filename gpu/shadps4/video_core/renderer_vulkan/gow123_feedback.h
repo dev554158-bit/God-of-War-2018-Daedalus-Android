@@ -18,7 +18,12 @@ inline bool Restore() {
     static const bool restore = Root() && std::getenv("GOW123_RESTORE");
     return restore;
 }
-inline std::atomic<bool> restored{}, live{};
+inline std::atomic<bool> restored{}, live{}, standard166{};
+struct Stats166 {
+    std::atomic<unsigned> calls{}, hits{}, unknown{}, failed{};
+    std::atomic<unsigned long long> time_ns{};
+};
+inline Stats166 phases166[3][2];
 inline std::atomic<unsigned> requests{}, hits{}, unknown{}, failed{};
 inline std::atomic<unsigned long long> driver_ns{};
 inline bool Mark(const char* file) {
@@ -33,7 +38,8 @@ inline bool Mark(const char* file) {
 // Only attach feedback to ordinary creation, never pipeline binary replay.
 template<class Info, class Create>
 auto CreatePipeline(const Info& info, const char* kind, Create create) {
-    if (!Root()) return create(info);
+    const bool standard = !Root() && standard166.load(std::memory_order_relaxed);
+    if (!Root() && !standard) return create(info);
     auto ci = info;
     VkPipelineCreationFeedback feedback{};
     VkPipelineCreationFeedbackCreateInfo chain{};
@@ -48,6 +54,20 @@ auto CreatePipeline(const Info& info, const char* kind, Create create) {
     const bool ok = static_cast<int>(result.result) == VK_SUCCESS;
     const bool valid = ok && (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT);
     const bool hit = valid && (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT);
+    if (standard) {
+        const unsigned phase = live.load() ? 2u : std::getenv("GOW3_PRECOMPILE_ONLY") ? 0u : 1u;
+        auto& row = phases166[phase][kind[0]=='c'];
+        if (!ok) ++row.failed;
+        else if (!valid) ++row.unknown;
+        else if (hit) ++row.hits;
+        row.time_ns.fetch_add(ns,std::memory_order_relaxed);
+        const unsigned n = ++row.calls;
+        if (n==1 || n%64==0 || !ok || (phase==2 && ns>=50000000))
+            std::fprintf(stderr,"GOW166 phase=%s kind=%s calls=%u appHits=%u unknown=%u failed=%u sumUs=%llu\n",
+                phase==0 ? "offline" : phase==1 ? "warm" : "game", kind, n, row.hits.load(),
+                row.unknown.load(), row.failed.load(), row.time_ns.load()/1000);
+        return result;
+    }
     if (!ok) ++failed;
     else if (!valid) ++unknown;
     else if (hit) ++hits;
