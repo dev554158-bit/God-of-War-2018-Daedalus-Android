@@ -8,6 +8,10 @@
 #include "runtime.h"
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
+#include <ctype.h>
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -146,6 +150,7 @@ static ABI int32_t lib_init_id(void) { return new_id(); }
 static ABI int32_t ok_void(void) { return 0; }
 static ABI int32_t http_fail(void) { return HTTP_NETWORK; }
 /* Objects are created so setup code proceeds; any transfer fails as unplugged. */
+#include "tlou2_http.inc"
 static ABI int32_t http_object(void) { return new_id(); }
 static ABI int32_t http_epoll(int32_t ctx,void **handle) {
     (void)ctx;
@@ -905,8 +910,10 @@ static const RuntimeExport exports[]={
     {"sceNetCtlRegisterCallback",netctl_register}, {"sceNetCtlCheckCallback",netctl_check},
     {"sceNetCtlUnregisterCallback",netctl_unregister}, {"sceNetCtlGetNatInfo",netctl_nat},
     {"sceSslInit",lib_init_id}, {"sceSslTerm",ok_void},
-    {"sceHttpInit",lib_init_id}, {"sceHttpTerm",ok_void},
-    {"sceHttpCreateTemplate",http_object}, {"sceHttpDeleteTemplate",ok_void},
+    {"sceHttpInit",http_begin}, {"sceHttpTerm",http_release},
+    {"sceHttpCreateTemplate",http_template}, {"sceHttpDeleteTemplate",http_release},
+    {"sceHttpsSetSslCallback",http_ssl_callback}, {"sceHttpsLoadCert",http_cert},
+    {"sceHttpUriParse",http_parse}, {"sceHttpUriBuild",http_build},
     {"sceHttpCreateConnectionWithURL",http_object}, {"sceHttpCreateRequestWithURL",http_object},
     {"sceHttpSendRequest",http_fail}, {"sceHttpCreateEpoll",http_epoll},
     {"sceHttpSetNonblock",ok_void}, {"sceHttpSetConnectTimeOut",ok_void},

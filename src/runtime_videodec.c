@@ -179,10 +179,14 @@ static ABI int32_t videodec_delete(Ctrl *ctrl) {
 }
 
 #include "tlou2_video.inc"
+#include "tlou2_aac.inc"
 #ifdef __ANDROID__
 #include "tlou2_images.inc"
 #endif
 static const RuntimeExport exports[]={
+    {"sceAudiodecInitLibrary",aac_init}, {"sceAudiodecTermLibrary",aac_term},
+    {"sceAudiodecCreateDecoder",aac_create}, {"sceAudiodecDeleteDecoder",aac_delete},
+    {"sceAudiodecDecode",aac_decode},
 #ifdef __ANDROID__
     {"scePngDecCreate",png_create},
     {"scePngDecDelete",png_delete},
