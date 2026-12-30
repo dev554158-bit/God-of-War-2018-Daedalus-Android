@@ -39,6 +39,8 @@ class Profiles:
         self.components=defaultdict(Counter)
         self.signals=getattr(index,'signals',{})
         self.image_types=defaultdict(Counter)
+        self.formats=Counter()
+        self.links=defaultdict(Counter)
         self.vertex_slots=defaultdict(Counter)
         self.unbound_images=Counter()
         self.existing=defaultdict(set)
@@ -61,6 +63,10 @@ class Profiles:
             kind,group=index.info[h][:2]
             if kind==69:
                 for slot in range(max(0,counts[0]-2)):
+                    self.formats[buf[16*slot:16*slot+16]]+=1
+                    prev=buf[max(0,16*slot-16):16*slot]
+                    for key in ((counts[0],slot,prev),(None,slot,prev),(counts[0],slot,None)):
+                        self.links[key][buf[16*slot:16*slot+16]]+=1
                     self.vertex_slots[group,counts[0],slot][buf[16*slot:16*slot+16]]+=1
             elif kind==65:
                 for j in range(counts[1]):
@@ -258,6 +264,64 @@ class Profiles:
             tails=dict.fromkeys(items[:16]+list(self.joint_layouts(h,counts,base))+items[16:])
         return tuple(bodies),tuple(tails)
 
+    def extrapolate(self,h,counts,tails):
+        """Cross confirmed adjacent vertex formats and independent PS views."""
+        b,i,n=counts
+        kind=self.index.info[h][0]
+        if not tails:
+            return
+        if kind==69:
+            # Keep both reserved buffers and all non-vertex descriptors.
+            # Reuse a confirmed format across streams of the same descriptor
+            # class. Rank sparse edits before full layout reconstruction.
+            for tail in tails[:3]:
+                mask,buf,img,sam=fields(counts,tail)
+                for item,_ in self.formats.most_common(24):
+                    for pos in range(max(0,b-2)):
+                        off=pos*16
+                        original=buf[off:off+16]
+                        if (mask[127-pos]!=49 or item==original or
+                                item[1]&64!=original[1]&64):
+                            continue
+                        yield compose(counts,mask,buf[:off]+item+buf[off+16:],img,sam)
+            beam=[(1.,b'')]
+            for pos in range(max(0,b-2)):
+                expanded=[]
+                for score,prefix in beam:
+                    prev=prefix[-16:]
+                    local=self.links.get((b,pos,prev))
+                    broader=self.links.get((None,pos,prev))
+                    generic=self.links.get((b,pos,None))
+                    weights=Counter()
+                    for hist,w in ((local,5),(broader,2),(generic,1)):
+                        if hist:
+                            total=sum(hist.values())
+                            for item,freq in hist.most_common(8):
+                                weights[item]+=w*freq/total
+                    total=sum(weights.values())
+                    for item,m in weights.items():
+                        expanded.append((score*m/total,prefix+item))
+                beam=sorted(expanded,reverse=True)[:128]
+            ends={}
+            for tail in tails[:12]:
+                mask,buf,img,sam=fields(counts,tail)
+                ends[mask,buf[-32:],img,sam]=None
+            for _,prefix in beam:
+                for mask,end,img,sam in ends:
+                    yield compose(counts,mask,prefix+end,img,sam)
+        elif kind==65:
+            for tail in tails[:4]:
+                mask,buf,img,sam=fields(counts,tail)
+                for slot in range(i):
+                    bit=127-b-slot
+                    off=slot*24
+                    for value in (b'0',b'1'):
+                        yield compose(counts,mask[:bit]+value+mask[bit+1:],buf,img,sam)
+                    dist=self.components.get(((kind,None),(4,slot)))
+                    if dist:
+                        for item,_ in dist.most_common(8):
+                            yield compose(counts,mask,buf,img[:off]+item+img[off+24:],sam)
+
     def variants(self,h,start,fixed=None,limit=1):
         if h not in self.index.params or len(start)!=12 or limit<=0:
             return
@@ -266,11 +330,36 @@ class Profiles:
             bodies=tuple(dict.fromkeys(fragment_state(r,fixed) for r in bodies))
         exclude=self.existing.get((h,start),())
         produced=0
-        for body in bodies[:4]:
-            for tail in tails:
-                if body+tail in exclude:
+        emitted=set()
+        def ranked():
+            # Preserve the original prefix for every requested budget.
+            for body in bodies[:4]:
+                for tail in tails:
+                    if body+tail not in exclude:
+                        yield body+tail
+        old=ranked()
+        for spec in old:
+            yield start+spec
+            produced+=1
+            if produced>=limit:
+                return
+            if limit>32:
+                emitted.add(spec)
+            if produced>=32:
+                break
+        if limit>32 and bodies:
+            for tail in self.extrapolate(h,tuple(self.index.params[h][-3:]),tails):
+                spec=bodies[0]+tail
+                if spec in exclude or spec in emitted:
                     continue
-                yield start+body+tail
+                yield start+spec
+                produced+=1
+                if produced>=limit:
+                    return
+                emitted.add(spec)
+        for spec in old:
+            if spec not in emitted:
+                yield start+spec
                 produced+=1
                 if produced>=limit:
                     return

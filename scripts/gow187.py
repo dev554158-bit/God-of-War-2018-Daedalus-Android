@@ -520,21 +520,44 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
         existing,templates,prior=pools[grouping]
         # A single row per template, not per future permutation.
         ps=stages.get(stage_id(h,0)) if shared else None
-        for state,q in templates:
+        for rank,(state,q) in enumerate(templates):
             # RuntimeInfo carries the eight color buffers of a known PS.
             if ps and ps[1][256:320]!=state[136:200]:
                 continue
             scale=q*weight
+            breadth=0
+            if shared:
+                # Reserve a minimum exploration depth. Sparse states cover the
+                # first slots, while common states get proportionally more.
+                if rank==0:
+                    breadth=min(48,max(20,5+perms[j]+int(perms[j]**0.5)))
+                    if mask<0:
+                        breadth=min(breadth,16 if h in known else 48)
+                        if perms[j]<8:
+                            breadth=6
+                elif mask>0:
+                    breadth=16 if rank<3 and 8<=perms[j]<32 else 6
+                else:
+                    breadth=1
             if existing:
-                pending.append((-scale*existing[0][0],h,j,0,state,scale,grouping))
+                pending.append((-max(scale*existing[0][0],0.001 if shared else 0),h,j,0,state,scale,grouping,breadth))
             if future and perms[j]<65536:
-                pending.append((-scale*prior,h,j,-1,state,scale,grouping))
+                pending.append((-max(scale*prior,0.001 if breadth else 0),h,j,-1,state,scale,grouping,breadth))
     heapq.heapify(pending)
     count=0
+    coverage=False
     while pending and count<limit:
+        if shared and not coverage and count>=262144:
+            coverage=True
+            for i,(prio,h,j,step,state,scale,grouping,width) in enumerate(pending):
+                if i%4096==0:
+                    check_cancel()
+                if step>=0 or -step<=width:
+                    pending[i]=(prio-1./max(1,-step),h,j,step,state,scale,grouping,width)
+            heapq.heapify(pending)
         if count%512==0:
             check_cancel()
-        _,h,j,step,state,scale,grouping=pending[0]
+        _,h,j,step,state,scale,grouping,breadth=pending[0]
         existing,_,prior=pools[grouping]
         if step<0:
             v=stage_id(j,perms[j]-step-1)
@@ -554,7 +577,10 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
         if score is None:
             heapq.heappop(pending)
         else:
-            heapq.heapreplace(pending,(-scale*score,h,j,step,state,scale,grouping))
+            priority=scale*score
+            if shared and (step>=0 or -step<=breadth):
+                priority=priority+1./max(1,-step) if coverage else max(priority,0.001)
+            heapq.heapreplace(pending,(-priority,h,j,step,state,scale,grouping,breadth))
         p=stage_id(h,0)
         if state not in assigned.get((p,v),()):
             count+=1
@@ -605,6 +631,107 @@ def vertex_only(index,stages,keys,area=None):
                     yield 0,j,0,v,state
 
 
+def secondary(index,stages,keys,area=None):
+    """Explore alternate bindings and shared programs outside the primary graph."""
+    from pipelines174 import check_cancel,stage_id
+    info=index.info
+    flags=index.classes
+    next_slot=Counter()
+    bindings=defaultdict(lambda:defaultdict(list))
+    for v,(j,r) in stages.items():
+        if r[56]==1:
+            next_slot[j]=max(next_slot[j],struct.unpack_from('<I',r,32)[0]+1)
+            bindings[j][r[40:52]].append(v)
+    passes=defaultdict(Counter)
+    observed=defaultdict(set)
+    modes=set()
+    deltas=defaultdict(Counter)
+    actual={}
+    global_classes=set()
+    assigned=set()
+    for _,r in keys.values():
+        if len(r)!=1624:
+            continue
+        p,tc,te,v,g,c=struct.unpack_from('<6Q',r,20)
+        if not p or not v or tc or te or g or c:
+            continue
+        h,j=stages[p][0],stages[v][0]
+        if h not in info or j not in info:
+            continue
+        x,y=info[h][1],info[j][1]
+        assigned.add((p,v,r[68:]))
+        passes[x][r[68:]]+=1
+        observed[x].add(y)
+        modes.add((x,y,flags[j][0],flags[h][1]^flags[j][1]))
+        if not index.loc[h]&index.loc[j]:
+            global_classes.add((x,y,flags[j][0]))
+        if h in index.params:
+            tag=stages[v][1][40:52]
+            actual[h]=tag
+            if tag!=index.binding(h):
+                delta=tuple(i-j for i,j in zip(struct.unpack('<III',tag),
+                                                struct.unpack('<III',index.binding(h))))
+                deltas[x][delta]+=1
+    direct=defaultdict(set)
+    for n,(ps,vs,mask,refs) in enumerate(index.groups(area)):
+        if n%256==0:
+            check_cancel()
+        for h in ps:
+            direct[h].update(vs)
+    verts=defaultdict(list)
+    for j,(kind,y,*_) in info.items():
+        if kind==69:
+            verts[y].append(j)
+    relations={(x,y,d) for x,y,_,d in modes}
+    templates={x:c.most_common() for x,c in passes.items()}
+    corrections={x:c.most_common(8) for x,c in deltas.items()}
+    for i,(h,(kind,x,*_)) in enumerate(info.items()):
+        if i%32==0:
+            check_cancel()
+        if kind!=65 or x not in passes or h not in index.params:
+            continue
+        mask=index.loc[h]
+        if area is not None:
+            mask &= area
+        if not mask:
+            continue
+        p=stage_id(h,0)
+        tag=actual.get(h) or index.binding(h)
+        alt=[]
+        if h not in actual:
+            orig=struct.unpack('<III',tag)
+            for shift,_ in corrections.get(x,()):
+                b=tuple(u+v for u,v in zip(orig,shift))
+                if min(b)>=0 and max(b)<=128:
+                    alt.append(struct.pack('<III',*b))
+        state=templates[x][0][0]
+        if p in stages and stages[p][1][256:320]!=state[136:200]:
+            continue
+        for y in sorted(observed[x]):
+            for j in verts[y]:
+                diff=flags[h][1]^flags[j][1]
+                exact=(x,y,flags[j][0],diff) in modes
+                local=bool(index.loc[j]&mask)
+                if j in direct.get(h,()) or (local and exact):
+                    for candidate in alt:
+                        for v in bindings[j].get(candidate,()):
+                            yield h,j,p,v,state
+                    continue
+                # Shared libraries may define the VS in a different WAD.
+                if area is not None and not index.loc[j]&area:
+                    continue
+                library=(x,y,flags[j][0]) in global_classes
+                if not library and not (local and ((x,y,diff) in relations or
+                                                (x+6==y and diff&0xffffe2af==0))):
+                    continue
+                for v in bindings[j].get(tag,()):
+                    if (p,v,state) not in assigned:
+                        yield h,j,p,v,state
+                width=16 if library else 1
+                for slot in range(next_slot[j],min(65536,next_slot[j]+width)):
+                    yield h,j,p,stage_id(j,slot),state
+
+
 def offline_stream(index, stages, keys, budget=262144, area=None):
     """Stream compact source tuples. No guessed recipe reaches Vulkan."""
     if budget<=0:
@@ -618,7 +745,17 @@ def offline_stream(index, stages, keys, budget=262144, area=None):
     sent=len(front)
     # Interleave a bounded minority of vertex-only passes after the fixed prefix.
     depth=vertex_only(index,stages,keys,area)
-    for row in iter_material(index,stages,keys,budget,area,future=64,states=3,shared=True):
+    fallback=secondary(index,stages,keys,area) if budget>262144 else None
+    for row in iter_material(index,stages,keys,budget,area,future=64,states=8,shared=True):
+        if fallback is not None and sent>=262144 and sent%4==0:
+            other=next(fallback,None)
+            if other is None:
+                fallback=None
+            else:
+                yield other
+                sent+=1
+                if sent>=budget:
+                    return
         if depth is not None and (sent-len(front))%64==0:
             extra=next(depth,None)
             if extra is None:
@@ -657,20 +794,20 @@ def material_sources(index, stages, keys, known, area, budget=262144):
     return sorted(ranks,key=lambda seed:(-(1/(512+ranks[seed])+mass[seed]*0.125),seed)),count
 
 
-def reserve(index,stages,keys,slots=4096,region=''):
+def reserve(index,stages,keys,slots=4096,region='',budget=262144):
     # Fuse membership and pass evidence. Keep the original byte and slot limits.
     known={h:r[56] for h,r in stages.values()}
     slots=min(slots,4096-len(known))
     if slots<=0:return {}
     base=index.regional(known,4096)
     proposals=predict(index,stages,keys,4096,area=index.areas.get(region.lower()))
-    linked,attempts=material_sources(index,stages,keys,known,index.areas.get(region.lower()))
+    linked,attempts=material_sources(index,stages,keys,known,index.areas.get(region.lower()),budget)
     rank=dict.fromkeys(h for h,j,b in proposals)
     # Include missing vertices as well as fragments. Keep the previous regional
     # fallback for incomplete files and effects outside MAT groups.
     if attempts:
         import sys
-        print('GOW191 offline hypotheses',attempts,'source candidates',len(linked),file=sys.stderr)
+        print('GOW192 offline hypotheses',attempts,'source candidates',len(linked),file=sys.stderr)
     weight=Counter()
     for table,w in ((base,1.0),(rank,1.0),(linked,2.0)):
         for i,h in enumerate(table):weight[h]+=w/(500+i)
@@ -687,17 +824,19 @@ def reserve(index,stages,keys,slots=4096,region=''):
 
 def prepare(source,stamps,folder,stages,keys,region='',reference=None):
     """Cache only selected source IDs. Never load Python from the game directory."""
-    import json,hashlib
+    import json,hashlib,os
     from gow175_model import SHA256
     from gow_r73 import atomic
     from pipelines174 import check_cancel
     from gow190 import reference_rows,support
+    # A broad sweep is opt-in. It ranks source files, never speculative PSOs.
+    budget=1835008 if os.getenv('GOW192_BROAD')=='1' else 262144
     resources=list(reference_rows(reference,stages))
     ident=hashlib.sha256()
     for i,c,t in resources:
         ident.update(struct.pack('<Q3B',i,*c))
         ident.update(t)
-    token=hashlib.sha256(json.dumps([191,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
+    token=hashlib.sha256(json.dumps([192,budget,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
     path=folder/'selected187'
     known={h for h,r in stages.values()}
     check_cancel()
@@ -716,7 +855,7 @@ def prepare(source,stamps,folder,stages,keys,region='',reference=None):
         index.scan(source/name,i)
     if resources:
         index.support=support(index,stages,resources)
-    extra=reserve(index,stages,keys,region=region)
+    extra=reserve(index,stages,keys,region=region,budget=budget)
     check_cancel()
     atomic(path,json.dumps([token,list(extra.items())]))
     return extra
