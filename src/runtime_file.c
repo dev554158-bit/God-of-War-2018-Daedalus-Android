@@ -53,6 +53,19 @@ static File files[MAX_FILES];
 static Mount mounts[MAX_MOUNTS];
 static size_t mount_count, opens, reads, writes, missing;
 static uint64_t bytes_read;
+// Only publish a monotonic hint. No guest pointers or file paths cross the
+// runtime/renderer boundary. No driver work is done under the file lock.
+static unsigned stream168;
+unsigned runtime_gow168_stream(void) {
+    return __atomic_load_n(&stream168,__ATOMIC_RELAXED);
+}
+static int wad168(const char *name) {
+    if (!strncasecmp(name,"/app0/",6)) name+=6;
+    else if (!strncasecmp(name,"/hostapp/",9)) name+=9;
+    const char *ext=strrchr(name,'.');
+    return ext && !strncasecmp(name,"exec/wad/",9) &&
+        (!strcasecmp(ext,".wad") || !strcasecmp(ext,".texpack"));
+}
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 
 int runtime_file_mount(const char *guest,const char *host) {
@@ -344,6 +357,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     files[fd]=(File){.used=1,.host=host,.dir=dir};
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
+    if (!dir && wad168(guest)) __atomic_add_fetch(&stream168,1,__ATOMIC_RELAXED);
     pthread_mutex_unlock(&lock);
     if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) -> fd %d, %lld bytes\n",guest,fd,(long long)s.st_size);
     const char *mod_trace=getenv("GOW3_MOD_TRACE"), *mod_root=getenv("GOW3_MODS_DIR");
@@ -456,6 +470,9 @@ static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int p
     free(scratch);
     if (stage) {
         pthread_mutex_lock(&lock);
+        // Large reads also identify streams that keep their WAD open.
+        if (n>=256*1024 && files[fd].host==h && wad168(files[fd].path))
+            __atomic_add_fetch(&stream168,1,__ATOMIC_RELAXED);
         AssetRead *a=&recent[sequence++%128];
         a->start=addr;
         a->count=n>0 ? (size_t)n : 0;

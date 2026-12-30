@@ -452,7 +452,12 @@ export GOW2018_IMPORT_LOG=1 GOW3_PRESENT_THREAD=1 GOW3_STALE_READBACK=0 GOW3_FRA
 export GOW3_THREAD_TRACE="${GOW3_THREAD_TRACE:-1}"
 echo "GOW2018 CPU thread trace: ${GOW3_THREAD_TRACE} (250 ms /proc sampling; profiler cost logged)"
 # R123: the probe above must not select or publish an optimized generation.
-unset GOW123_ROOT GOW123_RESTORE GOW165_TURNIP
+unset GOW123_ROOT GOW123_RESTORE GOW165_TURNIP GOW168_STREAM
+# Shared gameplay path. Do not change cache identity, driver choice or recovery.
+if [ "$action" = game ] && [ "${level:-0}" = 0 ] && [ "${GOW168_DISABLE:-0}" != 1 ] &&
+   [ "${GOW165_DISABLE:-0}" != 1 ]; then
+    export GOW168_STREAM=1
+fi
 # No recovery or system-driver opt-in. The renderer checks the actual
 # Vulkan driver and binary mode again. IR3 search remains allowlisted below.
 if [ "${level:-0}" = 0 ] && [ "${GOW165_DISABLE:-0}" != 1 ] &&

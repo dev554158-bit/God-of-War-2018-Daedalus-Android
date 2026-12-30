@@ -1,0 +1,384 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+@@ -17,8 +17,8 @@
+ #endif
+ 
+ namespace Gow137 {
+-inline constexpr unsigned Lanes167(bool turnip, unsigned keep_mib, unsigned cpus, bool limit) {
+-    return turnip && !limit && keep_mib >= 256 && cpus >= 8 ? 4u : 2u;
++inline constexpr unsigned Lanes167(bool ordered, unsigned keep_mib, unsigned cpus, bool limit) {
++    return ordered && !limit && keep_mib >= 256 && cpus >= 8 ? 4u : 2u;
+ }
+ 
+ // Never queue a draw or a pointer into guest state. Only driver creation is deferred.
+@@ -110,6 +110,15 @@
+         task(); // Saturation or worker creation failure: preserve the current draw.
+         return ready;
+     }
++    bool Outstanding168() {
++        std::lock_guard lock(mutex);
++        return !jobs.empty() || active>auxiliary;
++    }
++    bool Room168() {
++        std::lock_guard lock(mutex);
++        return !stop && !workers.empty() && jobs.size()<limit &&
++            jobs.size()+active-auxiliary < 2*workers.size();
++    }
+     void Offered167() {
+         std::lock_guard lock(mutex);
+         ++offered; updated.store(true,std::memory_order_release);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include "gow168_region.h"
+ #include <functional>
+ #include <unordered_map>
+ #include <shared_mutex>
+@@ -158,6 +159,9 @@
+     bool Sync(bool persist_driver = true);
+     void ReportCompilerStats();
+     void ReportBurst167();
++    void Stream168();
++    unsigned Lead168(std::span<const u32> commands);
++    bool CanLead168() const { return stream168 && window168.remaining && window168.budget; }
+ 
+     bool LoadComputePipeline(Serialization::Archive& ar);
+     bool LoadGraphicsPipeline(Serialization::Archive& ar);
+@@ -238,6 +242,12 @@
+     DescriptorHeap desc_heap;
+     vk::UniquePipelineCache pipeline_cache;
+     std::unique_ptr<Gow137::Queue> builds137;
++    bool stream168{};
++    Gow168::Window window168;
++    struct Preview168;
++    std::unique_ptr<Preview168> preview168;
++    const GraphicsPipeline* Select168(PipelineSelection& state, DrawIndirectParams params,
++                                      const PreparedDraw* prepared, bool early);
+     bool missingProfile137{};
+     struct DriverCacheState;
+     std::unique_ptr<DriverCacheState> driver_cache;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -3,6 +3,10 @@
+ 
+ #include "gow123_feedback.h"
+ #include "gow165_cache.h"
++#include "video_core/amdgpu/pm4_cmds.h"
++#ifdef __ANDROID__
++extern "C" unsigned runtime_gow168_stream() __attribute__((weak));
++#endif
+ #include "gow138_ram.h"
+ #include <atomic>
+ #include <chrono>
+@@ -331,6 +335,41 @@
+     }
+     return info;
+ }
++
++struct PipelineCache::Preview168 {
++    AmdGpu::Regs regs{};
++    PipelineSelection selection{};
++    std::array<const GraphicsPipeline*, 8> issued{};
++    unsigned pending{}, scans{}, created{}, consumed{}, ready{}, stalled{}, cutoff{}, watchdog{};
++    unsigned setups{}, direct{}, streams{}, unconsumed{};
++    unsigned long long scan_us{}, lead_us{};
++    std::array<std::chrono::steady_clock::time_point,8> start{};
++    Preview168() { selection.regs=&regs; }
++    void Consume(const GraphicsPipeline* pipeline) {
++        for (unsigned i=0;i<pending;++i) {
++            if (issued[i]!=pipeline) continue;
++            lead_us+=std::chrono::duration_cast<std::chrono::microseconds>(
++                std::chrono::steady_clock::now()-start[i]).count();
++            ++consumed;
++            ready+=unsigned(pipeline->Ready168());
++            --pending;
++            issued[i]=issued[pending];
++            start[i]=start[pending];
++            break;
++        }
++    }
++    void Report(unsigned epoch) {
++        if (!scans) return;
++        if (!created && !streams && ++watchdog<120) return;
++        std::fprintf(stderr,"GOW168 stream=%u scans=%u new=%u used=%u readyAtSelect=%u "
++            "producerUs=%llu totalLeadUs=%llu capacityStops=%u timeStops=%u atSetup=%u direct=%u loads=%u unmatched=%u\n",
++            epoch,scans,created,consumed,ready,scan_us,lead_us,stalled,cutoff,
++            setups,direct,streams,unconsumed);
++        setups=direct=streams=unconsumed=0;
++        scans=created=consumed=ready=stalled=cutoff=watchdog=0;
++        scan_us=lead_us=0;
++    }
++};
+ 
+ struct PipelineCache::DriverCacheState {
+     bool standard_offline165{};
+@@ -652,16 +691,24 @@
+     StartDriverCache();
+     const bool turnip165 = std::getenv("GOW165_TURNIP") &&
+                            instance.GetDriverID() == vk::DriverId::eMesaTurnip;
+-    if ((std::getenv("GOW137_ORDERED") || turnip165) &&
++    const bool stream=std::getenv("GOW168_STREAM")!=nullptr &&
++        !std::getenv("GOW3_PRECOMPILE_ONLY");
++    if ((std::getenv("GOW137_ORDERED") || turnip165 || stream) &&
+         std::getenv("GOW2018_REQUIRE_PIPELINES") &&
+         !std::getenv("GOW3_PRECOMPILE_ONLY") && !EmulatorSettings.IsShaderCollect() &&
+-        !instance.GetPipelineBinaryGlobalKey().keySize) {
++        (stream || !instance.GetPipelineBinaryGlobalKey().keySize)) {
+         const unsigned limit = Gow138Ram::selected().workers == 2 ? 8u : 24u;
+         // Only widen the driver queue under real contention. Keep the RAM
+         // limit on smaller phones and preserve the original recovery path.
+-        const unsigned lanes = Gow137::Lanes167(turnip165, Gow138Ram::selected().keep_mib,
++        const unsigned lanes = Gow137::Lanes167(stream || turnip165, Gow138Ram::selected().keep_mib,
+             std::thread::hardware_concurrency(), std::getenv("GOW167_TWO") != nullptr);
+         builds137 = std::make_unique<Gow137::Queue>(lanes, limit);
++        stream168=stream && builds137->Workers() && !std::getenv("GOW168_NO_LEAD");
++        if (stream168) {
++            preview168=std::make_unique<Preview168>();
++            std::fprintf(stderr,"GOW168 stream enabled lanes=%zu binaries=%d\n",
++                         builds137->Workers(),int(instance.GetPipelineBinaryGlobalKey().keySize!=0));
++        }
+         std::fprintf(stderr, "GOW165 ordered workers=%zu limit=%u\n",builds137->Workers(),limit);
+         std::fprintf(stderr,"GOW137 ordered driver builds enabled\n");
+     }
+@@ -935,6 +982,10 @@
+ 
+ void PipelineCache::ReportBurst167() {
+     if (builds137) builds137->Report167();
++    if (stream168) {
++        window168.EndFrame();
++        preview168->Report(window168.epoch);
++    }
+ }
+ 
+ void PipelineCache::ReportCompilerStats() {
+@@ -990,11 +1041,18 @@
+ 
+ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
+                                                            const PreparedDraw* prepared) {
+-    SeedWorkerCaches();
+-    PublishShaders();
+-    PublishGraphics();
+-    PumpWarmUp();
+-    used_prepared = nullptr;
++    return Select168(sel,params,prepared,false);
++}
++
++const GraphicsPipeline* PipelineCache::Select168(PipelineSelection& sel, DrawIndirectParams params,
++                                                  const PreparedDraw* prepared, bool early) {
++    if (!early) {
++        SeedWorkerCaches();
++        PublishShaders();
++        PublishGraphics();
++        PumpWarmUp();
++        used_prepared = nullptr;
++    }
+     if (prepared) {
+         if (const auto* pipeline = TryPreparedPipeline(*prepared)) {
+             used_prepared = prepared;
+@@ -1054,6 +1112,7 @@
+     }
+     const auto [it, is_new] = graphics_pipelines.try_emplace(sel.graphics_key);
+     if (is_new) {
++        if (stream168 && !early) window168.Miss();
+         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(sel.graphics_key);
+         LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x}", pipeline_hash);
+         const auto stage111 = [&](SwStage st) -> u64 {
+@@ -1068,8 +1127,10 @@
+             sel.fetch_shader = program.modules.at(index).spec.fetch_shader_data;
+         }
+         GraphicsPipeline::SerializationSupport sdata{};
+-        // A direct recorder must bind immediately. Avoid enqueue + wait there.
+-        auto* ordered165 = builds137 && scheduler.IsRecordingDeferred() ? builds137.get() : nullptr;
++        // Previews have no immediate bind and can overlap even when
++        // the command buffer is being recorded synchronously.
++        auto* ordered165 = builds137 && (early || scheduler.IsRecordingDeferred()) ?
++            builds137.get() : nullptr;
+         it.value() = std::make_unique<GraphicsPipeline>(
+             instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
+             sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false,
+@@ -1089,7 +1150,120 @@
+         }
+         sel.fetch_shader.reset();
+     }
++    if (stream168 && !early && preview168->pending)
++        preview168->Consume(it->second.get());
+     return it->second.get();
++}
++
++void PipelineCache::Stream168() {
++#ifdef __ANDROID__
++    if (stream168 && runtime_gow168_stream && window168.Open(runtime_gow168_stream()))
++        ++preview168->streams;
++#endif
++}
++
++namespace {
++// Only inspect the canonical contiguous shader header. Never run the scanner
++// that searches beyond the header for unusual programs on the preview path.
++bool Header168(const AmdGpu::ShaderProgram& program) {
++    const auto* code=program.Address<const u32*>();
++    if (!code || runtime_fault_recover) return false;
++    sigjmp_buf recover;
++    if (sigsetjmp(recover,0)) {
++        runtime_fault_recover=nullptr;
++        return false;
++    }
++    runtime_fault_recover=&recover;
++    bool ok=false;
++    if (code[0]==0xbeeb03ff && code[1]<32768) {
++        const u32 words=(code[1]+1)*2;
++        const auto* bin=reinterpret_cast<const AmdGpu::BinaryInfo*>(code+words);
++        ok=bin->Valid() && bin->length>=12 && !(bin->length%4) && bin->length/4<=words;
++    }
++    runtime_fault_recover=nullptr;
++    return ok;
++}
++}
++
++unsigned PipelineCache::Lead168(std::span<const u32> commands) {
++    using namespace std::chrono;
++    using Op=Gow168::Op;
++    if (!stream168 || !window168.Try()) return 0;
++    const bool deferred=scheduler.IsRecordingDeferred();
++    auto& p=*preview168;
++    ++p.scans;
++    const unsigned limit=builds137->Workers()>=4 ? 8 : 4;
++    // Do not copy the register file or redo selection for isolated draws.
++    const auto safe=Gow168::Scan(commands,limit,[](auto,Op){return true;});
++    if (safe.draws<2 || (deferred && safe.draws<5 && !builds137->Outstanding168()) ||
++        !builds137->Room168()) {
++        window168.Cool(false);
++        return 0;
++    }
++    const auto begin=steady_clock::now();
++    if (!deferred) ++p.direct;
++    if (static_cast<Op>((commands.front()>>8)&255)==Op::SetShReg) ++p.setups;
++    p.unconsumed+=p.pending;
++    // Regs includes more than 180 KiB of unused padding. Transfer all
++    // defined state, including the complete SH range and tail registers.
++    using R=AmdGpu::Regs;
++    auto copy=[&](size_t from,size_t end) {
++        std::memcpy(reinterpret_cast<unsigned char*>(&p.regs)+from,
++                    reinterpret_cast<const unsigned char*>(&liverpool->regs)+from,end-from);
++    };
++    copy(offsetof(R,ps_program),offsetof(R,cs_program)+sizeof(p.regs.cs_program));
++    copy(offsetof(R,depth_render_control),offsetof(R,color_buffers)+sizeof(p.regs.color_buffers));
++    copy(offsetof(R,cp_strmout_cntl),offsetof(R,vgt_tf_memory_base)+sizeof(p.regs.vgt_tf_memory_base));
++    p.pending=0;
++    u64 checksum=0;
++    unsigned ordinal=0;
++    const GraphicsPipeline* first=nullptr;
++    const auto run=Gow168::Scan(commands.first(safe.words),limit,[&](auto packet,Op op) {
++        if (op!=Op::Nop) {
++            const auto* header=reinterpret_cast<const AmdGpu::PM4Header*>(packet.data());
++            AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(p.regs,header,checksum,nullptr,false);
++        }
++        if (!Gow168::Direct(op)) return true;
++        using Mode=AmdGpu::ColorControl::OperationMode;
++        const auto& regs=p.regs;
++        if (regs.stage_enable.raw!=AmdGpu::ShaderStageEnable::VgtStages::Vs ||
++            regs.primitive_type==AmdGpu::PrimitiveType::None ||
++            regs.color_control.mode!=Mode::Normal || !regs.num_indices ||
++            regs.num_interp>regs.ps_inputs.size() || !Header168(regs.vs_program) ||
++            (regs.stage_enable.IsStageEnabled(static_cast<u32>(HwStage::Fragment)) &&
++             regs.ps_program.address && !Header168(regs.ps_program))) return false;
++        if (!builds137->Room168()) {
++            ++p.stalled;
++            return false;
++        }
++        // Stop as soon as the first real pipeline is ready. Do not hold
++        // up a cache hit while translating the rest of a material batch.
++        if (first && (first->Ready168() || steady_clock::now()-begin>=milliseconds(64))) {
++            ++p.cutoff;
++            return false;
++        }
++        const auto before=graphics_pipelines.size();
++        const auto* pipe=Select168(p.selection,{},nullptr,true);
++        if (!pipe) return false;
++        if (!first) first=pipe;
++        // The leading draw is not a prediction and cannot count as a success.
++        if (ordinal++ && graphics_pipelines.size()!=before) {
++            p.issued[p.pending]=pipe;
++            p.start[p.pending++]=steady_clock::now();
++            ++p.created;
++        }
++        // Do not look beyond a draw with shader-visible side effects.
++        for (const auto* stage:pipe->GetStages()) {
++            if (!stage) continue;
++            if (stage->translation_failed || stage->has_storage_images) return false;
++            for (const auto& b:stage->buffers) if (b.is_written) return false;
++            for (const auto& i:stage->images) if (i.is_written) return false;
++        }
++        return true;
++    });
++    p.scan_us+=duration_cast<microseconds>(steady_clock::now()-begin).count();
++    window168.Cool(p.pending!=0);
++    return run.draws;
+ }
+ 
+ const ComputePipeline* PipelineCache::GetComputePipeline() {
+diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.cpp b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+--- a/gpu/shadps4/video_core/amdgpu/liverpool.cpp
++++ b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
+@@ -1040,6 +1040,13 @@
+     }
+ 
+     const auto base_addr = reinterpret_cast<uintptr_t>(dcb.data());
++    // Only inspect the current list. Never follow guest IB pointers ahead of
++    // their regular copy or jump over CE, predicates or a synchronization.
++    auto* stream168 = rasterizer && ccb.empty() && !ce_task.handle &&
++        !DebugState.DumpingCurrentReg() && !guest_markers_enabled &&
++        !rasterizer->GetDrawPreparation().Enabled() ? &rasterizer->GetPipelineCache() : nullptr;
++    if (stream168) stream168->Stream168();
++    unsigned covered168=0;
+     while (!dcb.empty()) {
+         // Fast empty mailbox check for every packet. The slow path still
+         // takes the submit mutex and drains before touching shared caches.
+@@ -1095,6 +1102,15 @@
+                 saved_index_base.reset();
+             }
+ 
++            // Start at shader setup when the rest of the material group
++            // is already in this command buffer. A direct draw can also be
++            // the first safe packet after a barrier or a split submission.
++            if (stream168 && (opcode==PM4ItOpcode::SetShReg || Gow168::Direct(opcode))) {
++                if (!covered168 && !packet_predicated && stream168->CanLead168() &&
++                    !num_commands.load(std::memory_order_acquire))
++                    covered168=stream168->Lead168(dcb);
++                if (covered168 && Gow168::Direct(opcode)) --covered168;
++            }
+             ApplyGraphicsRegisterPacket(regs, header, gfx_reg_checksum, &pipe_dirty, update_checksum);
+             // DmaData to 0x3022C does nothing here (skipped below): no need to wait.
+             if (rasterizer && !PipelinedOpcode(opcode) &&
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
+@@ -118,6 +118,10 @@
+ 
+     /// gow3: second draw squaring a self-scaled MIN/MAX blend, or null (vk_blend_rewrite.h).
+     using Ticket137 = std::shared_future<std::pair<vk::Pipeline,vk::Pipeline>>;
++    bool Ready168() const {
++        return !pending137.load(std::memory_order_acquire) ||
++            driver137.wait_for(std::chrono::seconds(0))==std::future_status::ready;
++    }
+     Ticket137 PendingBind137(bool deferred) const {
+         if (deferred && pending137.load(std::memory_order_acquire) && ticket137.valid() &&
+             ticket137.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
+@@ -1135,7 +1135,7 @@
+     bool recorder_busy = false;
+     std::atomic<size_t> queued_chunks{0}; ///< recorder_queue.size() for lock-free polling
+     bool recorder_sleeping = false; ///< waiting on recorder_cv (guarded by recorder_mutex)
+-    bool direct_mode = false; ///< the command buffer is recorded on the caller's thread
++    std::atomic<bool> direct_mode{false}; ///< the command buffer is recorded on the caller's thread
+     std::vector<Gow3Copy::Item> guest_batch;
+     u64 guest_bytes = 0;
+     u64 host_copies_issued = 0;
