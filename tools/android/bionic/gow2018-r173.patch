@@ -1,0 +1,300 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+index bc53e3c..9e78fc5 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ #pragma once
++#include "gow173_region.h"
+ #include <atomic>
+ #include <algorithm>
+ #include <iterator>
+@@ -56,6 +57,8 @@ class Queue {
+             : run(std::move(fn)),owner(id) {}
+     };
+     std::deque<Task170> jobs;
++    Gow173::Region regions;
++    unsigned seeded{}, promoted{};
+     const unsigned limit;
+     const bool producer169, reuse169;
+     bool (*const room169)();
+@@ -73,13 +76,14 @@ class Queue {
+     std::atomic<bool> updated{};
+     unsigned auxiliary{}, peak_primary{}, max_backlog{};
+     unsigned max_auxiliary;
+-    bool Idle() const { return !active && jobs.empty() && variants.empty(); }
++    bool Idle() const { return !active && !regions.Size() && jobs.empty() && variants.empty(); }
+     bool Ready() const {
+         // Only mandatory tasks can open a third lane. Never fill that lane
+         // with an optional variant, even if it is the only pending work.
+         if (room169 && active>=2) return !jobs.empty() &&
+             (spare169 || std::chrono::steady_clock::now()>=nextCheck169);
+-        return !jobs.empty() || (!variants.empty() && auxiliary<max_auxiliary);
++        return !jobs.empty() || (!variants.empty() && auxiliary<max_auxiliary) ||
++               (regions.Size() && active<3);
+     }
+     bool stop{};
+     std::vector<std::thread> workers;
+@@ -110,10 +114,12 @@ class Queue {
+                     continue; // recheck ownership, stop, pressure and queue order
+                 }
+             }
+-            const bool extra=jobs.empty();
+-            auto task=extra ? std::move(variants.front()) : std::move(jobs.front().run);
++            const bool extra=jobs.empty() && !variants.empty() && auxiliary<max_auxiliary;
++            const bool region=jobs.empty() && !extra;
++            auto task=region ? regions.Take() :
++                (extra ? std::move(variants.front()) : std::move(jobs.front().run));
+             if (extra) variants.pop_front();
+-            else jobs.pop_front();
++            else if (!region) jobs.pop_front();
+             if (extra) ++auxiliary;
+             if (++active>peak) peak=active;
+             if (room169 && active==3) ++assisted169;
+@@ -171,13 +177,20 @@ public:
+         work.notify_all();
+         for (auto& w:workers) w.join();
+     }
+-    template<class F> std::shared_future<void> Submit(F&& fn, const void* owner=nullptr) {
++    template<class F> std::shared_future<void> Submit(F&& fn, const void* owner=nullptr,
++                                                       std::uint64_t first=0, std::uint64_t second=0) {
+         std::packaged_task<void()> task(std::forward<F>(fn));
+         auto ready=task.get_future().share();
+         {
+             std::lock_guard lock(mutex);
+             ++submitted;
+             updated.store(true,std::memory_order_release);
++            if (!stop && (first || second) && owner && workers.size()>=4 && seeded<4096) {
++                regions.Add(first,second,owner,std::move(task));
++                ++seeded;
++                work.notify_one();
++                return ready;
++            }
+             if (!workers.empty() && jobs.size()<limit && !stop) {
+                 jobs.emplace_back(std::move(task),owner);
+                 const unsigned depth=active-auxiliary+static_cast<unsigned>(jobs.size());
+@@ -198,7 +211,16 @@ public:
+         auto begin=jobs.begin();
+         while (begin!=jobs.end() && (!begin->owner || begin->urgent)) ++begin;
+         auto hit=std::find_if(begin,jobs.end(),[&](const auto& t){return t.owner==owner;});
+-        if (hit==jobs.end()) return false;
++        if (hit==jobs.end()) {
++            if (!regions.Size()) return false;
++            auto task=regions.Promote(owner);
++            if (!task.valid()) return false;
++            ++promoted;
++            auto& slot=*jobs.emplace(begin,std::move(task),owner);
++            slot.urgent=true;
++            work.notify_one();
++            return true;
++        }
+         hit->urgent=true;
+         std::rotate(begin,hit,std::next(hit));
+         work.notify_one();
+@@ -266,6 +288,11 @@ public:
+         if (reuse169) batch169.fetch_add(1,std::memory_order_relaxed);
+         if (!updated.exchange(false,std::memory_order_acq_rel)) return;
+         std::lock_guard lock(mutex);
++        if (seeded && (submitted || promoted)) {
++            std::fprintf(stderr,"GOW173 admitted=%u pending=%u promoted=%u\n",
++                         seeded,regions.Size(),promoted);
++            promoted=0;
++        }
+         if (room169 && submitted) {
+             std::fprintf(stderr,"GOW169 spare=%d assists=%u\n",int(spare169),assisted169);
+             assisted169=0;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow173_region.h b/gpu/shadps4/video_core/renderer_vulkan/gow173_region.h
+new file mode 100644
+index 0000000..d1ac1b3
+--- /dev/null
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow173_region.h
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <cstdint>
++#include <future>
++#include <unordered_map>
++#include <vector>
++#include <utility>
++#include <deque>
++
++namespace Gow173 {
++#ifdef __ANDROID__
++extern "C" unsigned runtime_gow173_take(std::uint64_t*,unsigned) __attribute__((weak));
++#endif
++// Queue mutex protects the index. Pop tasks before invoking driver calls.
++// Hints change priority only, never the identity used to bind a pipeline.
++class Region {
++    using Task=std::packaged_task<void()>;
++    struct Job { Task issue; unsigned need; const void* owner; };
++    std::unordered_map<const void*,unsigned> owners;
++    Task Remove(unsigned index) {
++        auto& job=jobs[index];
++        owners.erase(job.owner);
++        --pending;
++        return std::move(job.issue);
++    }
++    std::vector<Job> jobs;
++    std::unordered_map<std::uint64_t,std::vector<unsigned>> by_stage;
++    std::deque<unsigned> ready;
++    unsigned cursor{}, pending{};
++public:
++    unsigned Size() const { return pending; }
++    void Add(std::uint64_t a,std::uint64_t b,const void* owner,Task fn) {
++        const auto index=static_cast<unsigned>(jobs.size());
++        unsigned need=0;
++        if (a) { by_stage[a].push_back(index); ++need; }
++        if (b && b!=a) { by_stage[b].push_back(index); ++need; }
++        owners.emplace(owner,index);
++        jobs.push_back({std::move(fn),need,owner});
++        ++pending;
++    }
++    void See(std::uint64_t id) {
++        auto it=by_stage.find(id);
++        if (it==by_stage.end()) return;
++        for (auto n:it->second) {
++            auto& job=jobs[n];
++            if (job.issue.valid() && !--job.need) ready.push_back(n);
++        }
++        by_stage.erase(it);
++    }
++    Task Promote(const void* owner) {
++        auto it=owners.find(owner);
++        if (it==owners.end()) return {};
++        return Remove(it->second);
++    }
++    Task Take() {
++#ifdef __ANDROID__
++        if (runtime_gow173_take) {
++            std::uint64_t hints[64];
++            const auto n=runtime_gow173_take(hints,64);
++            for (unsigned i=0;i<n;++i) See(hints[i]);
++        }
++#endif
++        while (!ready.empty()) {
++            const unsigned index=ready.front();
++            ready.pop_front();
++            if (jobs[index].issue.valid()) return Remove(index);
++        }
++        if (!pending) return {};
++        while (!jobs[cursor].issue.valid()) ++cursor;
++        return Remove(cursor++);
++    }
++};
++}
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+index 778b980..0e8e4e3 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+@@ -178,7 +178,7 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
+                 std::chrono::steady_clock::now()-start).count(),std::memory_order_relaxed);
+         }
+         signal.set_value(*pipeline);
+-    },this);
++    },this,preloading && std::getenv("GOW173_RECIPES") ? info->pgm_hash : 0);
+     promote170=ordered;
+     pending137.store(true,std::memory_order_release);
+ }
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+index a8682dc..ded487a 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -664,13 +664,14 @@ GraphicsPipeline::GraphicsPipeline(
+     std::promise<std::pair<vk::Pipeline,vk::Pipeline>> promise137;
+     if (plain137) ticket137=promise137.get_future().share();
+     const auto caller165 = std::this_thread::get_id();
+-    driver137=queue137->Submit([this, caller165, promise137=std::move(promise137), plain137,
++    const bool region173=preloading && std::getenv("GOW173_RECIPES");
++    driver137=queue137->Submit([this, region173, caller165, promise137=std::move(promise137), plain137,
+                                create137, data=sdata, stages137=std::move(shader_stages),
+                                dirty137, queue137]() mutable {
+         const auto begin=Clock::now();
+         bool fork_variant=false;
+         create137(data,stages137,true,false,
+-                  plain137 && queue137->Workers()>=2 && !std::getenv("GOW167_SERIAL_VARIANTS") ? &fork_variant : nullptr);
++                  !region173 && plain137 && queue137->Workers()>=2 && !std::getenv("GOW167_SERIAL_VARIANTS") ? &fork_variant : nullptr);
+         if (fork_variant) {
+             // Copy the stage array and its owned state. Every pNext into the
+             // first worker stack is discarded before rebuilding the chain.
+@@ -698,7 +699,7 @@ GraphicsPipeline::GraphicsPipeline(
+         }
+         const auto us=elapsed165/1000;
+         if (us>=2000) std::fprintf(stderr,"GOW137 driver us=%llu\n",(unsigned long long)us);
+-    },this);
++    },this,region173 ? vs_hash : 0,region173 ? ps_hash : 0);
+     promote170=queue137;
+     pending137.store(true,std::memory_order_release);
+ }
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+index f8890a0..c0d1069 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -276,6 +276,8 @@ private:
+     std::array<std::unordered_map<u64,WarmStage116>,MaxShaderStages> warm_stages116;
+     size_t reused_stages116{};
+     Gow170::Recent recent170;
++    bool seed173{};
++    unsigned queued173{};
+     std::deque<std::function<void()>> later170;
+     WarmupPool* warmup_pool = nullptr;
+     std::mutex warmup_results_mutex;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+index 6369238..56bbf28 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -727,7 +727,12 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
+     const auto [it, is_new] = compute_pipelines.try_emplace(compute_key);
+     if (!is_new) return false;
+ 
+-    if (warmup_pool) {
++    if (seed173 && sel.infos[0]->pgm_hash!=0x2b5ba6df &&
++        !std::getenv("GOW167_SYNC_COMPUTE")) {
++        it.value()=std::make_unique<ComputePipeline>(instance,scheduler,desc_heap,profile,
++            *pipeline_cache,compute_key,*sel.infos[0],sel.modules[0],sdata,true,builds137.get());
++        ++queued173;
++    } else if (warmup_pool) {
+         // The slot stays null until WarmUp moves the built pipeline in (the map may rehash).
+         warmup_pool->Push([this, key = compute_key, info = sel.infos[0], module = sel.modules[0],
+                            sdata]() mutable {
+@@ -835,6 +840,15 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
+             known.emplace(hash,WarmStage116{sel.infos[stage_idx],sel.modules[stage_idx],sel.fetch_shader});
+     }
+ 
++    if (seed173 && sdata.tcs.empty() && sdata.tes.empty()) {
++        static const std::array<Shader::RuntimeInfo,MaxShaderStages> unused{};
++        auto pipe=std::make_unique<GraphicsPipeline>(instance,scheduler,desc_heap,profile,
++            sel.graphics_key,*pipeline_cache,sel.infos,unused,sel.fetch_shader,sel.modules,
++            sdata,true,builds137.get());
++        graphics_pipelines.try_emplace(sel.graphics_key,std::move(pipe));
++        ++queued173;
++        return true;
++    }
+     // Keep shader metadata and permutation numbering synchronous. Defer only
+     // Vulkan creation, never a guest pointer read or a required draw.
+     if (stream168 && builds137 && later170.size()<1024 && sdata.tcs.empty() &&
+@@ -1056,7 +1070,11 @@ PipelineCache::WarmUpResult PipelineCache::WarmUp(
+     program_cache.reserve(program_cache.size()+reserve);
+     for (auto& index : warm_stages116) index.reserve(reserve/4);
+     const bool offline165 = std::getenv("GOW3_PRECOMPILE_ONLY") != nullptr;
+-    const u32 warmup_threads = offline165 ? 0 : Gow138Ram::selected().cap(WarmupPool::Threads());
++    queued173=0;
++    seed173=stream168 && builds137 && builds137->Workers()>=4 && !offline165 &&
++        !Gow123::Root() && local166 && localKeys166 && localKeys166<=4096 &&
++        std::getenv("GOW173_RECIPES") && Gow137::ReadRam169();
++    const u32 warmup_threads = (offline165 || seed173) ? 0 : Gow138Ram::selected().cap(WarmupPool::Threads());
+     std::unique_ptr<WarmupPool> pool;
+     if (warmup_threads) {
+         pool = std::make_unique<WarmupPool>(warmup_threads);
+@@ -1150,6 +1168,12 @@ PipelineCache::WarmUpResult PipelineCache::WarmUp(
+         decltype(warmup_compute){}.swap(warmup_compute);
+         pool.reset();
+     }
++    if (seed173) {
++        seed173=false;
++        num_pipelines-=queued173;
++        num_total_pipelines-=queued173;
++        std::fprintf(stderr,"GOW173 queued=%u\n",queued173);
++    }
+     if (!later170.empty()) {
+         num_pipelines-=static_cast<u32>(later170.size());
+         num_total_pipelines-=static_cast<u32>(later170.size());

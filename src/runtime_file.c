@@ -66,6 +66,44 @@ static int wad168(const char *name) {
     return ext && !strncasecmp(name,"exec/wad/",9) &&
         (!strcasecmp(ext,".wad") || !strcasecmp(ext,".texpack"));
 }
+// Region hints are scheduling input only. Never hand guest memory to the GPU.
+static pthread_mutex_t hints173_lock=PTHREAD_MUTEX_INITIALIZER;
+static uint64_t hints173[2048];
+static unsigned head173, count173;
+unsigned runtime_gow173_take(uint64_t *out,unsigned cap) {
+    if (pthread_mutex_trylock(&hints173_lock)) return 0;
+    unsigned n=0;
+    while (count173 && n<cap) {
+        out[n++]=hints173[head173];
+        head173=(head173+1)%2048;
+        --count173;
+    }
+    pthread_mutex_unlock(&hints173_lock);
+    return n;
+}
+static void scan173(const unsigned char *p,size_t n) {
+    const unsigned char *end=p+n;
+    uint64_t local[256];
+    unsigned used=0;
+    while ((size_t)(end-p)>=28 && used<256) {
+        p=memchr(p,'O',(size_t)(end-p)-27);
+        if (!p) break;
+        if (!memcmp(p,"OrbShdr\7",8) && (p[8]==65 || p[8]==69 || p[8]==81)) {
+            uint64_t id;
+            memcpy(&id,p+16,8);
+            if (id && (!used || local[used-1]!=id)) local[used++]=id;
+        }
+        ++p;
+    }
+    if (!used) return;
+    pthread_mutex_lock(&hints173_lock);
+    for (unsigned i=0;i<used;++i) {
+        hints173[(head173+count173)%2048]=local[i];
+        if (count173<2048) ++count173;
+        else head173=(head173+1)%2048;
+    }
+    pthread_mutex_unlock(&hints173_lock);
+}
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 
 int runtime_file_mount(const char *guest,const char *host) {
@@ -451,10 +489,13 @@ static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int p
 #endif
     int stage=fd>=3 && fd<MAX_FILES && size && size<=8*1024*1024 &&
               addr>=UINT64_C(0x1000000000) && addr<UINT64_C(0xfc00000000);
+    int inspect173=0;
     unsigned char *scratch=NULL;
     if (stage) {
         pthread_mutex_lock(&lock);
         const char *path=files[fd].path;
+        const char *ext=strrchr(path,'.');
+        inspect173=ext && !strcasecmp(ext,".wad") && wad168(path) && getenv("GOW173_RECIPES");
         stage=(!strncmp(path,"/app0/",6) || !strncmp(path,"/hostapp/",9) || *path!='/');
         pthread_mutex_unlock(&lock);
         if (stage) scratch=malloc((size_t)size);
@@ -467,6 +508,7 @@ static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int p
     } while (n<0 && errno==EINTR);
     int saved=errno;
     if (scratch && n>0) memcpy(dst,scratch,(size_t)n);
+    if (inspect173 && scratch && n>=28) scan173(scratch,(size_t)n);
     free(scratch);
     if (stage) {
         pthread_mutex_lock(&lock);

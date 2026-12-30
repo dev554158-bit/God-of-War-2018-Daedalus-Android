@@ -389,6 +389,20 @@ if [ "$action" = game ] && [ "${level:-0}" = 0 ] && [ "${GOW170_DISABLE:-0}" != 
         stock) if [ "${ram_kib:-0}" -gt 17825792 ]; then export GOW170_STARTER=1; fi ;;
     esac
 fi
+unset GOW173_RECIPES
+if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] &&
+   [ ! -e "$root106/runtime/cache/CUSA07408" ] && [ ! -d "$root106/r73" -o "$action" = precompile ]; then
+    pack173="/storage/emulated/0/Download"
+    if [ -f "$game/recipes173.zip" ] || [ -f "$pack173/CUSA07408 (1).zip" ] ||
+       [ -f "$pack173/CUSA07408.zip" ]; then
+        if imported=$("$python" "$base/scripts/gow_r73.py" seed173 "$game" "$root106" \
+            "$game/recipes173.zip" "$pack173/CUSA07408 (1).zip" "$pack173/CUSA07408.zip") &&
+            [ "$imported" = seeded ]; then
+            echo "GOW173 local recipes installed without driver binaries"
+            if [ "${GOW170_STARTER:-0}" = 1 ]; then export GOW173_RECIPES=1; fi
+        fi
+    fi
+fi
 wad_count=0
 if [ "${level:-0}" = 0 ] && [ -f "$runtime/bin/gow-wad137" ]; then
     chmod 700 "$runtime/bin/gow-wad137" || true
@@ -504,6 +518,7 @@ if { [ "$turnip" = custom ] || [ "$turnip" = gen8 ]; } && [ "${level:-0}" = 0 ] 
     fi
 fi
 if [ -n "$generation" ]; then
+    unset GOW173_RECIPES
     export GOW123_ROOT="$generation" GOW3_GPU_USER_DIR="$generation/runtime"
     export MESA_SHADER_CACHE_DIR="$generation/mesa"
     export GOW3_PARALLEL_WARMUP=0 GOW3_GPU_COMPILER_WORKERS=1

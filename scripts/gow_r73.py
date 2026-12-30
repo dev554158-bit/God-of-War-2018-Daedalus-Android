@@ -169,7 +169,67 @@ def starter170(folder, game, helper):
     return target
 
 
+# Only a pinned recipe archive may enter the native deserializer. No
+# driver binaries, old generations or files selected by archive paths.
+RECIPE173 = '11e28417814a4026a73ecaec3d2c4ac203d7958b0d749239acdb02e81b6a5862'
+
+
+def seed173(source, root, title, version):
+    import zipfile
+    import fcntl
+    if title != TITLE or version != '01.35' or not re.fullmatch('[0-9a-f]{64}', root.name):
+        return False
+    target = recipes(root, title)
+    if target.exists() or not source.is_file() or source.stat().st_size > 64 << 20:
+        return False
+    with (root/'import173.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if target.exists() or shutil.disk_usage(root).free < 384 << 20:
+            return False
+        # Snapshot before verification to exclude replacement on shared storage.
+        with tempfile.TemporaryFile(dir=root) as tmp, source.open('rb') as inp:
+            sha = hashlib.sha256()
+            for chunk in iter(lambda: inp.read(1 << 20), b''):
+                if tmp.tell()+len(chunk) > 64 << 20:
+                    return False
+                sha.update(chunk)
+                tmp.write(chunk)
+            if sha.hexdigest() != RECIPE173:
+                return False
+            tmp.seek(0)
+            with zipfile.ZipFile(tmp) as z:
+                profile = z.read(title+'/profile.bin')
+                if root.name.encode() not in profile:
+                    return False
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=target.parent) as scratch:
+                    dest = Path(scratch)/title
+                    dest.mkdir()
+                    for entry in z.infolist():
+                        name = entry.filename.removeprefix(title+'/')
+                        if not re.fullmatch(r'profile[.]bin|[gc]_0x[0-9a-f]{16}[.]key|0x[0-9a-f]{16}([.]meta|_[0-9]+[.]spv)', name):
+                            continue
+                        with z.open(entry) as src, (dest/name).open('xb') as out:
+                            shutil.copyfileobj(src, out)
+                    if target.exists():
+                        return False
+                    dest.rename(target)
+                    return True
+
+
 def main():
+    if sys.argv[1] == 'seed173':
+        from prepare import read_sfo
+        game, root, *paths = map(Path, sys.argv[2:])
+        sfo=read_sfo(game/'sce_sys/param.sfo') or {}
+        for source in paths:
+            try:
+                if seed173(source,root,sfo.get('TITLE_ID'),sfo.get('APP_VER')):
+                    print('seeded')
+                    break
+            except (OSError,ValueError,KeyError) as err:
+                print('GOW173 optional recipe import skipped',type(err).__name__,file=sys.stderr)
+        return
     if sys.argv[1] == 'wad137':
         import subprocess, fcntl
         from prepare import read_sfo
