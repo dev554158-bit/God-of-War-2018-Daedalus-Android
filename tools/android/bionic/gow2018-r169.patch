@@ -1,0 +1,361 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+@@ -21,12 +21,39 @@
+     return ordered && !limit && keep_mib >= 256 && cpus >= 8 ? 4u : 2u;
+ }
+ 
++inline bool Headroom169(std::FILE* in) {
++    if (!in) return false;
++    unsigned long long total=0, available=0;
++    char line[128];
++    while (std::fgets(line,sizeof line,in)) {
++        if (std::sscanf(line,"MemTotal: %llu kB",&total)!=1)
++            std::sscanf(line,"MemAvailable: %llu kB",&available);
++        if (total && available) break;
++    }
++    return total>=6ull*1024*1024 && available>=1536ull*1024;
++}
++inline bool ReadRam169() {
++    auto* in=std::fopen("/proc/meminfo","r");
++    if (!in) return false;
++    const bool ok=Headroom169(in);
++    std::fclose(in);
++    return ok;
++}
++
+ // Never queue a draw or a pointer into guest state. Only driver creation is deferred.
+ class Queue {
+     std::mutex mutex;
+     std::condition_variable work, idle;
+     std::deque<std::packaged_task<void()>> jobs;
+     const unsigned limit;
++    const bool producer169, reuse169;
++    bool (*const room169)();
++    std::chrono::steady_clock::time_point nextCheck169{};
++    bool spare169{};
++    unsigned assisted169{};
++    std::atomic<unsigned> batch169{1};
++    std::atomic<unsigned> holds169{};
++    unsigned directGraphics169{}, directCompute169{};
+     // Auxiliary single-instance variants are optional. They can use idle
+     // lanes up to half the requested pool. Exact primary pipelines and compute always have precedence.
+     std::deque<std::packaged_task<void()>> variants;
+@@ -36,7 +63,13 @@
+     unsigned auxiliary{}, peak_primary{}, max_backlog{};
+     unsigned max_auxiliary;
+     bool Idle() const { return !active && jobs.empty() && variants.empty(); }
+-    bool Ready() const { return !jobs.empty() || (!variants.empty() && auxiliary<max_auxiliary); }
++    bool Ready() const {
++        // Only mandatory tasks can open a third lane. Never fill that lane
++        // with an optional variant, even if it is the only pending work.
++        if (room169 && active>=2) return !jobs.empty() &&
++            (spare169 || std::chrono::steady_clock::now()>=nextCheck169);
++        return !jobs.empty() || (!variants.empty() && auxiliary<max_auxiliary);
++    }
+     bool stop{};
+     std::vector<std::thread> workers;
+ 
+@@ -53,12 +86,26 @@
+         for (;;) {
+             work.wait(lock,[&]{return stop || Ready();});
+             if (!Ready()) return;
++            if (room169 && active>=2) {
++                const auto now=std::chrono::steady_clock::now();
++                if (now>=nextCheck169) {
++                    // Probe only on worker contention, outside the queue lock.
++                    spare169=false;
++                    nextCheck169=now+std::chrono::milliseconds(250);
++                    lock.unlock();
++                    const bool allow=room169();
++                    lock.lock();
++                    spare169=allow;
++                    continue; // recheck ownership, stop, pressure and queue order
++                }
++            }
+             const bool extra=jobs.empty();
+             auto& queue=extra ? variants : jobs;
+             auto task=std::move(queue.front());
+             queue.pop_front();
+             if (extra) ++auxiliary;
+             if (++active>peak) peak=active;
++            if (room169 && active==3) ++assisted169;
+             const unsigned primary=active-auxiliary;
+             if (primary>peak_primary) peak_primary=primary;
+             if (primary>2 && !extra) ++burst;
+@@ -67,6 +114,7 @@
+             task={};
+             lock.lock();
+             --active;
++            if (room169 && Ready()) work.notify_one();
+             if (extra) {
+                 --auxiliary;
+                 ++aux_done; updated.store(true,std::memory_order_release);
+@@ -77,7 +125,27 @@
+     }
+ public:
+     size_t Workers() const { return workers.size(); }
+-    explicit Queue(unsigned count=2, unsigned capacity=24) : limit(capacity), max_auxiliary(count >= 4 ? 2u : 1u) {
++    // DrawPipe (A -> B) and the Vulkan recorder (B -> C) are independent.
++    // A can advance even if B must issue a direct Vulkan bind.
++    bool Ordered169(bool deferred, bool post, bool compute_job) {
++        if (deferred) return true;
++        if (!producer169 || !post || workers.size()<4) return false;
++        std::lock_guard lock(mutex);
++        ++(compute_job ? directCompute169 : directGraphics169);
++        return true;
++    }
++    unsigned Batch169() const {
++        return reuse169 ? batch169.load(std::memory_order_relaxed) : 0u;
++    }
++    void Hold169() {
++        holds169.fetch_add(1,std::memory_order_relaxed);
++        updated.store(true,std::memory_order_release);
++    }
++    explicit Queue(unsigned count=2, unsigned capacity=24, bool producer=false, bool reuse=false,
++                   bool (*can_assist)()=nullptr)
++        : limit(capacity), producer169(producer), reuse169(reuse), room169(count==2 ? can_assist : nullptr),
++          max_auxiliary(count >= 4 ? 2u : 1u) {
++        if (room169) ++count;
+         workers.reserve(count);
+         for (unsigned i=0;i<count;++i) {
+             try { workers.emplace_back([this,i]{Run(i);}); }
+@@ -117,7 +185,7 @@
+     bool Room168() {
+         std::lock_guard lock(mutex);
+         return !stop && !workers.empty() && jobs.size()<limit &&
+-            jobs.size()+active-auxiliary < 2*workers.size();
++            jobs.size()+active-auxiliary < (room169 && workers.size()==3 ? 4u : 2*workers.size());
+     }
+     void Offered167() {
+         std::lock_guard lock(mutex);
+@@ -142,8 +210,18 @@
+         return ticket;
+     }
+     void Report167() {
++        if (reuse169) batch169.fetch_add(1,std::memory_order_relaxed);
+         if (!updated.exchange(false,std::memory_order_acq_rel)) return;
+         std::lock_guard lock(mutex);
++        if (room169 && submitted) {
++            std::fprintf(stderr,"GOW169 spare=%d assists=%u\n",int(spare169),assisted169);
++            assisted169=0;
++        }
++        const unsigned held=holds169.exchange(0,std::memory_order_relaxed);
++        if (directGraphics169 || directCompute169 || held)
++            std::fprintf(stderr,"GOW169 postedGraphics=%u postedCompute=%u firstEligibleHeld=%u\n",
++                         directGraphics169,directCompute169,held);
++        directGraphics169=directCompute169=0;
+         if (!submitted && !requested && !aux_done && !offered && !aux_refused) return;
+         std::fprintf(stderr,"GOW167 requested=%u peak=%u burst=%u inline=%u variantsDone=%u "
+                      "variantsRetried=%u pending=%zu extras=%zu active=%u offered=%u scheduled=%u compute=%u peakRequired=%u maxOutstanding=%u\n",
+@@ -168,15 +246,25 @@
+     Queue* queue{};
+     std::function<void()> make;
+     std::shared_future<void> job;
++    unsigned offered_batch{};
++    bool seen169{};
+ public:
+     template<class F> void Offer(Queue& pool, F&& f) {
+         queue=&pool;
++        offered_batch=pool.Batch169();
+         make=std::forward<F>(f);
+         pool.Offered167();
+     }
+     bool Ready(bool eligible) {
+         if (make) {
+             if (!eligible) return false;
++            // A single use in the creation batch is fully covered by the
++            // generic pipeline. Reuse in this or any later batch promotes it.
++            if (!seen169 && offered_batch && offered_batch==queue->Batch169()) {
++                seen169=true;
++                queue->Hold169();
++                return false;
++            }
+             job=queue->Variant167(std::move(make));
+             if (!job.valid()) return false;
+             make={};
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -168,7 +168,7 @@
+     bool LoadPipelineStage(Serialization::Archive& ar, size_t stage, u64 expected);
+ 
+     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {},
+-                                                const PreparedDraw* prepared = nullptr);
++                                                const PreparedDraw* prepared = nullptr, bool post = false);
+ 
+     /// gow3: worker side of draw preparation: selects the pipeline key for `sel.regs` without
+     /// creating anything. False when a program or permutation does not exist yet.
+@@ -183,7 +183,7 @@
+         return used_prepared;
+     }
+ 
+-    const ComputePipeline* GetComputePipeline();
++    const ComputePipeline* GetComputePipeline(bool post = false);
+ 
+     using Result = std::tuple<const Shader::Info*, vk::ShaderModule,
+                               std::optional<Shader::Gcn::FetchShaderData>, u64>;
+@@ -247,7 +247,7 @@
+     struct Preview168;
+     std::unique_ptr<Preview168> preview168;
+     const GraphicsPipeline* Select168(PipelineSelection& state, DrawIndirectParams params,
+-                                      const PreparedDraw* prepared, bool early);
++                                      const PreparedDraw* prepared, bool early, bool post = false);
+     bool missingProfile137{};
+     struct DriverCacheState;
+     std::unique_ptr<DriverCacheState> driver_cache;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "gow123_feedback.h"
+ #include "gow165_cache.h"
++#include "gow169_key.h"
+ #include "video_core/amdgpu/pm4_cmds.h"
+ #ifdef __ANDROID__
+ extern "C" unsigned runtime_gow168_stream() __attribute__((weak));
+@@ -337,6 +338,9 @@
+ }
+ 
+ struct PipelineCache::Preview168 {
++    Gow169::Hints<GraphicsPipelineKey> hints;
++    const bool reuse_keys=!std::getenv("GOW169_NO_KEYS");
++    unsigned aliases{};
+     AmdGpu::Regs regs{};
+     PipelineSelection selection{};
+     std::array<const GraphicsPipeline*, 8> issued{};
+@@ -359,6 +363,10 @@
+         }
+     }
+     void Report(unsigned epoch) {
++        if (aliases) {
++            std::fprintf(stderr,"GOW169 equivalentLookups=%u\n",aliases);
++            aliases=0;
++        }
+         if (!scans) return;
+         if (!created && !streams && ++watchdog<120) return;
+         std::fprintf(stderr,"GOW168 stream=%u scans=%u new=%u used=%u readyAtSelect=%u "
+@@ -702,7 +710,12 @@
+         // limit on smaller phones and preserve the original recovery path.
+         const unsigned lanes = Gow137::Lanes167(stream || turnip165, Gow138Ram::selected().keep_mib,
+             std::thread::hardware_concurrency(), std::getenv("GOW167_TWO") != nullptr);
+-        builds137 = std::make_unique<Gow137::Queue>(lanes, limit);
++        builds137 = std::make_unique<Gow137::Queue>(lanes, limit,
++            stream && !std::getenv("GOW169_NO_POST"),
++            stream && !std::getenv("GOW169_NO_REUSE"),
++            stream && lanes==2 && std::thread::hardware_concurrency()>=8 &&
++            !std::getenv("GOW167_TWO") && !std::getenv("GOW169_NO_ASSIST") ?
++                &Gow137::ReadRam169 : nullptr);
+         stream168=stream && builds137->Workers() && !std::getenv("GOW168_NO_LEAD");
+         if (stream168) {
+             preview168=std::make_unique<Preview168>();
+@@ -1035,17 +1048,19 @@
+             return nullptr;
+         }
+     }
+-    const auto it = graphics_pipelines.find(prepared.key);
++    const auto it = stream168 && preview168->reuse_keys ?
++        preview168->hints.Find(graphics_pipelines,prepared.key,false,preview168->aliases) :
++        graphics_pipelines.find(prepared.key);
+     return it != graphics_pipelines.end() ? it->second.get() : nullptr;
+ }
+ 
+ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
+-                                                           const PreparedDraw* prepared) {
+-    return Select168(sel,params,prepared,false);
++                                                           const PreparedDraw* prepared, bool post) {
++    return Select168(sel,params,prepared,false,post);
+ }
+ 
+ const GraphicsPipeline* PipelineCache::Select168(PipelineSelection& sel, DrawIndirectParams params,
+-                                                  const PreparedDraw* prepared, bool early) {
++                                                  const PreparedDraw* prepared, bool early, bool post) {
+     if (!early) {
+         SeedWorkerCaches();
+         PublishShaders();
+@@ -1110,6 +1125,14 @@
+         ++g_gow3_pending_draws;
+         return nullptr;
+     }
++    // Keep the original key for creation, serialization and warm lookups.
++    if (stream168 && preview168->reuse_keys) {
++        const auto hit=preview168->hints.Find(graphics_pipelines,sel.graphics_key,true,preview168->aliases);
++        if (hit!=graphics_pipelines.end()) {
++            if (!early && preview168->pending) preview168->Consume(hit->second.get());
++            return hit->second.get();
++        }
++    }
+     const auto [it, is_new] = graphics_pipelines.try_emplace(sel.graphics_key);
+     if (is_new) {
+         if (stream168 && !early) window168.Miss();
+@@ -1129,7 +1152,8 @@
+         GraphicsPipeline::SerializationSupport sdata{};
+         // Previews have no immediate bind and can overlap even when
+         // the command buffer is being recorded synchronously.
+-        auto* ordered165 = builds137 && (early || scheduler.IsRecordingDeferred()) ?
++        auto* ordered165 = builds137 && (early ||
++            builds137->Ordered169(scheduler.IsRecordingDeferred(),post,false)) ?
+             builds137.get() : nullptr;
+         it.value() = std::make_unique<GraphicsPipeline>(
+             instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
+@@ -1266,7 +1290,7 @@
+     return run.draws;
+ }
+ 
+-const ComputePipeline* PipelineCache::GetComputePipeline() {
++const ComputePipeline* PipelineCache::GetComputePipeline(bool post) {
+     PublishShaders();
+     PublishGraphics();
+     PumpWarmUp();
+@@ -1281,8 +1305,9 @@
+ 
+         ComputePipeline::SerializationSupport sdata{};
+         // Never defer the TAA/spatial recovery decision or shader collection.
+-        auto* ordered167 = builds137 && scheduler.IsRecordingDeferred() &&
+-            sel.infos[0]->pgm_hash != 0x2b5ba6df && !std::getenv("GOW167_SYNC_COMPUTE")
++        auto* ordered167 = builds137 && sel.infos[0]->pgm_hash != 0x2b5ba6df &&
++            !std::getenv("GOW167_SYNC_COMPUTE") &&
++            builds137->Ordered169(scheduler.IsRecordingDeferred(),post,true)
+             ? builds137.get() : nullptr;
+         if (ordered167) ordered167->Compute167();
+         it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -1450,7 +1450,7 @@
+             return;
+         }
+     }
+-    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
++    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared, passes && !DrawPipeIdle());
+     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
+     if (prepared) {
+         draw_prep->Count(pipeline != nullptr &&
+@@ -1899,7 +1899,7 @@
+         .vertex_sgpr_offset = vertex_sgpr_offset,
+         .instance_sgpr_offset = instance_sgpr_offset,
+     };
+-    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline(params);
++    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline(params, nullptr, pipelined && !DrawPipeIdle());
+     if (!pipeline) {
+         return;
+     }
+@@ -2121,7 +2121,7 @@
+     if (!pipelined) {
+         DrainDrawPipe();
+     }
+-    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
++    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline(pipelined && !DrawPipeIdle());
+     if (!pipeline) {
+         return;
+     }
+@@ -2370,7 +2370,7 @@
+     if (!pipelined) {
+         DrainDrawPipe();
+     }
+-    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
++    const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline(pipelined && !DrawPipeIdle());
+     if (!pipeline) {
+         return;
+     }

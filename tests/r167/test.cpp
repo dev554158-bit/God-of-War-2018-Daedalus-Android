@@ -33,7 +33,9 @@ int main() {
         assert(spare.wait_for(0s)!=std::future_status::ready);
         Gow137::Demand167 lazy;
         std::atomic<unsigned> made{};
-        lazy.Offer(q,[&]{++made;});
+        std::promise<void> finish_variant;
+        auto permit=finish_variant.get_future().share();
+        lazy.Offer(q,[&]{permit.wait();++made;});
         assert(!lazy.Ready(false));
         assert(!lazy.Ready(true)); // full queue, the factory must survive
         assert(made==0);
@@ -41,6 +43,7 @@ int main() {
         q.Drain();
         assert(!lazy.Ready(false) && made==0);
         assert(!lazy.Ready(true));
+        finish_variant.set_value();
         q.Drain();
         assert(lazy.Ready(true) && lazy.Ready(true) && made==1);
         lazy.Join();
