@@ -459,6 +459,55 @@ def expand181(stages,keys):
     return base+b''.join(extra[:max(0,16384-len(base)//24)])
 
 
+def material_mask193(index,stages,keys,paths):
+    """Return only a removal mask for optional, locally witnessed candidates."""
+    from collections import Counter,defaultdict
+    vertices=defaultdict(set)
+    for n,(ps,vs,_,_) in enumerate(index.groups()):
+        if n%256==0:
+            check_cancel()
+        for h in ps:
+            vertices[h].update(vs)
+    ids={}
+    for _,row in keys.values():
+        if len(row)==1624:
+            ids[row[:8]]=struct.unpack_from('<Q16xQ',row,20)
+    pairs=[(ids[paths[i:i+8]][0],ids[paths[i+16:i+24]][1])
+           for i in range(0,min(len(paths),16384*24),24)]
+    votes=Counter(pairs)
+    keep=bytearray((len(pairs)+7)//8)
+    for i,(ps,vs) in enumerate(pairs):
+        h,j=stages[ps][0],stages[vs][0]
+        # Keep shared programs supported by independent paths. Incomplete
+        # material data must never suppress a source we could not inspect.
+        if (not vertices.get(h) or j not in index.info or j in vertices[h]
+                or votes[ps,vs]>1):
+            keep[i//8]|=1<<(i%8)
+    return [hashlib.sha256(paths).hexdigest(),keep.hex()]
+
+
+def compact193(paths,wad):
+    # Only filter records already inside the native reader's original window.
+    # A missing mask, a foreign model or a stale plan falls back to all paths.
+    if not wad or os.getenv('GOW193_FULL')=='1':
+        return paths
+    try:
+        path=Path(wad).parent/'selected187'
+        if path.is_symlink() or path.stat().st_size>147456:
+            return paths
+        _,_,(expected,encoded)=json.loads(path.read_text())
+        if expected!=hashlib.sha256(paths).hexdigest():
+            return paths
+        keep=bytes.fromhex(encoded)
+        n=min(len(paths)//24,16384)
+        if len(keep)!=(n+7)//8:
+            return paths
+        return b''.join(paths[i*24:i*24+24] for i in range(n)
+                        if keep[i//8]&(1<<(i%8)))
+    except (OSError,ValueError,TypeError,RecursionError):
+        return paths
+
+
 def main(args):
     action = args[0]
     if action in ('import','export'):
@@ -494,7 +543,7 @@ def main(args):
             learned_title179(title,version) and Path(__file__).with_name('gow175_model.py').is_file()):
         try:
             _,stages,keys=learned176()
-            paths=expand181(stages,keys)
+            paths=compact193(expand181(stages,keys),wad)
             Path(plan+'.broad').write_bytes(paths)
         except (OSError,ValueError,struct.error) as err:
             print('GOW180 optional plan skipped',type(err).__name__,file=sys.stderr)

@@ -427,8 +427,18 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
         tags[h][tag]+=1
         for group in ((a,), (a,flag), (a,j), (a,j,flag)):
             pass_states[group][state]+=1
-    edges={}
+    frequent=Counter()
+    total=Counter()
+    for h,(kind,*_) in info.items():
+        if shared and kind==65:
+            mask=index.loc.get(h,0)
+            while mask:
+                bit=mask&-mask
+                total[bit]+=1
+                if h in known:frequent[bit]+=1
+                mask-=bit
     nearby=set()
+    edges={}
     for n,(ps,vs,mask,refs) in enumerate(index.groups(area)):
         if n%256==0:
             check_cancel()
@@ -496,11 +506,20 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
         freq=(modes[mode]+4*base)/(density[mode]+4)
         weight=(base*freq)**0.5 * abs(mask).bit_count()**0.55
         if mask<0:
-            weight*=0.10
+            weight*=0.055
         if h in nearby and h not in known:
             weight*=2
         if h in known:
-            weight*=0.28
+            weight*=0.16 if shared else 0.28
+        if shared:
+            # Density of confirmed fragments in each file estimates locality.
+            x=abs(mask)
+            best=0
+            while x:
+                bit=x&-x
+                best=max(best,(frequent[bit]+1)/(total[bit]+16))
+                x-=bit
+            weight*=max(.01,best)**1.2
         tag=tags[h].most_common(1)[0][0] if tags.get(h) else index.binding(h)
         grouping=(a,j,flag,tag)
         if grouping not in pools:
@@ -516,7 +535,11 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
                     count=sum(counts.values())
                     for state,m in counts.most_common(states):
                         votes[state]+=w*m/(count+3)
-            pools[grouping]=(existing,votes.most_common(states),0.16 if choices else 0.65)
+            prior=0.16 if choices else 0.65
+            if shared and choices:
+                # Established bindings with many repeated uses need fewer future slots.
+                prior*=min(2.0,len(choices)**0.5)/(sum(choices.values())**0.25+0.01)
+            pools[grouping]=(existing,votes.most_common(states),prior)
         existing,templates,prior=pools[grouping]
         # A single row per template, not per future permutation.
         ps=stages.get(stage_id(h,0)) if shared else None
@@ -526,7 +549,7 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
                 continue
             scale=q*weight
             breadth=0
-            if shared:
+            if shared and limit>262144:
                 # Reserve a minimum exploration depth. Sparse states cover the
                 # first slots, while common states get proportionally more.
                 if rank==0:
@@ -540,9 +563,9 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
                 else:
                     breadth=1
             if existing:
-                pending.append((-max(scale*existing[0][0],0.001 if shared else 0),h,j,0,state,scale,grouping,breadth))
+                pending.append((-max(scale*existing[0][0],0.001 if shared and limit>262144 else 0),h,j,0,state,scale,grouping,breadth))
             if future and perms[j]<65536:
-                pending.append((-max(scale*prior,0.001 if breadth else 0),h,j,-1,state,scale,grouping,breadth))
+                pending.append((-max(scale*prior,0.001 if breadth and limit>262144 else 0),h,j,-1,state,scale,grouping,breadth))
     heapq.heapify(pending)
     count=0
     coverage=False
@@ -578,7 +601,7 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
             heapq.heappop(pending)
         else:
             priority=scale*score
-            if shared and (step>=0 or -step<=breadth):
+            if shared and limit>262144 and (step>=0 or -step<=breadth):
                 priority=priority+1./max(1,-step) if coverage else max(priority,0.001)
             heapq.heapreplace(pending,(-priority,h,j,step,state,scale,grouping,breadth))
         p=stage_id(h,0)
@@ -732,7 +755,7 @@ def secondary(index,stages,keys,area=None):
                     yield h,j,p,stage_id(j,slot),state
 
 
-def offline_stream(index, stages, keys, budget=262144, area=None):
+def offline_stream(index, stages, keys, budget=183500, area=None):
     """Stream compact source tuples. No guessed recipe reaches Vulkan."""
     if budget<=0:
         return
@@ -779,7 +802,7 @@ def offline_stream(index, stages, keys, budget=262144, area=None):
                 return
 
 
-def material_sources(index, stages, keys, known, area, budget=262144):
+def material_sources(index, stages, keys, known, area, budget=183500):
     # Fold the offline proposal stream into source priorities. Keep the
     # strongest evidence per vertex/fragment and discount repeated variants.
     ranks={}
@@ -794,22 +817,20 @@ def material_sources(index, stages, keys, known, area, budget=262144):
     return sorted(ranks,key=lambda seed:(-(1/(512+ranks[seed])+mass[seed]*0.125),seed)),count
 
 
-def reserve(index,stages,keys,slots=4096,region='',budget=262144):
-    # Fuse membership and pass evidence. Keep the original byte and slot limits.
+def reserve(index,stages,keys,slots=4096,region='',budget=183500):
+    # Share one proposal budget. Regional fallback consumes no extra keys.
     known={h:r[56] for h,r in stages.values()}
     slots=min(slots,4096-len(known))
     if slots<=0:return {}
     base=index.regional(known,4096)
-    proposals=predict(index,stages,keys,4096,area=index.areas.get(region.lower()))
     linked,attempts=material_sources(index,stages,keys,known,index.areas.get(region.lower()),budget)
-    rank=dict.fromkeys(h for h,j,b in proposals)
     # Include missing vertices as well as fragments. Keep the previous regional
     # fallback for incomplete files and effects outside MAT groups.
     if attempts:
         import sys
-        print('GOW192 offline hypotheses',attempts,'source candidates',len(linked),file=sys.stderr)
+        print('GOW193 offline hypotheses',attempts,'source candidates',len(linked),file=sys.stderr)
     weight=Counter()
-    for table,w in ((base,1.0),(rank,1.0),(linked,2.0)):
+    for table,w in ((base,1.0),(linked,2.0)):
         for i,h in enumerate(table):weight[h]+=w/(500+i)
     result={}
     remaining=8<<20
@@ -822,40 +843,172 @@ def reserve(index,stages,keys,slots=4096,region='',budget=262144):
     return result
 
 
+def scan_workers(stamps):
+    import os
+    if (os.getenv('GOW3_PRECOMPILE_ONLY')!='1' or not hasattr(os,'fork')
+            or len(stamps)<8 or sum(x[1] for x in stamps)<128<<20):
+        return 1
+    try:
+        available=len(os.sched_getaffinity(0))
+    except (AttributeError,OSError):
+        available=os.cpu_count() or 1
+    # Follow the physical RAM profiles exported by run-bionic.sh.
+    profile=os.getenv('GOW138_RAM_PROFILE','stock')
+    memory_cap={'8':2,'12':4,'16':6}.get(profile,6)
+    cap=min(memory_cap,max(1,available-1))
+    try:
+        return min(cap,max(1,int(os.getenv('GOW193_SCAN_WORKERS',str(cap)))))
+    except ValueError:
+        return 1
+
+
+def merge_scan(index,part):
+    """Merge contiguous ranges in input order, preserving first definitions."""
+    info,loc,params,signals,sizes,classes,roles,areas,defs,materials=part
+    names={v:k for k,v in roles.items()}
+    for h,item in info.items():
+        index.loc[h]=index.loc.get(h,0)|loc[h]
+        if h in index.info:
+            continue
+        if len(index.loc)>32768:
+            raise ValueError('WAD program limit')
+        role,flag=classes[h]
+        if item[0]==69:
+            role=index.roles.setdefault(names[role],len(index.roles))
+        index.classes[h]=(role,flag)
+        index.info[h]=item
+        index.sizes[h]=sizes[h]
+        if h in params:
+            index.params[h]=params[h]
+        if h in signals:
+            index.signals[h]=signals[h]
+    for key,mask in areas.items():
+        index.areas[key]|=mask
+    for guid,h in defs.items():
+        index.define(guid,h)
+    for refs,mask in materials.items():
+        index.record(refs,mask)
+
+
+def scan_catalog(source,stamps,profiling=False):
+    import os,sys,time,marshal
+    from pipelines174 import check_cancel
+    if len(stamps)>4096:
+        raise ValueError("WAD file limit")
+    count=scan_workers(stamps)
+    started=time.monotonic()
+    def read(lo,hi):
+        index=Catalog()
+        index.profiling=profiling
+        for i in range(lo,hi):
+            check_cancel()
+            index.scan(source/stamps[i][0],i)
+        return index
+    if count==1:
+        return read(0,len(stamps))
+    # No process pool or named semaphore requirement in the Android runtime.
+    # Only this single-threaded offline helper forks, before any Vulkan work.
+    ranges=[]
+    total=sum(r[1] for r in stamps)
+    start=done=0
+    for i,(_,size,_) in enumerate(stamps):
+        done+=size
+        if len(ranges)+1<count and done*count>=total*(len(ranges)+1):
+            ranges.append((start,i+1))
+            start=i+1
+    if start<len(stamps):
+        ranges.append((start,len(stamps)))
+    children={}
+    try:
+        try:
+            for lo,hi in ranges[1:]:
+                check_cancel()
+                rd,wr=os.pipe()
+                try:
+                    pid=os.fork()
+                except BaseException:
+                    os.close(rd)
+                    os.close(wr)
+                    raise
+                if not pid:
+                    status=1
+                    try:
+                        os.close(rd)
+                        for fd in children.values():
+                            os.close(fd)
+                        idx=read(lo,hi)
+                        # Marshal only this helper's own objects over an anonymous pipe.
+                        with os.fdopen(wr,'wb') as out:
+                            marshal.dump((idx.info,idx.loc,idx.params,idx.signals,idx.sizes,
+                                          idx.classes,idx.roles,dict(idx.areas),idx.definitions,
+                                          idx.materials),out)
+                        status=0
+                    finally:
+                        os._exit(status)
+                os.close(wr)
+                children[pid]=rd
+            index=read(*ranges[0])
+            for pid,fd in list(children.items()):
+                check_cancel()
+                with os.fdopen(fd,'rb',closefd=False) as inp:
+                    part=marshal.load(inp)
+                _,status=os.waitpid(pid,0)
+                os.close(children.pop(pid))
+                if status:
+                    raise OSError('offline worker failed')
+                merge_scan(index,part)
+                del part
+            check_cancel()
+            print('GOW193 scan workers',len(ranges),'seconds',round(time.monotonic()-started,3),
+                  file=sys.stderr)
+            return index
+        finally:
+            for pid,fd in children.items():
+                os.close(fd)
+                try:
+                    os.kill(pid,9)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid,0)
+    except (OSError,EOFError,ValueError,RuntimeError,MemoryError) as err:
+        check_cancel()
+        print('GOW193 serial fallback',type(err).__name__,file=sys.stderr)
+        return read(0,len(stamps))
+
+
 def prepare(source,stamps,folder,stages,keys,region='',reference=None):
     """Cache only selected source IDs. Never load Python from the game directory."""
-    import json,hashlib,os
+    import json,hashlib
     from gow175_model import SHA256
     from gow_r73 import atomic
     from pipelines174 import check_cancel
     from gow190 import reference_rows,support
-    # A broad sweep is opt-in. It ranks source files, never speculative PSOs.
-    budget=1835008 if os.getenv('GOW192_BROAD')=='1' else 262144
+    budget=183500
     resources=list(reference_rows(reference,stages))
     ident=hashlib.sha256()
     for i,c,t in resources:
         ident.update(struct.pack('<Q3B',i,*c))
         ident.update(t)
-    token=hashlib.sha256(json.dumps([192,budget,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
+    token=hashlib.sha256(json.dumps([193,budget,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
     path=folder/'selected187'
     known={h for h,r in stages.values()}
     check_cancel()
-    if path.is_file() and path.stat().st_size<=131072:
+    if path.is_file() and path.stat().st_size<=147456:
         try:
-            tag,rows=json.loads(path.read_text())
+            tag,rows,_=json.loads(path.read_text())
             if tag==token and len(rows)<=4096-len(known) and all(
                 type(h) is int and 0<h<2**64 and h not in known and type(k) is int
                 and k in (65,69,81) for h,k in rows):
                 return dict(rows)
         except (TypeError,ValueError):
             pass
-    index=Catalog()
-    index.profiling=bool(resources)
-    for i,(name,size,mtime) in enumerate(stamps):
-        index.scan(source/name,i)
+    index=scan_catalog(source,stamps,bool(resources))
     if resources:
         index.support=support(index,stages,resources)
     extra=reserve(index,stages,keys,region=region,budget=budget)
     check_cancel()
-    atomic(path,json.dumps([token,list(extra.items())]))
+    from pipelines174 import expand181,material_mask193
+    paths=expand181(stages,keys)
+    mask=material_mask193(index,stages,keys,paths)
+    atomic(path,json.dumps([token,list(extra.items()),mask]))
     return extra
