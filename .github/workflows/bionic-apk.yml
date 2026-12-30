@@ -1,6 +1,9 @@
 name: GOW 2018 Android
 
 on:
+  push:
+    branches: [main]
+    paths: ['tools/android/bionic/gow2018-r173.patch']
   workflow_call:
   workflow_dispatch:
 
@@ -46,6 +49,11 @@ jobs:
             kotlinc android-launcher/app/src/main/java/com/gow3/android/data/LogArchive.kt tests/GowGraphicsArchive.kt -include-runtime -d "$RUNNER_TEMP/log-test.jar"
             java -jar "$RUNNER_TEMP/log-test.jar" "$(mktemp -d)"
           fi
+          python tests/r172/test_exec.py
+          PYTHONPATH=tests python -m unittest r173.test_pack
+          python tests/r138/layers.py "$RUNNER_TEMP/check173"
+          g++ -std=c++20 -pthread -I"$RUNNER_TEMP/check173/candidate/gpu/shadps4/video_core/renderer_vulkan" tests/r173/region.cpp -o "$RUNNER_TEMP/queue173"
+          timeout 30 "$RUNNER_TEMP/queue173"
           python -m pip install unicorn==2.1.4
           PYTHONPATH=tests python -m unittest -v test_android_bachata_optimizations.BachataOptimizationTests.test_native_srt_instructions test_android_bachata_optimizations.BachataOptimizationTests.test_native_fault_falls_back_and_keeps_cache_layout
           validator=$(find "$ANDROID_HOME/ndk" -type f -name spirv-val -print -quit)
