@@ -22,7 +22,7 @@ c++ -std=c++20 -I"$src" lights.cpp -o "$temp/lights"
 "$temp/lights"
 PYTHONPATH="$src/scripts:$src/tests" python3 mobile.py
 sh -n "$src/tools/android/bionic/run-bionic.sh"
-for test in services content locks images http dates; do
+for test in services content locks images http dates unwind; do
     cc -O2 -I"$src" -I"$src/src" -pthread -ffunction-sections -fdata-sections \
         -Wl,--gc-sections "$test.c" -o "$temp/$test"
     "$temp/$test"

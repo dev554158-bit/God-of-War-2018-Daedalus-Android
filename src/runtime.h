@@ -44,6 +44,7 @@ const char *runtime_import_name(const char *name);
 uintptr_t runtime_rwlock_resolve(const char *name);
 void runtime_rwlock_report(void);
 void runtime_set_libc_tls(const void *data, uint64_t filesz, uint64_t memsz);
+void runtime_guest_segment(unsigned index,uintptr_t base,size_t span,const uint8_t *p,size_t len,unsigned flags);
 void runtime_set_module_tls(uint64_t module, const void *data, uint64_t filesz, uint64_t memsz);
 void runtime_set_procparam(void *param);
 void **runtime_application_heap_api(void);

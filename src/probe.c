@@ -985,6 +985,19 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
 #endif
+    if (linked && getenv("DAEDALUS_TLOU2_GPU")) {
+        for (uint64_t i=0;i<ns;i++) {
+            unsigned idx=0;
+            uint64_t base=0,span=module_count?modules[0].base:size;
+            for (uint64_t m=0;m<module_count;m++) {
+                if (segments[i].address-modules[m].base>=modules[m].size) continue;
+                idx=(unsigned)m+1; base=modules[m].base; span=modules[m].size;
+                break;
+            }
+            runtime_guest_segment(idx,(uintptr_t)image+base,span,image+segments[i].address,
+                                  segments[i].size,(unsigned)segments[i].flags);
+        }
+    }
     protect(traps, round_page((import_count + 1) * 32), 5);
     protect(image, round_page(size), 0);
     int executable_entry = 0;

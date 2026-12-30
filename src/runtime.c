@@ -198,6 +198,7 @@ static const char *canonical_name(const char *name, char out[128]) {
 static const struct { const char *nid, *symbol; } import_names[]={
 #include "import_names.inc"
 };
+#include "tlou2_unwind.inc"
 #include "tlou2_modules.inc"
 uintptr_t runtime_resolve(const char *name, int is_data) {
     if (!(capabilities & 1)) return 0;
@@ -213,6 +214,11 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     }
     if (!strcmp(name,"wzvqT4UqKX8#libkernel")) return (uintptr_t)guest_module;
     if (!strcmp(name,"LwG8g3niqwA#libkernel")) return (uintptr_t)guest_symbol;
+    if (!strcmp(name,"RpQJJVKTiFM#libkernel") || !strcmp(name,"4fU5yvOkVG4#libSceSysmodule"))
+        return (uintptr_t)guest_unwind;
+    if (!strcmp(name,"Tz4RNUCBbGI#libkernel")) return (uintptr_t)guest_dtor_add;
+    if (!strcmp(name,"8OnWXlgQlvo#libkernel")) return (uintptr_t)guest_dtor_drop;
+    if (!strcmp(name,"-YTW+qXc3CQ#libkernel")) return (uintptr_t)guest_memory_segment;
     /* Exact imports; the suffix is the exporting library. */
     if (!strcmp(name, "bzQExy189ZI#libc")) return (uintptr_t)init_env;
     if (!strcmp(name, "8G2LB+A3rzg#libc")) return (uintptr_t)guest_atexit;

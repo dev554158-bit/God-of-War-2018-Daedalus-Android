@@ -90,12 +90,20 @@ static ABI int32_t download_space(const void *mount,uint64_t *kb) {
     return 0;
 }
 #endif
+/* Fios2 requests the installed DiscMap provider without an argument block. */
+static ABI int32_t module_with_arg(uint32_t id,int32_t bytes,const void *args,uint64_t flags,int32_t *out) {
+    if (id!=0xd7 || bytes || args || flags) return INVALID_ID;
+    int32_t rc=module_load((uint16_t)id);
+    if (out) *out=rc;
+    return rc;
+}
 uintptr_t runtime_content_resolve(const char *name) {
     if (!strcmp(name,"VANhIWcqYak#libSceAppContent")) return (uintptr_t)addon_mount;
     if (!strcmp(name,"7gxh+5QubhY#libSceAppContent")) return (uintptr_t)addon_request;
 #ifndef _WIN32
     if (!strcmp(name,"Gl6w5i0JokY#libSceAppContent")) return (uintptr_t)download_space;
 #endif
+    if (!strcmp(name,"hHrGoGoNf+s#libSceSysmodule")) return (uintptr_t)module_with_arg;
     if (!strcmp(name,"g8cM39EUZ6o#libSceSysmodule")) return (uintptr_t)module_load;
     if (!strcmp(name,"fMP5NHUOaMk#libSceSysmodule")) return (uintptr_t)module_loaded;
     if (!strcmp(name,"eR2bZFAAU0Q#libSceSysmodule")) return (uintptr_t)module_unload;

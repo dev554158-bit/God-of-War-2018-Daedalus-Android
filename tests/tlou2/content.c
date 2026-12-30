@@ -7,6 +7,10 @@ int main(void) {
     uint64_t kb=0;
     assert(addon_list(0,NULL,0,&hits)==(int32_t)0x80d90001 && hits==42);
     runtime_content_configure(profile);
+    int32_t result=-1;
+    assert(!module_with_arg(0xd7,0,NULL,0,&result) && result==0);
+    assert(!module_loaded(0xd7) && !module_unload(0xd7));
+    assert(module_with_arg(0xd7,1,NULL,0,NULL)==INVALID_ID);
     assert(!module_load(0xb4) && !content_init(init,boot));
     assert(!addon_list(7,NULL,0,&hits) && hits==0);
     assert(addon_list(8,NULL,0,&hits)==PARAMETER);
