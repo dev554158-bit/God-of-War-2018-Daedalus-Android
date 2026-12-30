@@ -17,9 +17,11 @@ int main() {
     init.gpr[GUEST_RAX]=(uintptr_t)scheduler;
     init.gpr[GUEST_R15]=(uintptr_t)objects;
     memcpy(image+0x36b3480,&init.gpr[GUEST_RAX],8);
+    uintptr_t results=(uintptr_t)frame;
+    memcpy(scheduler+0x1310,&results,8);
     nd_store(&init);
     uintptr_t base;
-    memset(scheduler+0x1300,0,8);
+    assert(nd_results==results);
     nd_reload(&init);
     memcpy(&base,scheduler+0x1300,8);
     assert(base==(uintptr_t)objects && init.rip==14);
@@ -46,6 +48,10 @@ int main() {
     regs.rip=0x328a;
     tlou2_create_fiber(&regs);
     assert(regs.rip==0x32ea && regs.gpr[GUEST_RAX]==u32(ORBIS_FIBER_ERROR_ALIGNMENT));
+    memset(scheduler+0x1300,0,8);
+    nd_reload(&init);
+    memcpy(&base,scheduler+0x1300,8);
+    assert(!base);
     munmap(pool,100u<<20);
     unsigned char blank[0x3309]{};
     assert(!tlou2_fiber_match(blank,sizeof(blank)) && !tlou2_fiber_match(blank,1));

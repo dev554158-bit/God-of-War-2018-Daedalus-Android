@@ -1,6 +1,9 @@
 #include "runtime_services.c"
 #include <assert.h>
 int main(void) {
+    int32_t color=-1;
+    assert(user_color(2,&color)<0 && color==-1 && user_color(1,NULL)<0);
+    assert(!user_color(1,&color) && !color);
     uint16_t ids[]={0,48,76,77};
     playgo_handle=1;
     assert(playgo_prefetch(0,ids,1,3)==PLAYGO_BAD_HANDLE);

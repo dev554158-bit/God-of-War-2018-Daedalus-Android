@@ -2,6 +2,9 @@
  * No package/DLC mounting, downloads, entitlement or license emulation. */
 #include "runtime.h"
 #include <stdio.h>
+#ifndef _WIN32
+#include <sys/statvfs.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #define INVALID_ID ((int32_t)0x805a1000)
@@ -44,12 +47,8 @@ static ABI int32_t module_unload(uint16_t id) {
     if (id==0xb4) { refs=module_refs[id]; if (!refs) initialized=0; }
     return 0;
 }
-static void require_loaded(void) {
-    require_provider();
-    if (!refs) { fputs("STOP: AppContent called before module load\n",stderr); exit(21); }
-}
 static ABI int32_t content_init(const unsigned char *init,unsigned char *boot) {
-    require_loaded();
+    if (!configured || !refs) return NOT_LOADED;
     if (!init || !boot) return PARAMETER;
     if (initialized) return BUSY;
     /* Only the reserved-zero init profile is implemented. */
@@ -58,26 +57,45 @@ static ABI int32_t content_init(const unsigned char *init,unsigned char *boot) {
     puts("Runtime: AppContent initialized; offline base-game profile, no mounted add-ons");
     return 0;
 }
-static void require_initialized(void) {
-    require_loaded();
-    if (!initialized) { fputs("STOP: AppContent query before initialization\n",stderr); exit(21); }
-}
 static ABI int32_t param_int(uint32_t id,int32_t *out) {
-    require_initialized();
+    if (!initialized) return (int32_t)0x80d90001;
     if (id>4 || !out) return PARAMETER;
     memcpy(out,&parameters[id],4); ++queries;
     printf("Runtime: AppContent parameter %u = %d\n",id,*out);
     return 0;
 }
 static ABI int32_t addon_list(uint32_t service,void *list,uint32_t capacity,uint32_t *hits) {
-    require_initialized();
-    if (service) { fputs("STOP: nonzero AppContent service label unsupported\n",stderr); exit(21); }
+    if (!initialized) return (int32_t)0x80d90001;
+    if (service>7) return PARAMETER;
     if ((!capacity || !list) && !hits) return PARAMETER;
     /* No add-ons are mounted by this provider. Never touch unused list slots. */
     if (hits) *hits=0;
     ++lists; return 0;
 }
+static ABI int32_t addon_request(uint32_t service,const void *label) {
+    if (!initialized) return (int32_t)0x80d90001;
+    if (service>7 || !label) return PARAMETER;
+    return (int32_t)0x80d90005; /* offline base game has no add-ons */
+}
+static ABI int32_t addon_mount(uint32_t service,const void *label,void *mount) {
+    return mount ? addon_request(service,label) : PARAMETER;
+}
+#ifndef _WIN32
+static ABI int32_t download_space(const void *mount,uint64_t *kb) {
+    if (!initialized) return (int32_t)0x80d90001;
+    if (!mount || !kb) return PARAMETER;
+    struct statvfs st;
+    if (statvfs(runtime_file_user_dir(),&st)) return PARAMETER;
+    *kb=(uint64_t)st.f_bavail*st.f_frsize/1024;
+    return 0;
+}
+#endif
 uintptr_t runtime_content_resolve(const char *name) {
+    if (!strcmp(name,"VANhIWcqYak#libSceAppContent")) return (uintptr_t)addon_mount;
+    if (!strcmp(name,"7gxh+5QubhY#libSceAppContent")) return (uintptr_t)addon_request;
+#ifndef _WIN32
+    if (!strcmp(name,"Gl6w5i0JokY#libSceAppContent")) return (uintptr_t)download_space;
+#endif
     if (!strcmp(name,"g8cM39EUZ6o#libSceSysmodule")) return (uintptr_t)module_load;
     if (!strcmp(name,"fMP5NHUOaMk#libSceSysmodule")) return (uintptr_t)module_loaded;
     if (!strcmp(name,"eR2bZFAAU0Q#libSceSysmodule")) return (uintptr_t)module_unload;

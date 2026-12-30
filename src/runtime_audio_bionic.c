@@ -42,7 +42,7 @@
 
 typedef struct {
     int used, type, channels, is_float, frames, sample_bytes, std_layout;
-    int32_t volume[8];
+    int32_t volume[8], pad_mix;
 #ifndef GOW3_NO_SDL
     SDL_AudioStream *stream;
 #else
@@ -239,6 +239,7 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
     Port *p=&ports[id];
     memset(p,0,sizeof(*p));
     pthread_mutex_init(&p->lock,NULL);
+    p->pad_mix=32768;
     p->used=1; p->type=type; p->channels=channels[format]; p->is_float=format>=3 && format!=6;
     p->sample_bytes=p->is_float ? 4 : 2; p->frames=(int)length; p->std_layout=format>=6;
     for (int c=0;c<8;++c) p->volume[c]=VOLUME_0DB;
@@ -288,6 +289,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             int target=p->channels==8 && !p->std_layout ? remap[c] : c;
             size_t from=f*(size_t)p->channels+(size_t)c, to=f*(size_t)p->channels+(size_t)target;
             float gain=(float)p->volume[c]/VOLUME_0DB;
+            if (p->type==4) gain*=p->pad_mix/32768.0f;
             if (p->is_float) { float v; memcpy(&v,(const char *)data+from*4,4); v*=gain; memcpy(converted+to*4,&v,4); }
             else { int16_t v; memcpy(&v,(const char *)data+from*2,2); v=(int16_t)((float)v*gain); memcpy(converted+to*2,&v,2); }
         }
@@ -349,6 +351,22 @@ static ABI int32_t audio_outputs(const OutputParam *params, uint32_t count) {
     for (uint32_t i=0;i<count;++i) { int32_t r=output_port(params[i].handle,params[i].data,i==0); if (r<0) return r; result=r; }
     return result;
 }
+static ABI int32_t audio_pad_mix(int32_t handle,int32_t level) {
+    int32_t error=0;
+    pthread_mutex_lock(&table_lock);
+    Port *p=port_of(handle,&error);
+    if (p) {
+        if (p->type!=4) error=ERR_INVALID_TYPE;
+        else if (level<0 || level>32768) error=(int32_t)0x80260014;
+        else {
+            pthread_mutex_lock(&p->lock);
+            p->pad_mix=level;
+            pthread_mutex_unlock(&p->lock);
+        }
+    }
+    pthread_mutex_unlock(&table_lock);
+    return error;
+}
 static ABI int32_t audio_volume(int32_t handle, int32_t flags, const int32_t *volume) {
     int32_t error=0;
     pthread_mutex_lock(&table_lock);
@@ -408,6 +426,7 @@ static const RuntimeExport exports[]={
 
     {"sceAudioOutInit",audio_init}, {"sceAudioOutOpen",audio_open}, {"sceAudioOutClose",audio_close},
     {"sceAudioOutOutput",audio_output}, {"sceAudioOutOutputs",audio_outputs},
+    {"sceAudioOutSetMixLevelPadSpk",audio_pad_mix},
     {"sceAudioOutSetVolume",audio_volume}, {"sceAudioOutGetPortState",audio_state},
     {"sceAudioOutGetLastOutputTime",audio_last_time},
 };

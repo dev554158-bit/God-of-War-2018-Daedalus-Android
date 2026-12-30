@@ -24,10 +24,11 @@ static inline int tlou2_pool_match(const unsigned char *p,size_t size) {
     return 1;
 }
 #ifdef TLOU2_FIBER_POOL
-static uintptr_t nd_owner, nd_objects;
+static uintptr_t nd_owner, nd_objects, nd_results;
 static void nd_store(GuestRegs *r) {
     nd_owner=r->gpr[GUEST_RAX];
     nd_objects=r->gpr[GUEST_R15];
+    memcpy(&nd_results,(void*)(nd_owner+0x1310),8);
     memcpy((void*)(nd_owner+0x1300),&nd_objects,8);
     fprintf(stderr,"TLOU2 fiber allocated=%p owner=%p\n",(void*)nd_objects,(void*)nd_owner);
     r->rip+=7;
@@ -39,15 +40,11 @@ static void nd_reload(GuestRegs *r) {
     r->rip+=7;
     if(!owner || owner!=nd_owner) return;
     memcpy(&base,(void*)(owner+0x1300),8);
-    if (!base && !nd_objects) {
-        // One process-lifetime array for the 36 large and 64 small job contexts.
-        nd_objects=(uintptr_t)runtime_low_map(100*0x280,3);
-        fprintf(stderr,"TLOU2 fiber reserved array=%p\n",(void*)nd_objects);
-    }
-    if (!base && nd_objects && !(nd_objects&127)) {
-        memcpy((void*)(owner+0x1300),&nd_objects,8);
-        fprintf(stderr,"TLOU2 fiber restored original array=%p\n",(void*)nd_objects);
-    }
-    fprintf(stderr,"TLOU2 fiber before loop=%p owner=%p\n",(void*)base,(void*)owner);
+    uintptr_t results;
+    memcpy(&results,(void*)(owner+0x1310),8);
+    // A damaged scheduler cannot be repaired by replacing just its first array.
+    fprintf(stderr,"TLOU2 fiber before loop=%p results=%p owner=%p intact=%d\n",
+            (void*)base,(void*)results,(void*)owner,
+            base && results && base==nd_objects && results==nd_results);
 }
 #endif

@@ -58,7 +58,7 @@ else
     fi
 fi
 out="$base/out-tlou2"
-cache="$out/r8/$turnip-${key%% *}"
+cache="$out/r9/$turnip-${key%% *}"
 export GOW3_GPU_USER_DIR="$cache/runtime" MESA_SHADER_CACHE_DIR="$cache/mesa"
 mkdir -p "$GOW3_GPU_USER_DIR" "$MESA_SHADER_CACHE_DIR"
 export GOW3_ANDROID_INPUT=1 GOW3_PAD_FILE="$base/android-pad.state" GOW3_PAD_QUIET=1
@@ -116,7 +116,7 @@ if [ "$mode" = 720p ]; then
 else
     export GOW3_SCREEN_W=1920 GOW3_SCREEN_H=1080 GOW3_OUTPUT_RES=1920x1080
 fi
-echo "TLOU2 R8 profile=$title_profile mode=$mode fps=30 driver=$turnip memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1 readbacks=$GOW3_READBACKS"
+echo "TLOU2 R9 profile=$title_profile mode=$mode fps=30 driver=$turnip memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1 readbacks=$GOW3_READBACKS"
 cd "$base"
 # Only retry an incompatible virtual address layout before starting guest code.
 attempt=1

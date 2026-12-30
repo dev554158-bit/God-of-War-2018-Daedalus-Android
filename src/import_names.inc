@@ -1049,3 +1049,5 @@
 {"fECamTJKpsM#libScePlayGoDialog","scePlayGoDialogInitialize"},
 {"Yb60K7BST48#libScePlayGoDialog","scePlayGoDialogUpdateStatus"},
 {"wx9TDplJKB4#libScePlayGoDialog","scePlayGoDialogGetResult"},
+{"lUoqwTQu4Go#libSceUserService","sceUserServiceGetUserColor"},
+{"wVwPU50pS1c#libSceAudioOut","sceAudioOutSetMixLevelPadSpk"},

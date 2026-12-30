@@ -55,6 +55,12 @@ static ABI int32_t user_list(int32_t *ids) {
     if (!ids) return USER_INVALID_ARGUMENT;
     ids[0]=USER_ID; ids[1]=ids[2]=ids[3]=-1; return 0;
 }
+static ABI int32_t user_color(int32_t id,int32_t *color) {
+    if (!color) return USER_INVALID_ARGUMENT;
+    if (id!=USER_ID) return (int32_t)0x80960009;
+    *color=0; /* first local player, blue */
+    return 0;
+}
 static ABI int32_t user_name(int32_t id,char *name,uint64_t size) {
     if (id!=USER_ID || !name) return USER_INVALID_ARGUMENT;
     const char *value=getenv("GOW3_USER_NAME") ? getenv("GOW3_USER_NAME") : "Hunter";
@@ -697,6 +703,7 @@ static const RuntimeExport exports[]={
 
     {"sceNetGetMacAddress",local_mac}, {"sceKernelUuidCreate",uuid_create},
     {"sceUserServiceInitialize",user_initialize}, {"sceUserServiceTerminate",user_terminate},
+    {"sceUserServiceGetUserColor",user_color},
     {"sceUserServiceGetInitialUser",user_initial}, {"sceUserServiceGetLoginUserIdList",user_list},
     {"sceUserServiceGetUserName",user_name}, {"sceUserServiceGetEvent",user_event},
     {"sceSystemServiceParamGetInt",system_param}, {"sceSystemServiceGetStatus",system_status},

@@ -7,6 +7,10 @@ int main(void){
     A3Config c={40,256,0,1,2,0};
     uint32_t p,o,tmp;
     assert(!audio_init()&&!a3init(0)&&!a3open(255,&c,&p));
+    int pad=audio_open(1,4,0,256,48000,0);
+    assert(pad>0 && !audio_pad_mix(pad,16384));
+    assert(audio_pad_mix(pad,-1)<0 && audio_pad_mix(pad,32769)<0);
+    assert(ports[17].pad_mix==16384 && !audio_close(pad) && audio_pad_mix(pad,0)<0);
     assert(!a3reserve(p,&o)&&a3reserve(p,&tmp)<0);
     float sample[256]={0.75f},gain=0.5f;
     A3PCM pcm={1,0,sample,256};
