@@ -29,7 +29,8 @@ static void add(const char* p,size_t size) {
     size_t off=(size_t(word(p+4))+1)*8;
     if(off+28>size || off>262144 || memcmp(p+off,"OrbShdr\7",8)) return;
     auto flags=word(p+off+8), bytes=flags>>8;
-    if(((flags&255)!=65 && (flags&255)!=69) || bytes<12 || bytes%4 || bytes>off ||
+    // PS, VS and CS. Keep the bytecode and end-of-program checks for every stage.
+    if(((flags&255)!=65 && (flags&255)!=69 && (flags&255)!=81) || bytes<12 || bytes%4 || bytes>off ||
        word(p+bytes-4)!=0xbf810000) return;
     u64 id; memcpy(&id,p+off+16,8);
     if (!id || seen.contains(id) || count137>=32768 || rows.size()>12000000) return;
@@ -68,6 +69,7 @@ static fs::path child(fs::path root,const char* name) {
 int main(int argc,char** argv) try {
     const bool starter=argc==4 && !strcmp(argv[3],"--starter");
     if(!starter && argc!=3) return 1;
+    size_t starter_limit=64000;
     if(starter) {
         // Short first-run pass, no queue of whole-game reads during play.
         const int lockfd=open((string(argv[2])+".lock").c_str(),O_CREAT|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);
@@ -78,6 +80,9 @@ int main(int argc,char** argv) try {
         unsigned long long avail=0;
         while(getline(mem,line)) if(sscanf(line.c_str(),"MemAvailable: %llu kB",&avail)==1) break;
         if(avail<1536ull*1024) return 0;
+        // Accommodate global compute alongside graphics only with headroom.
+        // The launcher also restricts the automatic pass by device RAM.
+        if(avail>=4096ull*1024) starter_limit=120000;
     }
     const auto dir=child(child(child(argv[1],"exec"),"wad"),"orbis_le");
     vector<fs::path> files;
@@ -98,7 +103,7 @@ int main(int argc,char** argv) try {
         unsigned blocks=0;
         for(;;){
             if(starter && (blocks++>=8 || count137>=4096 || rows.size()>2000000 ||
-                           dictionary.size()>64000)) break;
+                           dictionary.size()>starter_limit)) break;
             in.read(buf.data()+keep,buf.size()-keep);
             size_t got=keep+in.gcount(), end=got==buf.size()?step:got;
             auto p=buf.data();
@@ -107,7 +112,7 @@ int main(int argc,char** argv) try {
                 if(!p) break;
                 if(got-(p-buf.data())>=4 && word(p)==0xbeeb03ff)
                     try{add(p,got-(p-buf.data()));}catch(int){}catch(const out_of_range&){}
-                if(starter && (count137>=4096 || rows.size()>2000000 || dictionary.size()>64000)) break;
+                if(starter && (count137>=4096 || rows.size()>2000000 || dictionary.size()>starter_limit)) break;
                 ++p;
             }
             if(got<buf.size())break;
@@ -116,6 +121,8 @@ int main(int argc,char** argv) try {
         if(++scanned%32==0) fprintf(stderr,"GOW137 WAD %u/%zu stages=%u\n",scanned,files.size(),count137);
     }
     if(!count137)return 2;
+    // Never publish a catalog which the runtime would reject on size.
+    if(20ull+dictionary.size()*sizeof(GcnInst)+rows.size()*4ull>192ull*1024*1024)return 2;
     string tmp=string(argv[2])+".tmp";
     ofstream out(tmp,ios::binary|ios::trunc);
     u32 header[]={0x137c0001,sizeof(GcnInst),count137,u32(dictionary.size()),u32(rows.size())};

@@ -987,6 +987,24 @@ void Translator::SetDst(const InstOperand& operand, const IR::U32F32& value) {
         return ir.SetVccHi(result);
     case OperandField::M0:
         return ir.SetM0(result);
+    case OperandField::ExecLo:
+    case OperandField::ExecHi: {
+        // A dword write updates only the addressed half of EXEC. Keep the
+        // previous predicate in the other half, including inactive lanes.
+        const IR::U32 bits = result.Type() == IR::Type::F32
+                                 ? ir.BitCast<IR::U32>(IR::F32{result})
+                                 : IR::U32{result};
+        const auto lane = ir.LaneId();
+        const auto low = ir.ILessThan(lane, ir.Imm32(32u), false);
+        const IR::U32 offset{ir.BitwiseAnd(lane, ir.Imm32(31u))};
+        const auto bit = ir.BitFieldExtract(bits, offset, ir.Imm32(1u));
+        const auto next = ir.INotEqual(bit, ir.Imm32(0u));
+        const auto old = ir.GetExec();
+        ir.SetExec(IR::U1{operand.field == OperandField::ExecLo
+                              ? ir.Select(low, next, old)
+                              : ir.Select(low, old, next)});
+        return;
+    }
     default:
         UNREACHABLE_MSG("Unknown field {}", u32(operand.field));
     }
