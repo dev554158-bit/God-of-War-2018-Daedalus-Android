@@ -617,10 +617,12 @@ public:
         return storage + offset;
     }
 
-    void Execute(vk::CommandBuffer cmdbuf) {
+    void Execute(vk::CommandBuffer cmdbuf, std::atomic<const char*>& active) {
         for (CommandBase* command = first; command;) {
             CommandBase* const next = command->next;
+            active.store(command->Site(),std::memory_order_relaxed);
             command->Execute(cmdbuf);
+            active.store(nullptr,std::memory_order_relaxed);
             command->~CommandBase();
             command = next;
         }
@@ -649,6 +651,7 @@ private:
 
     struct CommandBase {
         virtual ~CommandBase() = default;
+        virtual const char* Site() const = 0;
         virtual void Execute(vk::CommandBuffer cmdbuf) = 0;
         CommandBase* next{};
     };
@@ -658,6 +661,13 @@ private:
         explicit TypedCommand(const Func& func_) : func{func_} {}
         void Execute(vk::CommandBuffer cmdbuf) override {
             func(cmdbuf);
+        }
+        const char* Site() const override {
+#ifdef _MSC_VER
+            return __FUNCSIG__;
+#else
+            return __PRETTY_FUNCTION__;
+#endif
         }
         Func func;
     };
@@ -986,6 +996,7 @@ private:
     std::deque<std::unique_ptr<RecordChunk>> recorder_queue;
     std::vector<std::unique_ptr<RecordChunk>> free_chunks;
     bool recorder_busy = false;
+    std::atomic<const char*> active_record{};
     std::atomic<size_t> queued_chunks{0}; ///< recorder_queue.size() for lock-free polling
     bool recorder_sleeping = false; ///< waiting on recorder_cv (guarded by recorder_mutex)
     bool direct_mode = false; ///< the command buffer is recorded on the caller's thread

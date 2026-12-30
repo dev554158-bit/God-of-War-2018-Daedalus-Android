@@ -32,6 +32,7 @@
 #include <vk_mem_alloc.h>
 
 #include "shader_recompiler/tlou2_gpu.h"
+extern "C" void runtime_memory_snapshot_upload(uintptr_t, void*, uint64_t);
 namespace VideoCore {
 
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
@@ -579,7 +580,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
         }
         // gow3: the guest data is copied on a copy thread, started now; submission and
         // guest-visible fences wait for it (Scheduler::WaitHostCopies).
-        if (!stream_buffer.mapped_data.empty() &&
+        if (!Shader::Tlou2::Enabled() && !stream_buffer.mapped_data.empty() &&
             !Gow3Toggle::Disabled(Gow3Toggle::DeferredStreamCopies)) {
             if (const auto offset = stream_buffer.Reserve(size, instance.UniformMinAlignment())) {
                 SmallGuestCopy({
@@ -594,7 +595,8 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
             }
         }
         const auto [data, offset] = stream_buffer.Map(size, instance.UniformMinAlignment());
-        memory->CopySparseMemory(device_addr, data, size);
+        if (Shader::Tlou2::Enabled()) runtime_memory_snapshot_upload(device_addr, data, size);
+        else memory->CopySparseMemory(device_addr, data, size);
         stream_buffer.Commit();
         return {&stream_buffer, offset};
     }
@@ -661,7 +663,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_add
     }
     const auto staging = staging_pool.Request(size, VideoCore::MemoryType::HostUncached,
                                               instance.StorageMinAlignment());
-    if (!Gow3Toggle::Disabled(Gow3Toggle::DeferredUploads)) {
+    if (!Shader::Tlou2::Enabled() && !Gow3Toggle::Disabled(Gow3Toggle::DeferredUploads)) {
         // gow3: texture data is copied on the copy threads (streaming: 100+ MB per frame);
         // the upload reads the staging only after submission, which waits for the copies.
         constexpr u64 Chunk = 1_MB;
@@ -682,7 +684,8 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_add
         }
         return {staging.buffer, staging.offset};
     }
-    memory->CopySparseMemory(device_addr, staging.mapped, staging.size);
+    if (Shader::Tlou2::Enabled()) runtime_memory_snapshot_upload(device_addr, staging.mapped, staging.size);
+    else memory->CopySparseMemory(device_addr, staging.mapped, staging.size);
     staging.Flush();
     return {staging.buffer, staging.offset};
 }
@@ -875,7 +878,7 @@ const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::Buffe
     // gow3: the guest memory is copied into staging on the copy threads, started now in
     // groups of about 1 MiB; submission and guest-visible fences wait for them
     // (Scheduler::WaitHostCopies).
-    if (!Gow3Toggle::Disabled(Gow3Toggle::DeferredUploads) && total_size_bytes < 1_MB) {
+    if (!Shader::Tlou2::Enabled() && !Gow3Toggle::Disabled(Gow3Toggle::DeferredUploads) && total_size_bytes < 1_MB) {
         // Small uploads join the calling thread's batch.
         for (auto& copy : copies) {
             SmallGuestCopy({
@@ -891,7 +894,7 @@ const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::Buffe
         }
         return staging.buffer;
     }
-    if (!Gow3Toggle::Disabled(Gow3Toggle::DeferredUploads)) {
+    if (!Shader::Tlou2::Enabled() && !Gow3Toggle::Disabled(Gow3Toggle::DeferredUploads)) {
         // Large streaming requests can contain several 4 MiB tracker regions.
         // Keep guest reads within each validated region and never cross a hole.
         static const bool split121 = std::getenv("GOW109_SURFACES") &&
@@ -954,9 +957,20 @@ const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::Buffe
         return staging.buffer;
     }
     const auto copy = [&](std::size_t i) {
+        // Complete the snapshot inside on_upload, before GPU-write protection.
+        // VkRecorder must never fault on a page owned by its waiting producer.
+        if (Shader::Tlou2::Enabled()) {
+            runtime_memory_snapshot_upload(copies[i].dstOffset,
+                                           staging.mapped + copies[i].srcOffset, copies[i].size);
+            return;
+        }
         memory->CopySparseMemory(copies[i].dstOffset, staging.mapped + copies[i].srcOffset,
                                  copies[i].size);
     };
+    static std::atomic<unsigned> snapshots{};
+    const bool trace = Shader::Tlou2::Enabled() && snapshots.fetch_add(1,std::memory_order_relaxed)<24;
+    if (trace) std::fprintf(stderr,"TLOU2 upload begin addr=%llx bytes=%zu ranges=%zu\n",
+        (unsigned long long)copies.front().dstOffset,total_size_bytes,copies.size());
     if (total_size_bytes >= 2_MB && copies.size() > 1) {
         Gow3Copy::ParallelFor(copies.size(), copy);
     } else {
@@ -969,6 +983,7 @@ const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::Buffe
         copy.dstOffset -= arena->cpu_addr;
     }
     staging.Flush();
+    if (trace) std::fprintf(stderr,"TLOU2 upload committed bytes=%zu\n", total_size_bytes);
     return staging.buffer;
 }
 

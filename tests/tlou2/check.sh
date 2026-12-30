@@ -11,6 +11,8 @@ cc -O2 -I"$src/src" memory.c -pthread -o "$temp/mem"
 for neo in 0 1; do for ext in 0 1; do "$temp/mem" "$neo" "$ext"; done; done
 cc -O2 -I"$src/src" flex_split.c -pthread -o "$temp/split"
 for offset in 2 37 84; do "$temp/split" "$offset"; done
+cc -O2 -I"$src/src" upload.c -pthread -o "$temp/upload"
+(ulimit -c 0; "$temp/upload")
 python3 shader.py "$src"
 python3 fences.py "$src"
 python3 pool_refresh.py "$src"

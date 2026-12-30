@@ -1208,6 +1208,30 @@ void runtime_memory_set_gpu_hooks(GpuRange map, GpuRange unmap, GpuRange invalid
     write_unlock();
     flush_hooks();
 }
+/* Snapshot CPU-owned upload bytes while holding the mapping stable. GPU dirty
+ * pages must still be resolved by the cache before calling this function.
+ * Reading the guest alias here can fault back into the waiting GPU thread. */
+void runtime_memory_snapshot_upload(uintptr_t address, void *dst, uint64_t size) {
+    unsigned char *out=dst;
+    if (!size) return;
+    if (size>UINTPTR_MAX-address) { memset(out,0,size); return; }
+    const uintptr_t end=address+size;
+    read_lock();
+    size_t i=vma_index(address);
+    while (address<end) {
+        const int gap=i==vma_count || address<vmas[i].start;
+        uintptr_t limit=i==vma_count ? end : (gap ? vmas[i].start : vmas[i].end);
+        if (limit>end) limit=end;
+        size_t n=limit-address;
+        if (gap || vmas[i].kind==KIND_RESERVED) memset(out,0,n);
+        else memcpy(out,backing_base+vmas[i].phys+(address-vmas[i].start),n);
+        out+=n;
+        address=limit;
+        if (!gap) ++i;
+    }
+    read_unlock();
+}
+
 /* Writes through the backing view; 0 when part of the range has no backing. */
 int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size) {
     read_lock();

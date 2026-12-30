@@ -335,7 +335,17 @@ void Scheduler::SyncRecording() {
     KickRecording(true);
     Gow3Stats::WaitTimer timer{Gow3Stats::sync_recording_ns};
     std::unique_lock lk{recorder_mutex};
-    recorder_idle_cv.wait(lk, [this] { return recorder_queue.empty() && !recorder_busy; });
+    unsigned reports=0;
+    while (!recorder_idle_cv.wait_for(lk, std::chrono::seconds(2),
+                                      [this] { return recorder_queue.empty() && !recorder_busy; })) {
+        if (reports++<4) {
+            const char* site=active_record.load(std::memory_order_relaxed);
+            std::fprintf(stderr,"TLOU2 recorder pending busy=%d queued=%zu site=%s\n",
+                         int(recorder_busy),recorder_queue.size(),site ? site : "idle");
+        }
+        // Retry a wake only if work is queued. Never retire an unfinished chunk.
+        if (!recorder_queue.empty() && !recorder_busy) recorder_cv.notify_one();
+    }
 }
 
 void Scheduler::RecorderThread(std::stop_token stoken) {
@@ -371,7 +381,7 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
             recorder_busy = true;
         }
         // current_cmdbuf only changes after SyncRecording(), which waits for this thread.
-        chunk->Execute(current_cmdbuf);
+        chunk->Execute(current_cmdbuf, active_record);
         {
             std::scoped_lock lk{recorder_mutex};
             free_chunks.push_back(std::move(chunk));
