@@ -489,12 +489,14 @@ static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int p
 #endif
     int stage=fd>=3 && fd<MAX_FILES && size && size<=8*1024*1024 &&
               addr>=UINT64_C(0x1000000000) && addr<UINT64_C(0xfc00000000);
+    int packed185=0;
     int inspect173=0;
     unsigned char *scratch=NULL;
     if (stage) {
         pthread_mutex_lock(&lock);
         const char *path=files[fd].path;
         const char *ext=strrchr(path,'.');
+        packed185=ext && (!strcasecmp(ext,".texpack") || !strcasecmp(ext,".wad"));
         inspect173=ext && !strcasecmp(ext,".wad") && wad168(path) && getenv("GOW173_RECIPES");
         stage=(!strncmp(path,"/app0/",6) || !strncmp(path,"/hostapp/",9) || *path!='/');
         pthread_mutex_unlock(&lock);
@@ -507,6 +509,17 @@ static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int p
         n=positioned ? pread(h,target,size,off) : host_read(h,target,size);
     } while (n<0 && errno==EINTR);
     int saved=errno;
+    /* Staged regular game files can return a short read. Complete only
+     * positioned reads, never advance a shared file offset on a retry. */
+    if (scratch && packed185 && positioned && n>0 && (uint64_t)n<size &&
+        off>=0 && (uint64_t)off<=INT64_MAX-size) {
+        while ((uint64_t)n<size) {
+            ssize_t more=pread(h,scratch+n,size-(uint64_t)n,off+n);
+            if (more<0 && errno==EINTR) continue;
+            if (more<=0) break;
+            n+=more;
+        }
+    }
     if (scratch && n>0) memcpy(dst,scratch,(size_t)n);
     if (inspect173 && scratch && n>=28) scan173(scratch,(size_t)n);
     free(scratch);
@@ -521,7 +534,16 @@ static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int p
         a->offset=positioned ? off : -1;
         const char *leaf=strrchr(files[fd].path,'/');
         snprintf(a->name,sizeof(a->name),"%.79s",leaf ? leaf+1 : files[fd].path);
-        if (n<0 || (n>0 && (uint64_t)n<size && sequence<256))
+        if (packed185 && (n<0 || (uint64_t)n<size)) {
+            static unsigned short185;
+            unsigned events=++short185;
+            if (events<=8 || !(events&(events-1))) {
+                int64_t end=positioned ? -1 : host_lseek(h,0,SEEK_CUR);
+                fprintf(stderr,"GOW185 asset %s fd=%d pread=%d endHint=%lld requested=%llu got=%lld errno=%d count=%u\n",
+                        a->name,fd,positioned,(long long)end,(unsigned long long)size,
+                        (long long)n,n<0?saved:0,events);
+            }
+        } else if (n<0 || (n>0 && (uint64_t)n<size && sequence<256))
             fprintf(stderr,"GOW2018: asset %s offset=%lld requested=%llu got=%lld errno=%d\n",
                     a->name,(long long)a->offset,(unsigned long long)size,(long long)n,n<0 ? saved : 0);
         pthread_mutex_unlock(&lock);

@@ -86,31 +86,46 @@ def files(folder):
                   and p.is_file() and not p.is_symlink())
 
 
+def canonical181(version):
+    return {'1.35':'01.35','1.36':'01.36'}.get(version,version)
+
+
+def compatible181(src, ver, title, version):
+    a,b=(src,canonical181(ver)),(title,canonical181(version))
+    # Only the validated US / EU update family. Never translate driver caches.
+    return a==b or {a,b} <= {(TITLE,'01.35'),('CUSA07410','01.35'),('CUSA07410','01.36')}
+
+
 def install(source, storage, title, version):
     need(title in SUPPORTED and source.stat().st_size <= MAX, 'unsupported title or size')
-    known = digest(source) == RECIPE173
+    archive_id = digest(source)
+    # Pre-manifest training snapshots. Keep the same allowlist policy as R173.
+    known = archive_id in (RECIPE173,'35632dbc408f9356101177e9418b7e8147d6eef24960eaa6644db787dbb3fa1d')
     storage.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=storage) as tmp, zipfile.ZipFile(source) as z:
         stage = Path(tmp)/title
         stage.mkdir()
         if known:
-            need(title == TITLE and version in ('1.35','01.35'), 'CUSA07408 01.35 required')
+            origin, revision = TITLE, '01.35'
             hashes = None
         else:
+            need('recipes174.json' in z.namelist(), 'missing recipes174.json')
             need(z.getinfo('recipes174.json').file_size <= 8<<20, 'manifest size')
             manifest = json.loads(z.read('recipes174.json'))
-            need(manifest['title'] == title and manifest['version'] == version, 'game version')
+            origin, revision = manifest['title'], manifest['version']
             hashes = manifest['files']
+        need(compatible181(origin,revision,title,version),
+             f'game version {origin} {revision} -> {title} {version}')
         total = 0
         actual = {}
         need(len(z.infolist()) <= 65536, 'archive entry count')
         for item in z.infolist():
-            name = item.filename.removeprefix(title+'/')
+            name = item.filename.removeprefix(origin+'/')
             if item.is_dir() or item.filename == 'recipes174.json':
                 continue
             if known and name.startswith('driver-v1/'):
                 continue
-            need(item.filename == title+'/'+name and NAME.fullmatch(name), 'unexpected file')
+            need(item.filename == origin+'/'+name and NAME.fullmatch(name), 'unexpected file')
             total += item.file_size
             need(total <= MAX and 0 < item.file_size <= 16<<20, 'recipe size')
             dest = stage/name
@@ -125,7 +140,7 @@ def install(source, storage, title, version):
         # Keep imports isolated from active and rollback generations until offline preparation.
         slot = root/'incoming174'/title
         slot.mkdir(parents=True, exist_ok=True)
-        saved = slot/digest(source)
+        saved = slot/archive_id
         if not saved.exists():
             stage.rename(saved)
         atomic(slot/'selected', saved.name+' '+version)
@@ -137,7 +152,7 @@ def pending(root, title, version):
     if not (slot/'selected').is_file():
         return None
     name, ver = (slot/'selected').read_text().split()
-    if ver != version:
+    if canonical181(ver) != canonical181(version):
         return None
     need(BUCKET.fullmatch(name) and profile(slot/name) == root.name,
          'pending version or profile')
@@ -199,7 +214,7 @@ def latest(storage, title, version):
         if not BUCKET.fullmatch(root.name) or not root.is_dir():
             continue
         marker = root/'last174'
-        if marker.is_file() and marker.read_text() != title+' '+version:
+        if marker.is_file() and marker.read_text() not in (title+' '+version,title+' '+canonical181(version),title+' '+canonical181(version).lstrip('0')):
             continue
         folders = [recipes(root,title)]
         for home in (root/'r73').glob('*'):
@@ -414,6 +429,85 @@ def broad180(keys):
     return b''.join(w for paths in sorted(votes.values(),key=len,reverse=True) for w in paths)
 
 
+def expand181(stages,keys):
+    # Keep all original witnesses. Only extend within a VS family whose
+    # runtime and binding layout match, using two real local records.
+    base=broad180(keys)
+    groups={}
+    for _,row in keys.values():
+        if len(row)!=1624 or row[12:20]!=struct.pack('<II',13,0):
+            continue
+        ps,tc,te,vs,gs,cs=struct.unpack_from('<6Q',row,20)
+        if ps and vs and not (tc or te or gs or cs):
+            groups.setdefault(row[68:],{}).setdefault(ps,{})[vs]=row[:8]
+    extra=[]
+    for g in groups.values():
+        family={}
+        for edges in g.values():
+            for vs,key in edges.items():
+                seed,row=stages[vs]
+                family.setdefault((seed,row[40:332]),{})[vs]=key
+        for ps,edges in g.items():
+            linked=set().union(*(e.keys() for e in g.values() if not edges.keys().isdisjoint(e)))
+            seen=set(linked)
+            for vs,key in edges.items():
+                seed,row=stages[vs]
+                for new,witness in family[seed,row[40:332]].items():
+                    if new not in seen:
+                        extra.append(key+bytes(8)+witness)
+                        seen.add(new)
+    return base+b''.join(extra[:max(0,16384-len(base)//24)])
+
+
+def material_mask193(index,stages,keys,paths):
+    """Return only a removal mask for optional, locally witnessed candidates."""
+    from collections import Counter,defaultdict
+    vertices=defaultdict(set)
+    for n,(ps,vs,_,_) in enumerate(index.groups()):
+        if n%256==0:
+            check_cancel()
+        for h in ps:
+            vertices[h].update(vs)
+    ids={}
+    for _,row in keys.values():
+        if len(row)==1624:
+            ids[row[:8]]=struct.unpack_from('<Q16xQ',row,20)
+    pairs=[(ids[paths[i:i+8]][0],ids[paths[i+16:i+24]][1])
+           for i in range(0,min(len(paths),16384*24),24)]
+    votes=Counter(pairs)
+    keep=bytearray((len(pairs)+7)//8)
+    for i,(ps,vs) in enumerate(pairs):
+        h,j=stages[ps][0],stages[vs][0]
+        # Keep shared programs supported by independent paths. Incomplete
+        # material data must never suppress a source we could not inspect.
+        if (not vertices.get(h) or j not in index.info or j in vertices[h]
+                or votes[ps,vs]>1):
+            keep[i//8]|=1<<(i%8)
+    return [hashlib.sha256(paths).hexdigest(),keep.hex()]
+
+
+def compact193(paths,wad):
+    # Only filter records already inside the native reader's original window.
+    # A missing mask, a foreign model or a stale plan falls back to all paths.
+    if not wad or os.getenv('GOW193_FULL')=='1':
+        return paths
+    try:
+        path=Path(wad).parent/'selected187'
+        if path.is_symlink() or path.stat().st_size>147456:
+            return paths
+        _,_,(expected,encoded)=json.loads(path.read_text())
+        if expected!=hashlib.sha256(paths).hexdigest():
+            return paths
+        keep=bytes.fromhex(encoded)
+        n=min(len(paths)//24,16384)
+        if len(keep)!=(n+7)//8:
+            return paths
+        return b''.join(paths[i*24:i*24+24] for i in range(n)
+                        if keep[i//8]&(1<<(i%8)))
+    except (OSError,ValueError,TypeError,RecursionError):
+        return paths
+
+
 def main(args):
     action = args[0]
     if action in ('import','export'):
@@ -448,7 +542,8 @@ def main(args):
     if (action=='precompile' and plan and os.getenv('GOW165_TURNIP') and
             learned_title179(title,version) and Path(__file__).with_name('gow175_model.py').is_file()):
         try:
-            paths=broad180(learned176()[2])
+            _,stages,keys=learned176()
+            paths=compact193(expand181(stages,keys),wad)
             Path(plan+'.broad').write_bytes(paths)
         except (OSError,ValueError,struct.error) as err:
             print('GOW180 optional plan skipped',type(err).__name__,file=sys.stderr)

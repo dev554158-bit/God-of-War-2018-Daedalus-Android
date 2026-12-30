@@ -29,11 +29,13 @@ files={'gow3port/arm64/parallel/libgow3gpu.so':gpu,
 output=assets/'runtime.payload'
 with tarfile.open(fileobj=io.BytesIO(native),mode='r:gz') as src,tarfile.open(output,'w:gz',compresslevel=5) as dst:
     dst.add('out/bionic/bin/gow-wad137',arcname='gow3port/arm64/bin/gow-wad137')
+    for module in ('gow187.py','gow190.py'):
+        dst.add('scripts/'+module,arcname='gow3port/scripts/'+module)
     dst.add('scripts/gow_r73.py',arcname='gow3port/scripts/gow_r73.py')
     dst.add('scripts/gow175_model.py',arcname='gow3port/scripts/gow175_model.py')
     dst.add('scripts/pipelines174.py',arcname='gow3port/scripts/pipelines174.py')
     for entry in src:
-        if entry.name in ('gow3port/scripts/gow175_model.py','gow3port/scripts/pipelines174.py','gow3port/scripts/gow_r73.py'): continue
+        if entry.name in ('gow3port/scripts/gow187.py','gow3port/scripts/gow190.py','gow3port/scripts/gow175_model.py','gow3port/scripts/pipelines174.py','gow3port/scripts/gow_r73.py'): continue
         if (entry.name + '/').startswith('gow3port/arm64/drivers/adreno7xx/'):
             continue
         data=src.extractfile(entry) if entry.isfile() else None

@@ -50,6 +50,32 @@ inline std::vector<std::uint8_t> TakeProfile(const fs::path& dir, const Driver::
     return Take(dir,id);
 }
 
+// A game snapshot is never an imported recipe or an offline proof.
+// Admit it only once per checkpoint, after checking both identities.
+template<class Profile>
+inline std::vector<std::uint8_t> Played181(const fs::path& dir, const Driver::Identity& id,
+                                         const Profile& active, const char* name="0.bin") {
+    const auto profile=dir.parent_path().parent_path()/"profile.bin";
+    const auto file=dir/name;
+    std::error_code ec;
+    if (fs::is_symlink(profile,ec) || ec || fs::file_size(profile,ec)!=sizeof(Profile) || ec ||
+        fs::is_symlink(file,ec) || ec || !fs::is_regular_file(file,ec) || ec) return {};
+    Profile prior{};
+    std::ifstream in(profile,std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(&prior),sizeof(prior)) || prior!=active) return {};
+    auto bytes=Driver::Load(file,id);
+    if (bytes.empty()) return {};
+    const auto tag=Driver::Checksum(bytes);
+    const auto marker=dir/"attempt181";
+    std::uint64_t old{};
+    if (std::ifstream(marker)>>old && old==tag) return {};
+    std::ofstream mark(marker,std::ios::trunc);
+    mark<<tag;
+    mark.close();
+    if (!mark) return {};
+    return bytes;
+}
+
 // MIN/MAX blends can require an extra draw. Leave their existing synchronous
 // decision in place, including all depth/stencil and write-mask checks.
 template<class Control>

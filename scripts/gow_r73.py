@@ -47,7 +47,7 @@ def slot(root, title=TITLE):
     if len(files) != 1:
         raise ValueError('missing or ambiguous primary cache')
     f = files[0]
-    if f.is_symlink() or not 80 < f.stat().st_size <= 48 + (128 << 20):
+    if f.is_symlink() or not 80 < f.stat().st_size <= 48 + (512 << 20):
         raise ValueError('invalid slot size')
     with f.open('rb') as inp:
         magic, vendor, device, driver, uuid, size, _ = struct.unpack('<4I16sQQ', inp.read(48))
@@ -121,6 +121,11 @@ def begin(home, legacy, action, title=TITLE):
         if digest(dst) != slot(prior, title)['sha']:
             raise ValueError('offline primary changed')
         atomic(dest/'seed137', 'verified')
+    # Keep gameplay bytes separate from verified generations. Pass only
+    # a private path. Native checks the device, driver, UUID and profile.
+    if os.getenv('GOW137_INCREMENTAL')=='1' and not cold175 and donor==recipes(prior or legacy,title):
+        if (donor/'driver-v1').is_dir() and not (donor/'driver-v1').is_symlink():
+            atomic(dest/'played181',str(donor/'driver-v1'))
     if cold175:
         atomic(dest/'cold175','pending')
         if (donor/'profile.bin').is_file() and not (donor/'profile.bin').is_symlink():
@@ -138,6 +143,29 @@ def begin(home, legacy, action, title=TITLE):
     return dest
 
 
+def verify_recipes194(folder, expected):
+    from pipelines174 import index,check_cancel
+    rows=index(folder,strict=False)
+    if len(rows)!=expected:
+        raise ValueError('offline recipe dependencies missing')
+    files=0
+    for path in folder.iterdir():
+        if path.suffix not in ('.spv','.meta','.key') and path.name!='profile.bin':
+            continue
+        check_cancel()
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('invalid recipe path')
+        with path.open('rb') as stream:
+            os.fsync(stream.fileno())
+        files+=1
+    fd=os.open(folder,os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    print('GOW194 recipes_verified=%d files_synced=%d' % (len(rows),files),file=sys.stderr)
+
+
 def promote(dest, result):
     home = dest.parent
     if not (dest/'building').is_file():
@@ -148,8 +176,13 @@ def promote(dest, result):
     if (report['status'] != 'complete' or n <= 0 or n != int(report['loaded']) or
             n != sum(1 for _ in recipes(dest, title).glob('*.key')) or not (dest/'saved').is_file()):
         raise ValueError('incomplete offline result')
+    if os.getenv('GOW3_PRECOMPILE_ONLY')=='1':
+        verify_recipes194(recipes(dest,title),n)
     manifest = dict(profile_id=home.name, count=n, slot=slot(dest, title))
     atomic(dest/'manifest', json.dumps(manifest))
+    # Reopen the committed manifest and cache before switching generations.
+    if json.loads((dest/'manifest').read_text()) != manifest or slot(dest, title) != manifest['slot']:
+        raise ValueError('offline cache changed before promotion')
     old = current(home, title)
     if old:
         atomic(home/'previous', old.name)
@@ -158,6 +191,9 @@ def promote(dest, result):
         raise SystemExit(80)
     (dest/'building').unlink()
     atomic(home/'active', dest.name)
+    print('GOW194 verified generation=%s keys=%d bytes=%d sha256=%s' %
+          (dest.name,n,next((recipes(dest,title)/'driver-v1').glob('*/0.bin')).stat().st_size,
+           manifest['slot']['sha']),file=sys.stderr)
     print('GOW123 published', dest.name, 'keys', n, 'uuid', manifest['slot']['uuid'],
           file=sys.stderr)
     # Only retire our own completed generations after a successful switch.
@@ -289,8 +325,19 @@ def main():
                 env.pop('GOW178_EMBEDDED',None)
                 if learned_title179(title,sfo.get('APP_VER')) and Path(__file__).with_name('gow175_model.py').exists():
                     from pipelines174 import learned176
-                    _,stages,_=learned176()
+                    _,stages,keys187=learned176()
                     kinds={seed:{0:65,1:69,6:81}[row[56]] for seed,row in stages.values()}
+                    if os.getenv('GOW187_DISABLE')!='1':
+                        try:
+                            from gow187 import prepare
+                            runtime=os.getenv('GOW3_GPU_USER_DIR')
+                            reference=Path(runtime)/'cache'/title if runtime else None
+                            extra=prepare(source,stamps,folder,stages,keys187,
+                                          os.getenv('GOW186_REGION',''),reference)
+                            kinds.update(extra)
+                            print('GOW187 regional sources',len(extra),file=sys.stderr)
+                        except (ImportError,ValueError,OSError,struct.error) as err:
+                            print('GOW187 exact sources only',type(err).__name__,file=sys.stderr)
                     targets=''.join(f'{seed} {kind}\n' for seed,kind in sorted(kinds.items()))
                     atomic(folder/'wanted176',targets)
                     env['GOW176_TARGETS']=str(folder/'wanted176')

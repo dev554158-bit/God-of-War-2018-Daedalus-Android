@@ -177,6 +177,16 @@ class MainActivity : ComponentActivity() {
         precompileRunning.value = true
         precompileMessage.value = getString(R.string.pipeline_precompile_starting)
         precompileExecutor.execute {
+            val start194 = android.os.SystemClock.elapsedRealtime()
+            val stats194 = runCatching {
+                File(ro.cobrabm.fexdroid.Diagnostics.directory(this), "pipelines-R194.log")
+                    .printWriter(Charsets.UTF_8)
+            }.getOrNull()
+            fun trace194(event: String) {
+                stats194?.println("elapsed_ms=${android.os.SystemClock.elapsedRealtime()-start194} $event")
+                stats194?.flush()
+            }
+            trace194("start proposal_limit=183500 driver_limit_mib=512 vulkan_workers=1")
             val base = File(filesDir, "gow3port")
             val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
             try {
@@ -248,10 +258,25 @@ class MainActivity : ComponentActivity() {
                 val process = builder.start()
                 precompileProcess = process
                 check(!closing)
+                var pending181 = false
                 logFile.bufferedWriter(Charsets.UTF_8).use { output ->
                     process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
                         val portuguese=resources.configuration.locales[0].language=="pt"
                         lines.forEach { line ->
+                            if (line.startsWith("GOW193 ") || line.startsWith("GOW194 ") ||
+                                line.startsWith("GOW180 ") || line.startsWith("GOW181 ") ||
+                                line.startsWith("GOW176 ") || line.startsWith("GOW175 ") ||
+                                line.startsWith("GOW111 offline") || line.startsWith("GOW123 ") ||
+                                line.startsWith("GOW2018 offline") || line.startsWith("GOW137 prepared") ||
+                                line.startsWith("Driver pipeline cache:")) trace194(line.take(512))
+                            if (line.startsWith("GOW180 broad ")) {
+                                val counts = Regex("(planned|attempted|built)=([0-9]+)").findAll(line)
+                                    .associate { it.groupValues[1] to it.groupValues[2] }
+                                if (counts["planned"] != counts["built"]) pending181 = true
+                            }
+                            if (line.startsWith("GOW181 optional save failed") ||
+                                line.startsWith("GOW181 optional stop") ||
+                                line.startsWith("GOW181 mandatory checkpoint=0")) pending181 = true
                             output.write(line)
                             output.newLine()
                             if (line.startsWith("GOW111 offline ")) {
@@ -270,10 +295,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val exit = process.waitFor()
+                trace194("exit=$exit optional_pending=$pending181 cancelled=${signal.exists()}")
                 precompileProcess = null
                 val pt = resources.configuration.locales[0].language == "pt"
                 val message = when (exit) {
-                    0, 5 -> readPipelinePrecompileResult(resultFile, exit).ifEmpty {
+                    0, 5 -> readPipelinePrecompileResult(resultFile, exit).let { report ->
+                        if (exit == 0 && pending181 && report.isNotEmpty()) {
+                            if (pt) "Cache principal salvo. Parte das previsões ficou pendente."
+                            else "Main cache saved. Some predictions are still pending."
+                        } else report
+                    }.ifEmpty {
                         if (pt) "Sem relatório válido. Verifique o log de cache."
                         else "Missing or invalid cache report. Check the cache log."
                     }
@@ -291,6 +322,8 @@ class MainActivity : ComponentActivity() {
                 ro.cobrabm.fexdroid.Diagnostics.record(this, "Offline pipeline compilation error: $error")
                 runOnUiThread { if (!isFinishing && !isDestroyed) precompileMessage.value = message }
             } finally {
+                trace194("end")
+                stats194?.close()
                 cancelled.set(true)
                 precompileProcess?.destroyForcibly()
                 precompileProcess = null
@@ -440,7 +473,22 @@ class MainActivity : ComponentActivity() {
                 val process = builder.start()
                 child = process
                 val report = process.inputStream.bufferedReader().use { it.readText().trim().takeLast(220) }
-                check(process.waitFor() == 0) { report.substringAfterLast('\n') }
+                check(process.waitFor() == 0) {
+                    val reason = report.substringAfterLast('\n')
+                    when {
+                        reason.contains("game version ") -> {
+                            val pair = reason.substringAfter("game version ")
+                            if (pt) "Versões incompatíveis ($pair)." else "Incompatible versions ($pair)."
+                        }
+                        reason.contains("missing recipes174.json") ->
+                            if (pt) "ZIP sem manifesto. Exporte pelo menu de pipelines."
+                            else "Missing manifest. Export from the pipeline menu."
+                        reason.contains("checksum") ->
+                            if (pt) "O conteúdo do ZIP não confere com o manifesto."
+                            else "ZIP contents do not match the manifest."
+                        else -> reason
+                    }
+                }
                 if (!importing) checkNotNull(contentResolver.openOutputStream(uri,"wt")).use { out ->
                     archive.inputStream().use { it.copyTo(out) }
                 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "shader_recompiler/frontend/decode.h"
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -27,6 +28,9 @@ static vector<u32> rows;
 static unordered_map<u64,unsigned> wanted;
 static size_t reserved_words=0;
 static u32 count137=0;
+static bool hybrid188=false;
+// The original mmap limit includes the complete dictionary and all program rows.
+static constexpr size_t capacity188=((192ull<<20)-20-300000ull*sizeof(GcnInst))/4;
 static void add(const char* p,size_t size,bool embedded) {
     if(size<40 || word(p)!=0xbeeb03ff) return;
     size_t off=(size_t(word(p+4))+1)*8;
@@ -36,13 +40,14 @@ static void add(const char* p,size_t size,bool embedded) {
     if(((flags&255)!=65 && (flags&255)!=69 && (flags&255)!=81) || bytes<12 || bytes%4 || bytes>off ||
        word(p+bytes-4)!=0xbf810000) return;
     u64 id; memcpy(&id,p+off+16,8);
-    if (!id || seen.contains(id) || count137>=32768 || rows.size()>12000000) return;
+    const size_t capacity=hybrid188 ? capacity188 : 12000000;
+    if (!id || seen.contains(id) || count137>=32768 || rows.size()>=capacity) return;
     auto target=wanted.find(id);
     if(embedded && target==wanted.end())return;
     if(target!=wanted.end() && target->second!=(flags&255))return;
     // Reserve space for late regional shaders. The ordinary decoder can
     // consume code-only rows after the instruction dictionary fills up.
-    if(target==wanted.end() && (rows.size()+bytes/2+4+reserved_words>12000000 ||
+    if(target==wanted.end() && (rows.size()+bytes/2+4+reserved_words>capacity ||
        count137+wanted.size()>=32768))return;
     vector<u32> code(bytes/4+8);
     memcpy(code.data(),p,bytes);
@@ -58,6 +63,13 @@ static void add(const char* p,size_t size,bool embedded) {
            inst.src_count>GcnMaxSrcCount || inst.dst_count>GcnMaxDstCount) return;
         string key(reinterpret_cast<const char*>(start),len*4);
         if(dictionary.size()>=300000) {
+            if(hybrid188) {
+                // Full dictionary: continue looking up repeated instructions.
+                // The reader decodes only unknown tokens from the exact original.
+                auto found=indices.find(key);
+                stream.push_back(found==indices.end()?0xfffffffeu:found->second);
+                continue;
+            }
             if(target==wanted.end())return;
             raw=true;
             continue;
@@ -67,7 +79,24 @@ static void add(const char* p,size_t size,bool embedded) {
         stream.push_back(it->second);
     }
     if(raw)stream.assign(1,0xffffffffu); // Catalog::Read rejects this and falls back to decoding.
-    if(rows.size()+4+bytes/4+stream.size()>12000000)return;
+    // Dictionary indices fit in 19 bits. Pack only streams that need
+    // inline decoding, keeping the original fast path for exact rows.
+    if(hybrid188 && stream.size()>=16 &&
+       std::find(stream.begin(),stream.end(),0xfffffffeu)!=stream.end()) {
+        vector<u32> packed(2+(stream.size()*3+3)/4);
+        packed[0]=0xfffffffdu;
+        packed[1]=u32(stream.size());
+        auto* ptr=reinterpret_cast<unsigned char*>(packed.data()+2);
+        for(size_t i=0;i<stream.size();++i) {
+            const u32 id=stream[i]==0xfffffffeu?0xffffffu:stream[i];
+            memcpy(ptr+i*3,&id,3);
+        }
+        stream.swap(packed);
+    }
+    if(rows.size()+4+bytes/4+stream.size()>capacity) {
+        if(target==wanted.end() || rows.size()+5+bytes/4>capacity)return;
+        stream.assign(1,0xffffffffu);
+    }
     if(target!=wanted.end()){
         wanted.erase(target);
         reserved_words=min<size_t>(6000000,wanted.size()*4096);
@@ -107,6 +136,8 @@ int main(int argc,char** argv) try {
     }
     const auto dir=child(child(child(argv[1],"exec"),"wad"),"orbis_le");
     vector<fs::path> files;
+    hybrid188=!starter && !getenv("GOW188_DISABLE") && getenv("GOW176_TARGETS");
+    if(hybrid188) rows.reserve(capacity188);
     if(!starter) {
         if(const char* path=getenv("GOW176_TARGETS")) {
             ifstream input(path);

@@ -27,7 +27,11 @@ with tempfile.TemporaryDirectory() as d:
     # Reject invalid table indices in untrusted WAD contents.
     (root/'format.cpp').write_text((frontend/'format.cpp').read_text().replace('[opcode]', '.at(opcode)'))
     dest=Path(sys.argv[2])
+    source='tools/android/bionic/wad137.cpp'
+    if sys.argv[3:4]==['--test-mixed']:
+        source='tests/r188/mixed.cpp'
+        del sys.argv[3]
     dest.parent.mkdir(parents=True,exist_ok=True)
     subprocess.run([sys.argv[1],'-std=c++20','-O2','-fno-strict-aliasing', '-I'+d,'-I'+str(gpu),
-        str(frontend/'decode.cpp'),str(root/'format.cpp'), 'tools/android/bionic/wad137.cpp',
+        str(frontend/'decode.cpp'),str(root/'format.cpp'), source,
         '-o',str(dest),*sys.argv[3:]],check=True)
