@@ -3,7 +3,6 @@ name: GOW 2018 Android
 on:
   push:
     branches: [main]
-    paths: ['tools/android/bionic/gow2018-r173.patch']
   workflow_call:
   workflow_dispatch:
 
@@ -17,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[presets]') && !contains(github.event.head_commit.message, '[ui-test]')
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || startsWith(github.event.head_commit.message, '[native]')) && !contains(github.event.head_commit.message, '[presets]') && !contains(github.event.head_commit.message, '[ui-test]')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:

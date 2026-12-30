@@ -21,14 +21,14 @@ using u32=uint32_t;using u64=uint64_t;using VAddr=u64;
 enum class PM4Predicate{PredDisable,PredEnable};
 template<class T>struct F{T v{};T Value()const{return v;}};
 struct PM4CmdWaitRegMem{
-    enum class Engine{Me,Pfp}; enum class MemSpace{Memory,Register}; enum class Function{Equal,Other};
+    enum class Engine{Me,Pfp}; enum class MemSpace{Memory,Register}; enum class Function{Equal,GreaterThanEqual,Other};
     F<Engine> engine;F<MemSpace> mem_space;F<Function> function;
     struct {F<PM4Predicate> predicate;}header;
     F<u32> swap;u32 ref=0,mask=~0u;u64 addr=0x1000;
     template<class T>T Address()const{return addr;}
-    bool TestValue(u32 v)const{return (v & mask)==ref;}
+    bool TestValue(u32 v)const{return function.v==Function::GreaterThanEqual ? (v & mask)>=ref : (v & mask)==ref;}
 };
-struct Fence{u64 address,data;u32 num_bytes;u64 position;bool release;u32 source_queue;};
+struct Fence{u64 address,data;u32 num_bytes;u64 position;bool release;u32 source_queue;bool interrupt140=false;};
 """
 
 
@@ -85,6 +85,9 @@ int main(){
         w.ref^=1;assert(!ok());w.ref^=1;
         assert(!ForwardRelease86(w,f,3,29)&&!ForwardRelease86(w,f,4,30));
         f.release=false;assert(!ok());f.release=true;
+        w.function.v=PM4CmdWaitRegMem::Function::GreaterThanEqual;
+        assert(ok()==(w.addr==0x1000||f.num_bytes==8));
+        f.interrupt140=true;assert(!ok());f.interrupt140=false;
         w.function.v=PM4CmdWaitRegMem::Function::Other;assert(!ok());w.function.v={};
         w.header.predicate.v=PM4Predicate::PredEnable;assert(!ok());w.header.predicate.v={};
         w.engine.v=PM4CmdWaitRegMem::Engine::Pfp;assert(!ok());w.engine.v={};

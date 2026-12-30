@@ -20,10 +20,16 @@ using namespace Gow57;
 int main(int argc, char**) {
     if (argc == 1) unsetenv("GOW2018_SCHEDULE57");
     else setenv("GOW2018_SCHEDULE57","1",1);
+    // R162/163 have independent admission even when schedule57 is off.
+    const auto admitted=[&](uint64_t id){
+        return argc>1 || Vulkan::Gow163::candidate(id) ||
+               Vulkan::Gow162::profile(id) || Vulkan::Gow162::lookup(id);
+    };
+    assert(!candidate(0xffffffffffffffffull));
     std::set<uint64_t> sources;
     for (const auto& item : profiles87) {
         assert(item.mode && item.words && item.before!=item.after);
-        assert(candidate(item.shader)==(argc>1));
+        assert(candidate(item.shader)==admitted(item.shader));
         assert(sources.insert(item.before).second);
         std::vector<W> unrelated(item.words,0);
         unrelated[0]=0x07230203;
@@ -34,7 +40,7 @@ int main(int argc, char**) {
     for(const auto& row:profiles90) {
         assert(row.mode && row.words && row.before!=row.after);
         assert(extended.insert(row.before).second);
-        assert(targeted90(row.shader) && candidate(row.shader)==(argc>1));
+        assert(targeted90(row.shader) && candidate(row.shader)==admitted(row.shader));
         std::vector<W> unknown(row.words,0);
         unknown[0]=0x07230203;
         const auto keep=unknown;
@@ -57,7 +63,7 @@ int main(int argc, char**) {
     for (const auto& row:guards91) {
         assert(row.before!=row.after && row.count && row.count<=12);
         assert(seen91.insert(row.shader).second);
-        assert(targeted91(row.shader) && candidate(row.shader)==(argc>1));
+        assert(targeted91(row.shader) && candidate(row.shader)==admitted(row.shader));
         size_t end=row.words;
         for (W j=0;j<row.count;++j) {
             assert(row.offsets[j]>=5 && row.offsets[j]+5<=end);

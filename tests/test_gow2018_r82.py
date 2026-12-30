@@ -146,7 +146,7 @@ int main(){
         self.execute(r"""
 namespace Gow3Stats {atomic<u64> gpu_frames{};}
 namespace GowGraphicsLog {
-atomic<u64> hdrSecondReady{},earlyWaits{},hdrWaitUs{},earlyHits{},earlyIssued{},earlyBytes{},
+atomic<u64> hdr_alias158{},hdrSecondReady{},earlyWaits{},hdrWaitUs{},earlyHits{},earlyIssued{},earlyBytes{},
  hdr_reason[7]{},downloads{},downloadBytes{};
 struct Times{void Add(long,long,long){}} hdr_timing[2];
 void TraceRange(const char*,u64,u64){}
@@ -159,7 +159,7 @@ struct Early{
      older_tick{},older_offset{},hdr_offset{};
  const Buffer* previous_arena{};
  chrono::steady_clock::time_point previous_flush_end{};
- struct {u64 epoch=1;u64 token(u64){return epoch;}} hdr55;
+ struct {u64 epoch=1;atomic<bool> collision{};u64 begin(u64){return epoch;}u64 token(u64){return epoch;}} hdr55;
  struct {
    array<u8,192> mapped_data{};
    u64 tick[192]{},ready=0;
@@ -213,10 +213,13 @@ int main(){
     u64 want=!valid?i:valid>=2&&h.storage.ready<=i-2?i-2:i-1;
     t.scheduler.coalesce=(i%5==0);
     if(valid>=2 && h.storage.ready<i-2 && t.scheduler.coalesce)want=i-1;
+    h.hdr55.collision=(i%13==0);
     t.demand();
+    assert(!h.hdr55.collision);
     assert(t.mem.out==(t.mem.fail?-1:int(want%251)));
     valid=t.mem.fail?0:valid+1;
  }
+ assert(GowGraphicsLog::hdr_alias158>0);
  assert(GowGraphicsLog::hdrSecondReady>1000);
  assert(GowGraphicsLog::earlyWaits>1000);
 }
