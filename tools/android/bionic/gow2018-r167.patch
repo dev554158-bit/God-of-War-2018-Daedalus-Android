@@ -1,0 +1,559 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
+@@ -5,6 +5,7 @@
+ 
+ #include <memory>
+ #include "gow159_boot.h"
++#include "gow137_queue.h"
+ #include "video_core/renderer_vulkan/vk_common.h"
+ #include "video_core/renderer_vulkan/vk_pipeline_common.h"
+ 
+@@ -49,13 +50,22 @@
+     ComputePipeline(const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
+                     const Shader::Profile& profile, vk::PipelineCache pipeline_cache,
+                     ComputePipelineKey compute_key, const Shader::Info& info,
+-                    vk::ShaderModule module, SerializationSupport& sdata, bool preloading);
++                    vk::ShaderModule module, SerializationSupport& sdata, bool preloading,
++                    Gow137::Queue* ordered = nullptr, std::atomic<u64>* dirty = nullptr);
++    using Ticket = std::shared_future<vk::Pipeline>;
++    Ticket Pending167(bool deferred) const {
++        if (deferred && pending137.load(std::memory_order_acquire) && ticket167.valid() &&
++            ticket167.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
++            return ticket167;
++        return {};
++    }
+     ~ComputePipeline();
+     bool Spatial111() const { return spatial111; }
+     const auto& Startup159() const { return startup159; }
+     vk::Pipeline Recovery159() const { return *recovery159; }
+ 
+ private:
++    Ticket ticket167;
+     bool spatial111{};
+     std::shared_ptr<Gow159::Boot> startup159;
+     vk::UniquePipeline recovery159;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+@@ -18,22 +18,13 @@
+                                  DescriptorHeap& desc_heap, const Shader::Profile& profile,
+                                  vk::PipelineCache pipeline_cache, ComputePipelineKey compute_key_,
+                                  const Shader::Info& info_, vk::ShaderModule module,
+-                                 SerializationSupport& sdata, bool preloading /*=false*/)
++                                 SerializationSupport& sdata, bool preloading,
++                                 Gow137::Queue* ordered, std::atomic<u64>* dirty)
+     : Pipeline{instance, scheduler, desc_heap, profile, pipeline_cache, true},
+       compute_key{compute_key_} {
+     auto& info = stages[int(Shader::SwStage::Compute)];
+     info = &info_;
+     const auto debug_str = GetDebugString();
+-
+-    const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci = {
+-        .requiredSubgroupSize = 64,
+-    };
+-    const vk::PipelineShaderStageCreateInfo shader_ci = {
+-        .pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr,
+-        .stage = vk::ShaderStageFlagBits::eCompute,
+-        .module = module,
+-        .pName = "main",
+-    };
+ 
+     u32 binding{};
+     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
+@@ -149,20 +140,48 @@
+         else std::fprintf(stderr,"GOW111 TAA fallback layout=%d images=%zu buffers=%zu\n",
+                      int(valid),size_t(info->images.size()),size_t(info->buffers.size()));
+     }
+-    const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
+-        .stage = shader_ci,
+-        .layout = *pipeline_layout,
++    // Only carry immutable Vulkan handles, strings and plain values past
++    // guest translation. Rebuild the subgroup pointer on the worker stack.
++    auto build = [this, device, pipeline_cache, module, debug_str,
++                  wave64 = instance.IsSubgroupSize64Supported()] {
++        const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup{
++            .requiredSubgroupSize = 64,
++        };
++        const vk::ComputePipelineCreateInfo ci{
++            .stage = {.pNext = wave64 ? &subgroup : nullptr,
++                      .stage = vk::ShaderStageFlagBits::eCompute,
++                      .module = module, .pName = "main"},
++            .layout = *pipeline_layout,
++        };
++        auto [result, pipe] = Gow123::CreatePipeline(ci, "compute", [&](const auto& info) {
++            return device.createComputePipelineUnique(pipeline_cache, info);
++        });
++        ASSERT_MSG(result == vk::Result::eSuccess, "Failed to create compute pipeline: {}",
++                   vk::to_string(result));
++        pipeline = std::move(pipe);
++        SetObjectName(device, *pipeline, "Compute Pipeline {}", debug_str);
+     };
+-    auto [pipeline_result, pipe] =
+-        Gow123::CreatePipeline(compute_pipeline_ci, "compute", [&](const auto& ci) {
+-            return instance.GetDevice().createComputePipelineUnique(pipeline_cache, ci);
+-        });
+-    ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create compute pipeline: {}",
+-               vk::to_string(pipeline_result));
+-    pipeline = std::move(pipe);
+-    SetObjectName(device, *pipeline, "Compute Pipeline {}", debug_str);
++    if (!ordered) {
++        build();
++        return;
++    }
++    std::promise<vk::Pipeline> signal;
++    ticket167=signal.get_future().share();
++    driver137=ordered->Submit([this, build=std::move(build), dirty, signal=std::move(signal),
++                               caller=std::this_thread::get_id()]() mutable {
++        const auto start=std::chrono::steady_clock::now();
++        build();
++        if (dirty) dirty->fetch_add(1,std::memory_order_release);
++        if (caller != std::this_thread::get_id()) {
++            extern std::atomic<u64> g_gow3_async_ns;
++            g_gow3_async_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                std::chrono::steady_clock::now()-start).count(),std::memory_order_relaxed);
++        }
++        signal.set_value(*pipeline);
++    });
++    pending137.store(true,std::memory_order_release);
+ }
+ 
+-ComputePipeline::~ComputePipeline() = default;
++ComputePipeline::~ComputePipeline() { AwaitDriver137(); }
+ 
+ } // namespace Vulkan
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -657,13 +657,18 @@
+         !std::getenv("GOW3_PRECOMPILE_ONLY") && !EmulatorSettings.IsShaderCollect() &&
+         !instance.GetPipelineBinaryGlobalKey().keySize) {
+         const unsigned limit = Gow138Ram::selected().workers == 2 ? 8u : 24u;
+-        builds137 = std::make_unique<Gow137::Queue>(2, limit);
++        // Only widen the driver queue under real contention. Keep the RAM
++        // limit on smaller phones and preserve the original recovery path.
++        const unsigned lanes = Gow137::Lanes167(turnip165, Gow138Ram::selected().keep_mib,
++            std::thread::hardware_concurrency(), std::getenv("GOW167_TWO") != nullptr);
++        builds137 = std::make_unique<Gow137::Queue>(lanes, limit);
+         std::fprintf(stderr, "GOW165 ordered workers=%zu limit=%u\n",builds137->Workers(),limit);
+         std::fprintf(stderr,"GOW137 ordered driver builds enabled\n");
+     }
+ }
+ 
+ PipelineCache::~PipelineCache() {
++    if (builds137) builds137->Drain();
+     builds137.reset();
+     StopDriverCache();
+     StopWarmUp();
+@@ -926,6 +931,10 @@
+         ASSERT_MSG(result == vk::Result::eSuccess, "Failed to seed compiler pipeline cache");
+     }
+     worker_caches_seeded = true;
++}
++
++void PipelineCache::ReportBurst167() {
++    if (builds137) builds137->Report167();
+ }
+ 
+ void PipelineCache::ReportCompilerStats() {
+@@ -1097,12 +1106,18 @@
+         CompileTimer timer{"compute",sel.infos[0]->pgm_hash};
+ 
+         ComputePipeline::SerializationSupport sdata{};
++        // Never defer the TAA/spatial recovery decision or shader collection.
++        auto* ordered167 = builds137 && scheduler.IsRecordingDeferred() &&
++            sel.infos[0]->pgm_hash != 0x2b5ba6df && !std::getenv("GOW167_SYNC_COMPUTE")
++            ? builds137.get() : nullptr;
++        if (ordered167) ordered167->Compute167();
+         it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
+                                                        *pipeline_cache, compute_key, *sel.infos[0],
+-                                                       sel.modules[0], sdata, false);
++                                                       sel.modules[0], sdata, false, ordered167,
++                                                       driver_cache ? &driver_cache->generation : nullptr);
+         RegisterPipelineData(compute_key, sdata);
+         ++num_new_pipelines;
+-        if (driver_cache) driver_cache->generation.fetch_add(1, std::memory_order_release);
++        if (!ordered167 && driver_cache) driver_cache->generation.fetch_add(1, std::memory_order_release);
+ 
+         if (EmulatorSettings.IsShaderCollect()) {
+             auto& m = sel.modules[0];
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -1801,9 +1801,10 @@
+             skip92=true;
+         }
+     }
+-    const auto alt59 = ticket137.valid() ? vk::Pipeline{} : pipeline->Single59();
+     const bool candidate59=Gow59V::selected(vs_info.pgm_hash) &&
+         Gow59V::eligible89(vs_info.pgm_hash,num_instances,num_indices,false,bool(square));
++    const auto alt59 = ticket137.valid() ? vk::Pipeline{} :
++        pipeline->Single59(candidate59 && !skip92);
+     auto* timer59=GpuProfiler::Get();
+     const bool sampled59=timer59 && timer59->Records(&scheduler) && timer59->Sampling();
+     if(sampled59) {
+@@ -2301,7 +2302,9 @@
+     if (cs.pgm_hash == 0x2b5ba6df) mark();
+ 
+     const u32 dim_x = cs_program.dim_x, dim_y = cs_program.dim_y, dim_z = cs_program.dim_z;
+-    vk::Pipeline handle = pipeline->Handle();
++    const auto ticket167=pipeline->Pending167(scheduler.IsRecordingDeferred() &&
++        !FrameCapture::Active() && !probe17.trace && !GpuProfiler::Detail());
++    vk::Pipeline handle = ticket167.valid() ? vk::Pipeline{} : pipeline->Handle();
+     bool recovery159 = false, sample159 = false;
+     if (const auto& boot = pipeline->Startup159(); boot && boot->serial <= 832) {
+         bool compatible = dim_x==160 && dim_y==90 && dim_z==1 && !upscaler->Enabled() &&
+@@ -2337,7 +2340,8 @@
+         pipeline->Spatial111()?8u:u32(cs_program.num_thread_x.full),pipeline->Spatial111()?8u:u32(cs_program.num_thread_y.full),u32(cs_program.num_thread_z.full),
+         dim_x,dim_y,dim_z});
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+-        if (bind_compute) cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
++        if (bind_compute) cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute,
++            ticket167.valid() ? Gow165::Wait(ticket167, g_gow3_compile_wait_ns) : handle);
+         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+         cmdbuf.dispatch(dim_x, dim_y, dim_z);
+         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+@@ -2406,7 +2410,9 @@
+     }
+     pipeline->BindResources(set_writes, push_data);
+ 
+-    const vk::Pipeline handle = pipeline->Handle();
++    const auto ticket167=pipeline->Pending167(scheduler.IsRecordingDeferred() &&
++        !FrameCapture::Active() && !probe17.trace && !GpuProfiler::Detail());
++    const vk::Pipeline handle = ticket167.valid() ? vk::Pipeline{} : pipeline->Handle();
+     const vk::Buffer args = buffer->Handle();
+     const u64 args_offset = base;
+     const auto hash122 = pipeline->GetStage(Shader::SwStage::Compute).pgm_hash;
+@@ -2419,7 +2425,8 @@
+     if (detail49) detail49->Open({pipeline->GetStage(Shader::SwStage::Compute).pgm_hash,0,0,Gow49::ComputeIndirect,0,0,
+         u32(CsRegs().num_thread_x.full),u32(CsRegs().num_thread_y.full),u32(CsRegs().num_thread_z.full)});
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+-        if (bind122) cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
++        if (bind122) cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute,
++            ticket167.valid() ? Gow165::Wait(ticket167, g_gow3_compile_wait_ns) : handle);
+         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+         cmdbuf.dispatchIndirect(args, args_offset);
+         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+@@ -2460,6 +2467,7 @@
+     buffer_cache.RecordEarlyReadbacks();
+     buffer_cache.ResetReadbackBudget();
+     runtime.TickFrame();
++    pipeline_cache.ReportBurst167();
+     Gow140::stage152.onSubmitEnd = Gow140::Now();
+ }
+ 
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+@@ -6,6 +6,8 @@
+ #include <cstdio>
+ #include <deque>
+ #include <future>
++#include <functional>
++#include <utility>
+ #include <mutex>
+ #include <thread>
+ #include <vector>
+@@ -15,13 +17,26 @@
+ #endif
+ 
+ namespace Gow137 {
++inline constexpr unsigned Lanes167(bool turnip, unsigned keep_mib, unsigned cpus, bool limit) {
++    return turnip && !limit && keep_mib >= 256 && cpus >= 8 ? 4u : 2u;
++}
++
+ // Never queue a draw or a pointer into guest state. Only driver creation is deferred.
+ class Queue {
+     std::mutex mutex;
+     std::condition_variable work, idle;
+     std::deque<std::packaged_task<void()>> jobs;
+     const unsigned limit;
+-    unsigned active{};
++    // Auxiliary single-instance variants are optional. They can use idle
++    // lanes up to half the requested pool. Exact primary pipelines and compute always have precedence.
++    std::deque<std::packaged_task<void()>> variants;
++    unsigned active{}, peak{}, burst{}, submitted{}, inline_jobs{}, aux_done{}, aux_refused{};
++    unsigned offered{}, requested{}, compute{};
++    std::atomic<bool> updated{};
++    unsigned auxiliary{}, peak_primary{}, max_backlog{};
++    unsigned max_auxiliary;
++    bool Idle() const { return !active && jobs.empty() && variants.empty(); }
++    bool Ready() const { return !jobs.empty() || (!variants.empty() && auxiliary<max_auxiliary); }
+     bool stop{};
+     std::vector<std::thread> workers;
+ 
+@@ -30,32 +45,46 @@
+         pthread_setname_np(pthread_self(), "GowVkBuild");
+         cpu_set_t mask;
+         CPU_ZERO(&mask);
+-        for (int i=0; i<CPU_SETSIZE; ++i) if (i!=6 && i!=7) CPU_SET(i,&mask);
++        for (int i=0; i<CPU_SETSIZE; ++i) if (i!=5 && i!=6 && i!=7) CPU_SET(i,&mask);
+         sched_setaffinity(0, sizeof(mask), &mask);
+ #endif
+         (void)id;
+         std::unique_lock lock(mutex);
+         for (;;) {
+-            work.wait(lock,[&]{return stop || !jobs.empty();});
+-            if (jobs.empty()) return;
+-            auto task = std::move(jobs.front());
+-            jobs.pop_front();
+-            ++active;
++            work.wait(lock,[&]{return stop || Ready();});
++            if (!Ready()) return;
++            const bool extra=jobs.empty();
++            auto& queue=extra ? variants : jobs;
++            auto task=std::move(queue.front());
++            queue.pop_front();
++            if (extra) ++auxiliary;
++            if (++active>peak) peak=active;
++            const unsigned primary=active-auxiliary;
++            if (primary>peak_primary) peak_primary=primary;
++            if (primary>2 && !extra) ++burst;
+             lock.unlock();
+             task();
+-            task = {};
++            task={};
+             lock.lock();
+-            if (!--active && jobs.empty()) idle.notify_all();
++            --active;
++            if (extra) {
++                --auxiliary;
++                ++aux_done; updated.store(true,std::memory_order_release);
++                if (!variants.empty()) work.notify_one();
++            }
++            if (Idle()) idle.notify_all();
+         }
+     }
+ public:
+     size_t Workers() const { return workers.size(); }
+-    explicit Queue(unsigned count=2, unsigned capacity=24) : limit(capacity) {
++    explicit Queue(unsigned count=2, unsigned capacity=24) : limit(capacity), max_auxiliary(count >= 4 ? 2u : 1u) {
+         workers.reserve(count);
+         for (unsigned i=0;i<count;++i) {
+             try { workers.emplace_back([this,i]{Run(i);}); }
+             catch (const std::system_error&) { break; }
+         }
++        std::lock_guard lock(mutex);
++        if (workers.size()<4) max_auxiliary=1;
+     }
+     ~Queue() {
+         { std::lock_guard lock(mutex); stop=true; }
+@@ -67,18 +96,90 @@
+         auto ready=task.get_future().share();
+         {
+             std::lock_guard lock(mutex);
++            ++submitted;
++            updated.store(true,std::memory_order_release);
+             if (!workers.empty() && jobs.size()<limit && !stop) {
+                 jobs.emplace_back(std::move(task));
++                const unsigned depth=active-auxiliary+static_cast<unsigned>(jobs.size());
++                if (depth>max_backlog) max_backlog=depth;
+                 work.notify_one();
+                 return ready;
+             }
++            ++inline_jobs;
+         }
+         task(); // Saturation or worker creation failure: preserve the current draw.
+         return ready;
+     }
++    void Offered167() {
++        std::lock_guard lock(mutex);
++        ++offered; updated.store(true,std::memory_order_release);
++    }
++    void Compute167() {
++        std::lock_guard lock(mutex);
++        ++compute;
++    }
++    // A full optional queue never blocks an exact primary. Retry on demand.
++    template<class F> std::shared_future<void> Variant167(F&& fn) {
++        std::unique_lock lock(mutex);
++        if (stop || workers.size()<=max_auxiliary || variants.size()>=limit) {
++            ++aux_refused; updated.store(true,std::memory_order_release);
++            return {};
++        }
++        std::packaged_task<void()> task(std::forward<F>(fn));
++        ++requested; updated.store(true,std::memory_order_release);
++        auto ticket=task.get_future().share();
++        variants.emplace_back(std::move(task));
++        work.notify_one();
++        return ticket;
++    }
++    void Report167() {
++        if (!updated.exchange(false,std::memory_order_acq_rel)) return;
++        std::lock_guard lock(mutex);
++        if (!submitted && !requested && !aux_done && !offered && !aux_refused) return;
++        std::fprintf(stderr,"GOW167 requested=%u peak=%u burst=%u inline=%u variantsDone=%u "
++                     "variantsRetried=%u pending=%zu extras=%zu active=%u offered=%u scheduled=%u compute=%u peakRequired=%u maxOutstanding=%u\n",
++                     submitted,peak,burst,inline_jobs,aux_done,aux_refused,
++                     jobs.size(),variants.size(),active,offered,requested,compute,peak_primary,max_backlog);
++        offered=requested=compute=0;
++        submitted=burst=inline_jobs=aux_done=aux_refused=0;
++        peak=active;
++        peak_primary=active-auxiliary;
++        max_backlog=peak_primary+static_cast<unsigned>(jobs.size());
++    }
+     void Drain() {
+         std::unique_lock lock(mutex);
+-        idle.wait(lock,[&]{return jobs.empty() && !active;});
++        idle.wait(lock,[&]{return Idle();});
+     }
+ };
++
++// Installed by the primary worker before publishing its ticket. Only the
++// ordered draw producer calls Ready after joining the primary. The optional
++// job never reads the task wrapper. Destruction joins it before handle release.
++class Demand167 {
++    Queue* queue{};
++    std::function<void()> make;
++    std::shared_future<void> job;
++public:
++    template<class F> void Offer(Queue& pool, F&& f) {
++        queue=&pool;
++        make=std::forward<F>(f);
++        pool.Offered167();
++    }
++    bool Ready(bool eligible) {
++        if (make) {
++            if (!eligible) return false;
++            job=queue->Variant167(std::move(make));
++            if (!job.valid()) return false;
++            make={};
++        }
++        if (job.valid()) {
++            if (job.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
++                return false;
++            job.get();
++            job={};
++        }
++        return true;
++    }
++    void Join() { if (job.valid()) job.get(); }
++};
+ }
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
+@@ -124,7 +124,11 @@
+             return ticket137;
+         return {};
+     }
+-    vk::Pipeline Single59() const noexcept { AwaitDriver137(); return *single59; }
++    vk::Pipeline Single59(bool eligible) const noexcept {
++        AwaitDriver137();
++        if (!variant167.Ready(eligible)) return {};
++        return *single59;
++    }
+ 
+     vk::Pipeline SquarePassHandle() const noexcept {
+         AwaitDriver137(); return *square_pipeline;
+@@ -142,6 +146,7 @@
+ 
+ private:
+     Ticket137 ticket137;
++    mutable Gow137::Demand167 variant167;
+     GraphicsPipelineKey key;
+     std::array<u16, MaxShaderStages> uniform_buffer_masks{};
+     std::optional<const Shader::Gcn::FetchShaderData> fetch_shader{};
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -208,7 +208,8 @@
+     // chains inside the job, using only owned values and cache-lifetime handles.
+     auto create137 = [this, &instance, started, device, debug_str, preloading, pipeline_cache,
+                       ps_hash, vs_hash, is_rect_list, is_quad_list]
+-                     (const SerializationSupport& sdata, auto& shader_stages, bool deferred137) {
++                     (const SerializationSupport& sdata, auto& shader_stages, bool deferred137,
++                      bool variant_only, bool* fork_variant) {
+         const vk::PipelineVertexInputDivisorStateCreateInfo divisor_state = {
+             .vertexBindingDivisorCount = static_cast<u32>(sdata.divisors.size()),
+             .pVertexBindingDivisors = sdata.divisors.data(),
+@@ -560,6 +561,10 @@
+             auto alt = device.createGraphicsPipelineUnique(pipeline_cache,info59);
+             if (alt.result == vk::Result::eSuccess) single59 = std::move(alt.value);
+         };
++        if (variant_only) {
++            if (pair59) alternate59();
++            return;
++        }
+         const bool overlap59 = !deferred137 && pair59 && !preloading && std::getenv("GOW2018_REQUIRE_PIPELINES") &&
+             !std::getenv("GOW116_SERIAL") && !instance.GetPipelineBinaryGlobalKey().keySize;
+         auto [pipeline_result, pipe] = Gow116::paired(overlap59, [&] {
+@@ -582,7 +587,13 @@
+         ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
+                    vk::to_string(pipeline_result));
+         pipeline = std::move(pipe);
+-        if (pair59 && !single59) alternate59();
++        if (pair59 && !single59) {
++            // Do not issue a speculative coarse variant after the base had to
++            // retry without VRS. Keep the existing retry state in that case.
++            if (fork_variant && (!coarse || pipeline_info.pNext != &pipeline_rendering_ci))
++                *fork_variant=true;
++            else alternate59();
++        }
+         SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
+ 
+         if (needs_square_pass) {
+@@ -603,7 +614,7 @@
+         ++g_gow3_pipelines_built;
+     };
+     if (!queue137) {
+-        create137(sdata,shader_stages,false);
++        create137(sdata,shader_stages,false,false,nullptr);
+         return;
+     }
+     // Only MIN/MAX can need the second pass. Preserve its synchronous checks.
+@@ -615,9 +626,29 @@
+     const auto caller165 = std::this_thread::get_id();
+     driver137=queue137->Submit([this, caller165, promise137=std::move(promise137), plain137,
+                                create137, data=sdata, stages137=std::move(shader_stages),
+-                               dirty137]() mutable {
++                               dirty137, queue137]() mutable {
+         const auto begin=Clock::now();
+-        create137(data,stages137,true);
++        bool fork_variant=false;
++        create137(data,stages137,true,false,
++                  plain137 && queue137->Workers()>=2 && !std::getenv("GOW167_SERIAL_VARIANTS") ? &fork_variant : nullptr);
++        if (fork_variant) {
++            // Copy the stage array and its owned state. Every pNext into the
++            // first worker stack is discarded before rebuilding the chain.
++            for (auto& stage:stages137) stage.pNext=nullptr;
++            // No shader words or guest pointers are needed after module creation.
++            std::vector<u32>{}.swap(data.tcs);
++            std::vector<u32>{}.swap(data.tes);
++            std::vector<u32>{}.swap(data.fragment);
++            variant167.Offer(*queue137,[create137, data=std::move(data),
++                                       stages137=std::move(stages137), dirty137]() mutable {
++                const auto start167=Clock::now();
++                create137(data,stages137,true,true,nullptr);
++                if (dirty137) dirty137->fetch_add(1,std::memory_order_release);
++                extern std::atomic<u64> g_gow3_async_ns;
++                g_gow3_async_ns.fetch_add(NsSince(start167),std::memory_order_relaxed);
++            });
++        }
++        // First use can always bind the exact generic pipeline.
+         if (plain137) promise137.set_value(std::make_pair(*pipeline,*single59));
+         if (dirty137) dirty137->fetch_add(1,std::memory_order_release);
+         const auto elapsed165=NsSince(begin);
+@@ -631,7 +662,10 @@
+     pending137.store(true,std::memory_order_release);
+ }
+ 
+-GraphicsPipeline::~GraphicsPipeline() { AwaitDriver137(); }
++GraphicsPipeline::~GraphicsPipeline() {
++    AwaitDriver137();
++    variant167.Join();
++}
+ 
+ template <typename Attribute, typename Binding>
+ void GraphicsPipeline::GetVertexInputs(
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -157,6 +157,7 @@
+     void StartOnDemand();
+     bool Sync(bool persist_driver = true);
+     void ReportCompilerStats();
++    void ReportBurst167();
+ 
+     bool LoadComputePipeline(Serialization::Archive& ar);
+     bool LoadGraphicsPipeline(Serialization::Archive& ar);
