@@ -91,3 +91,33 @@ class Regional176(unittest.TestCase):
             cancelled=subprocess.run(cmd,env=dict(env,GOW111_CANCEL=str(target)))
             self.assertEqual(cancelled.returncode,80)
             self.assertEqual(data,out.read_bytes())
+
+    def test_embedded_filter178(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            wad=base/'game/exec/wad/orbis_le'
+            wad.mkdir(parents=True)
+            tool=base/'reader'
+            subprocess.run(['python3','tools/android/bionic/build_wad137.py',
+                            shutil.which('g++'),tool],cwd=root,check=True)
+            def stage(ident,kind=65):
+                return struct.pack('<IIII8sIIQI',0xbeeb03ff,1,0xbf810000,0,
+                                   b'OrbShdr\x07',12*256+kind,0,ident,0)
+            (wad/'main.wad').write_bytes(stage(11))
+            (base/'game/eboot.bin').write_bytes(stage(11)+stage(12)+stage(13)+stage(14,69))
+            target=base/'targets'
+            target.write_text('11 65\n12 65\n14 65\n')
+            env=dict(os.environ,GOW176_TARGETS=str(target))
+            cmd=[tool,base/'game',base/'out']
+            self.assertEqual(int(subprocess.check_output(cmd,env=env)),1)
+            env['GOW178_EMBEDDED']='1'
+            self.assertEqual(int(subprocess.check_output(cmd,env=env)),2)
+            data=(base/'out').read_bytes()
+            _,width,_,items,_=struct.unpack_from('<5I',data)
+            offset=20+width*items
+            for expected in (11,12):
+                h,n,t=struct.unpack_from('<QII',data,offset)
+                self.assertEqual(h,expected)
+                offset+=16+4*(n+t)
+            self.assertEqual(offset,len(data))

@@ -78,14 +78,14 @@ struct QuadRectListEmitter : public Sirit::Module {
         std::array<Id, 3> bary_coord;
         std::array<Id, 3> is_edge_vertex;
         for (int i = 0; i < 3; i++) {
-            // bool xy_equal = point_coord_equal[i].x && point_coord_equal[(i + 2) % 3].y;
-            const Id xy_equal{
-                OpLogicalAnd(bool_id, OpCompositeExtract(bool_id, point_coord_equal[i], 0),
-                             OpCompositeExtract(bool_id, point_coord_equal[(i + 2) % 3], 1))};
-            // bool yx_equal = point_coord_equal[i].y && point_coord_equal[(i + 2) % 3].x;
-            const Id yx_equal{
-                OpLogicalAnd(bool_id, OpCompositeExtract(bool_id, point_coord_equal[i], 1),
-                             OpCompositeExtract(bool_id, point_coord_equal[(i + 2) % 3], 0))};
+            // Emission assigns IDs. Sequence both operands to match the Android
+            // reference regardless of the host compiler's argument evaluation order.
+            const Id x0 = OpCompositeExtract(bool_id, point_coord_equal[i], 0);
+            const Id y1 = OpCompositeExtract(bool_id, point_coord_equal[(i + 2) % 3], 1);
+            const Id xy_equal = OpLogicalAnd(bool_id, x0, y1);
+            const Id y0 = OpCompositeExtract(bool_id, point_coord_equal[i], 1);
+            const Id x1 = OpCompositeExtract(bool_id, point_coord_equal[(i + 2) % 3], 0);
+            const Id yx_equal = OpLogicalAnd(bool_id, y0, x1);
             // bary_coord[i] = (xy_equal || yx_equal) ? -1.f : 1.f;
             is_edge_vertex[i] = OpLogicalOr(bool_id, xy_equal, yx_equal);
             bary_coord[i] = OpSelect(float_id, is_edge_vertex[i], float_min_one, float_one);
@@ -179,8 +179,10 @@ struct QuadRectListEmitter : public Sirit::Module {
         const Id input_float{TypePointer(spv::StorageClass::Input, float_id)};
         const Id tess_coord_x{OpLoad(float_id, OpAccessChain(input_float, gl_tess_coord, Int(0)))};
         const Id tess_coord_y{OpLoad(float_id, OpAccessChain(input_float, gl_tess_coord, Int(1)))};
-        const Id index{OpIAdd(int_id, OpIMul(int_id, OpConvertFToS(int_id, tess_coord_y), Int(2)),
-                              OpConvertFToS(int_id, tess_coord_x))};
+        const Id row = OpConvertFToS(int_id, tess_coord_y);
+        const Id offset = OpIMul(int_id, row, Int(2));
+        const Id column = OpConvertFToS(int_id, tess_coord_x);
+        const Id index = OpIAdd(int_id, offset, column);
 
         // gl_Position = gl_in[index].gl_Position;
         const Id input_vec4{TypePointer(spv::StorageClass::Input, vec4_id)};

@@ -228,6 +228,20 @@ def seed173(source, root, title, version):
                     return True
 
 
+def embedded178(game,env,stamps):
+    # Only scan the installed reference image. Never use the patched runner,
+    # a downloaded cache or an executable selected by an environment variable.
+    from gow2018 import SHA
+    exe=game/'eboot.bin'
+    try:
+        if (not exe.is_symlink() and exe.is_file() and exe.stat().st_size<=128<<20
+                and digest(exe)==SHA):
+            env['GOW178_EMBEDDED']='1'
+            stamps.append(('eboot.bin',SHA))
+    except OSError:
+        pass
+
+
 def main():
     if sys.argv[1] == 'seed173':
         from prepare import read_sfo
@@ -264,6 +278,7 @@ def main():
                               if f.suffix.lower()=='.wad' and not f.is_symlink() and f.is_file() and (st:=f.stat()))
                 env=os.environ.copy()
                 env.pop('GOW176_TARGETS',None)
+                env.pop('GOW178_EMBEDDED',None)
                 if title==TITLE and sfo.get('APP_VER') in ('01.35','1.35') and Path(__file__).with_name('gow175_model.py').exists():
                     from pipelines174 import learned176
                     _,stages,_=learned176()
@@ -272,6 +287,7 @@ def main():
                     atomic(folder/'wanted176',targets)
                     env['GOW176_TARGETS']=str(folder/'wanted176')
                     stamps.append(targets)
+                    embedded178(Path(game),env,stamps)
                 tag=hashlib.sha256(json.dumps(stamps).encode()).hexdigest()
                 meta=folder/'sources'
                 if data.is_file() and manifest.is_file() and meta.is_file():

@@ -87,7 +87,17 @@ class Offline175(unittest.TestCase):
 
     def test_generalization(self):
         _,stages,keys=p.learned176()
-        known={seed for seed,row in stages.values() if struct.unpack_from('<Q',row,16)[0]}
+        # Fixed historical nine-WAD fixture, indexed by sorted unique program ID.
+        # R178 also knows the fingerprints of the remaining programs.
+        mask=int(
+            'd114580000301c11706684040028a00541010c800b85caa20135580604668022888ca22081e00c00821499a010'
+            '16eb6108806a320994a0a001244000051060694c540d0ad071929280244424240cf0d038090a0210a8038152c0'
+            '405840b01240c84c580b0804408901011087208706580c119980040c05214a608220c24432970083c23d980000'
+            '0014d043025547142105189f801300120418800d1901a02130b202825030e4f085c860900980005538a4b161f2'
+            '0210842200034d1c900a424890882060255bc34f011224303234825019260400e8220c42880876129706d003'
+            ,16)
+        known={h for i,h in enumerate(sorted({h for h,_ in stages.values()})) if mask>>i&1}
+        self.assertEqual(len(known),510)
         self.catalog(known)
         base=self.prepare()
         self.assertEqual(struct.unpack_from('<III',base.read_bytes()),(176,712,718))
@@ -154,3 +164,22 @@ class Offline175(unittest.TestCase):
             dest=r.recipes(r.begin(home,self.root,'precompile'))
             self.assertFalse(any(dest.iterdir()))
         self.assertTrue(meta.exists() and binary.exists())
+
+    def test_embedded178(self):
+        profile,stages,keys=p.learned176()
+        self.assertTrue(all(struct.unpack_from('<Q',row,16)[0] for _,row in stages.values()))
+        embedded={0x7beef78d,0xf98b9d0a,0x3961879c,0x4cce254e}
+        self.catalog(self.seeds-embedded)
+        self.assertEqual(struct.unpack_from('<III',self.prepare().read_bytes()),(176,2447,2277))
+        self.catalog(self.seeds)
+        self.assertEqual(struct.unpack_from('<III',self.prepare().read_bytes()),(176,2456,2287))
+        import gow2018
+        exe=self.root/'eboot.bin'
+        exe.write_bytes(b'local test image')
+        env,stamps={},[]
+        r.embedded178(self.root,env,stamps)
+        self.assertFalse(env or stamps)
+        with patch.object(gow2018,'SHA',r.digest(exe)):
+            r.embedded178(self.root,env,stamps)
+            self.assertEqual(env,{'GOW178_EMBEDDED':'1'})
+            self.assertEqual(stamps,[('eboot.bin',gow2018.SHA)])

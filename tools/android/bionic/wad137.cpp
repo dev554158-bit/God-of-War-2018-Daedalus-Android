@@ -27,7 +27,7 @@ static vector<u32> rows;
 static unordered_map<u64,unsigned> wanted;
 static size_t reserved_words=0;
 static u32 count137=0;
-static void add(const char* p,size_t size) {
+static void add(const char* p,size_t size,bool embedded) {
     if(size<40 || word(p)!=0xbeeb03ff) return;
     size_t off=(size_t(word(p+4))+1)*8;
     if(off+28>size || off>262144 || memcmp(p+off,"OrbShdr\7",8)) return;
@@ -38,6 +38,7 @@ static void add(const char* p,size_t size) {
     u64 id; memcpy(&id,p+off+16,8);
     if (!id || seen.contains(id) || count137>=32768 || rows.size()>12000000) return;
     auto target=wanted.find(id);
+    if(embedded && target==wanted.end())return;
     if(target!=wanted.end() && target->second!=(flags&255))return;
     // Reserve space for late regional shaders. The ordinary decoder can
     // consume code-only rows after the instruction dictionary fills up.
@@ -125,11 +126,18 @@ int main(int argc,char** argv) try {
         auto rank=[](auto& p){auto s=lower(p);return s=="r_perm.wad"?0:s=="r_system.wad"?1:2;};
         return pair(rank(a),a)<pair(rank(b),b);
     });
+    const auto exe=fs::path(argv[1])/"eboot.bin";
+    if(!starter && !wanted.empty() && getenv("GOW178_EMBEDDED") &&
+       !fs::is_symlink(exe) && fs::is_regular_file(exe) && fs::file_size(exe)<=(128u<<20))
+        files.push_back(exe);
     constexpr size_t step=8<<20,overlap=262144+28;
     vector<char> buf(step+overlap);
     unsigned scanned=0;
     const char* cancel=starter?nullptr:getenv("GOW111_CANCEL");
     for(auto& f:files) {
+        const bool embedded=f==exe;
+        if(embedded && wanted.empty())break;
+        const auto before=count137;
         if(starter && lower(f)!="r_perm.wad" && lower(f)!="r_system.wad") continue;
         ifstream in(f,ios::binary);
         if(!in) continue;
@@ -146,12 +154,16 @@ int main(int argc,char** argv) try {
                 p=static_cast<char*>(memchr(p,255,buf.data()+end-p));
                 if(!p) break;
                 if(got-(p-buf.data())>=4 && word(p)==0xbeeb03ff)
-                    try{add(p,got-(p-buf.data()));}catch(int){}catch(const out_of_range&){}
+                    try{add(p,got-(p-buf.data()),embedded);}catch(int){}catch(const out_of_range&){}
                 if(starter && (count137>=4096 || rows.size()>2000000 || dictionary.size()>starter_limit)) break;
                 ++p;
             }
             if(got<buf.size())break;
             keep=overlap;memmove(buf.data(),buf.data()+step,keep);
+        }
+        if(embedded) {
+            fprintf(stderr,"GOW178 embedded stages=%u remaining=%zu\n",count137-before,wanted.size());
+            continue;
         }
         if(++scanned%32==0) fprintf(stderr,"GOW137 WAD %u/%zu stages=%u\n",scanned,files.size(),count137);
     }
