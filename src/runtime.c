@@ -4,6 +4,7 @@
 #include "guest_cpu.h"
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -164,7 +165,25 @@ static ABI __attribute__((noreturn)) void stack_fail(void) {
     fputs("STOP: guest stack protector detected corruption\n", stderr);
     exit(22);
 }
+/* An error returned as ssize_t can reach a guest libc import as SIZE_MAX.
+ * Reject impossible spans before libc touches either pointer. A failed
+ * decode is not a successful zero-length copy. */
+static int invalid_span185(const void *p, size_t size) {
+    return size > PTRDIFF_MAX || (size && (!p || size-1 > UINTPTR_MAX-(uintptr_t)p));
+}
+static void *reject_span185(const char *op, void *dst, const void *src, size_t size) {
+    static _Atomic unsigned errors;
+    unsigned count=atomic_fetch_add_explicit(&errors,1,memory_order_relaxed)+1;
+    if (count<=4 || !(count&(count-1)))
+        fprintf(stderr,"GOW185 rejected %s dst=%p src=%p bytes=%zu count=%u\n",
+                op,dst,src,size,count);
+    *runtime_errno()=runtime_guest_errno(size>PTRDIFF_MAX ? EOVERFLOW : EFAULT);
+    return NULL;
+}
 static ABI void *guest_memset(void *dst, int value, size_t size) {
+    if (invalid_span185(dst,size))
+        return reject_span185("memset",dst,NULL,size);
+    if (!size) return dst;
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memset(dst, value, size);
 }
 static void trace_large_copy106(const char *op, void *dst, const void *src, size_t size) {
@@ -172,9 +191,15 @@ static void trace_large_copy106(const char *op, void *dst, const void *src, size
         fprintf(stderr,"GOW106 large %s dst=%p src=%p bytes=%zu\n",op,dst,src,size);
 }
 static ABI void *guest_memcpy(void *dst, const void *src, size_t size) {
+    if (invalid_span185(dst,size) || invalid_span185(src,size))
+        return reject_span185("memcpy",dst,src,size);
+    if (!size) return dst;
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); trace_large_copy106("memcpy",dst,src,size); return memcpy(dst, src, size);
 }
 static ABI void *guest_memmove(void *dst, const void *src, size_t size) {
+    if (invalid_span185(dst,size) || invalid_span185(src,size))
+        return reject_span185("memmove",dst,src,size);
+    if (!size) return dst;
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); trace_large_copy106("memmove",dst,src,size); return memmove(dst, src, size);
 }
 static ABI int guest_memcmp(const void *a, const void *b, size_t size) {
