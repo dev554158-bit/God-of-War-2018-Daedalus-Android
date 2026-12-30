@@ -16,6 +16,7 @@
 #include "common/elf_info.h"
 #include "video_core/renderer_vulkan/driver_cache_file.h"
 #include "gow3_threads.h"
+#include "gow196_resume.h"
 
 #include "common/hash.h"
 #include "common/thread.h"
@@ -348,16 +349,15 @@ struct PipelineCache::DriverCacheState {
         std::scoped_lock lock{mutex};
         const auto& api = VULKAN_HPP_DEFAULT_DISPATCHER;
         for (size_t index = 0; index < caches.size(); ++index) {
-            size_t size = 0;
-            auto result = api.vkGetPipelineCacheData(device, caches[index], &size, nullptr);
-            if (result != VK_SUCCESS || size < 32 || size > DriverCacheFile::MaxBytes) continue;
-            std::vector<u8> bytes(size);
-            result = api.vkGetPipelineCacheData(device, caches[index], &size, bytes.data());
-            // A growing cache may only fit partially. Keep the preceding complete snapshot.
-            if (result != VK_SUCCESS || size < 32 || size > bytes.size()) continue;
-            bytes.resize(size);
+            const auto bytes = DriverCacheFile::Capture([&](size_t* count, void* dst) {
+                return api.vkGetPipelineCacheData(device, caches[index], count, dst);
+            });
+            if (bytes.empty()) continue;
+            const auto size = bytes.size();
             const u64 hash = DriverCacheFile::Checksum(bytes);
-            if (saved_hashes[index] == hash) {
+            if (saved_hashes[index] == hash && DriverCacheFile::Matches181(File(index),bytes,identity)) {
+                if (!index && std::getenv("GOW3_PRECOMPILE_ONLY"))
+                    Gow196::progress.Save(directory,hash);
                 if (index == 0) primary_saved = true;
                 continue;
             }

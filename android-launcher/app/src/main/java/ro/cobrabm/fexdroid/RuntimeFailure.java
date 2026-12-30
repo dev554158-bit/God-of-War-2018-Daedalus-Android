@@ -5,10 +5,47 @@ import com.gow3.android.R;
 /** One classifier per subprocess. Keep the first specific failure, never full log lines. */
 public final class RuntimeFailure {
     private int cause;
+    private String phase;
+    private long bytes, error, vk;
+
+    public String cacheDetail(boolean pt) {
+        if (phase == null) return "";
+        String reason;
+        if (error == 12 || vk == -1) reason = pt ? "Memória RAM insuficiente" : "Out of host memory";
+        else if (vk == -2) reason = pt ? "Memória da GPU insuficiente" : "Out of device memory";
+        else if (vk == -4) reason = pt ? "O driver perdeu acesso à GPU" : "GPU device lost";
+        else if (error == 28 || error == 122) reason = pt ? "Armazenamento cheio" : "Out of storage";
+        else if (error == 13 || error == 1 || error == 30) reason = pt ? "Sem permissão de escrita" : "Write access denied";
+        else if (error == 27 || error == 75) reason = pt ? "Tamanho incompatível com o sistema" : "File size unsupported by system";
+        else if (vk == 5) reason = pt ? "O driver só devolveu dados incompletos" : "Driver returned incomplete data";
+        else if (vk != 0) reason = pt ? "Erro do driver Vulkan" : "Vulkan driver error";
+        else if ("unavailable".equals(phase)) reason = pt ? "Cache Vulkan indisponível" : "Vulkan cache unavailable";
+        else if ("publish".equals(phase) && error == 0) reason = pt ? "A validação final do cache não passou" : "Final cache validation failed";
+        else if (error != 0) reason = pt ? "Erro de acesso ao arquivo" : "File access error";
+        else reason = pt ? "Dados do cache inválidos" : "Invalid cache data";
+        return reason + " · " + phase + (bytes > 0 ? " · " + bytes + " bytes" : "")
+                + (error != 0 ? " · errno=" + error : "") + (vk != 0 ? " · VkResult=" + vk : "");
+    }
+
     private boolean systemWadMissing;
 
     public void accept(String line) {
-        if (cause != 0 || line == null) return;
+        if (line == null) return;
+        if (line.startsWith("GOW_CACHE_SAVED ")) phase = null;
+        if (line.startsWith("GOW_CACHE_ERROR ")) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "GOW_CACHE_ERROR phase=([a-z-]+) bytes=([0-9]+) errno=([0-9]+) vk=(-?[0-9]+)").matcher(line);
+            if (m.find()) {
+                try {
+                    bytes = Long.parseLong(m.group(2));
+                    error = Long.parseLong(m.group(3));
+                    vk = Long.parseLong(m.group(4));
+                    phase = m.group(1);
+                } catch (NumberFormatException ignored) { phase = null; }
+            }
+            return;
+        }
+        if (cause != 0) return;
         // Normal probes can miss optional files and the PRT reservation can retry.
         if (line.startsWith("Runtime: open(")) {
             if (line.contains("/R_System.wad) -> not found")) systemWadMissing = true;

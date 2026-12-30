@@ -45,6 +45,15 @@ public class Check {
         test(R.string.failure_memory,134,false,"GOW140 terminal submit result=-2 tick=9 known=4");
         test(R.string.failure_stopped,137,false);
         test(R.string.failure_cache,5,true);
+        RuntimeFailure cache=new RuntimeFailure();
+        cache.accept("GOW_CACHE_ERROR phase=allocate bytes=537919488 errno=12 vk=0");
+        assert cache.cacheDetail(true).contains("RAM") && cache.cacheDetail(true).contains("537919488");
+        cache.accept("GOW_CACHE_ERROR phase=write bytes=12 errno=28 vk=0");
+        assert cache.cacheDetail(true).contains("Armazenamento cheio");
+        cache.accept("GOW_CACHE_ERROR phase=read bytes=12 errno=0 vk=-4");
+        assert cache.cacheDetail(true).contains("GPU");
+        cache.accept("GOW_CACHE_SAVED bytes=12");
+        assert cache.cacheDetail(true).isEmpty();
         test(R.string.failure_recovery,78,true);
         assert RuntimeFailure.install("ENOSPC")==R.string.failure_space;
         assert RuntimeFailure.install("Permission denied")==R.string.failure_access;

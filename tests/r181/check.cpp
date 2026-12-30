@@ -55,9 +55,8 @@ int main(int argc,char** argv) {
     assert(Gow165::Played181(dir,id,profile).empty());
     blob.back()=9;assert(D::Save(dir/"0.bin",blob,id));
     assert(Gow165::Played181(dir,id,profile)==blob);
-    assert(Room(112u<<20,true) && Room(240u<<20,false));
-    assert(!Room(192u<<20,true) && Room(192u<<20,false) && !Room(480u<<20,false));
-    static_assert(D::MaxBytes == (512u<<20));
+    assert(!Room(31) && !Room(SIZE_MAX));
+    assert(D::Fits(192u<<20) && D::Fits(480u<<20) && D::Fits(513u<<20));
     blob.resize(129u<<20);
     const auto large=dir/"large.bin";
     assert(D::Save(large,blob,id,true));

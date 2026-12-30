@@ -52,7 +52,7 @@ struct Fake {
         return {mode!="bad",mode=="partial"?1u:2u,2};
     }
     bool Sync(bool publish){
-        if(publish!=(mode=="ok" || mode=="fail") || shown) std::_Exit(42);
+        if(publish!=(mode=="ok" || mode=="fail" || mode=="partial") || shown) std::_Exit(42);
         return publish && mode!="fail";
     }
 };
@@ -68,7 +68,7 @@ int main(int argc,char** argv){
                            text=True,input=(VK/"gow112_offline.h").read_text().replace("#pragma once","").replace("milliseconds(500)","milliseconds(2)")+shim+block+"\nreturn shown==1?0:43;}",check=True)
             for mode, code, status in [('ok',0,'complete'),('fail',5,'save-failed'),
                     ('empty',5,'empty-or-incompatible'),('bad',5,'empty-or-incompatible'),
-                    ('partial',5,'partial'),('init',79,None),('stall',79,None),('cancel',80,None),('game',0,None)]:
+                    ('partial',0,'partial'),('init',79,None),('stall',79,None),('cancel',80,None),('game',0,None)]:
                 result = tmp / mode
                 stop = tmp / 'stop'
                 if mode=='cancel':

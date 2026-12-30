@@ -8,28 +8,7 @@
  #include "video_core/amdgpu/pm4_cmds.h"
  #ifdef __ANDROID__
  extern "C" unsigned runtime_gow168_stream() __attribute__((weak));
-@@ -411,26 +412,40 @@
-         for (size_t index = 0; index < caches.size(); ++index) {
-             size_t size = 0;
-             auto result = api.vkGetPipelineCacheData(device, caches[index], &size, nullptr);
--            if (result != VK_SUCCESS || size < 32 || size > DriverCacheFile::MaxBytes) continue;
-+            if (result != VK_SUCCESS || size < 32 || size > DriverCacheFile::MaxBytes) {
-+                std::fprintf(stderr,"GOW181 save phase=query bytes=%zu limit=%zu result=%d\n",
-+                             size,DriverCacheFile::MaxBytes,int(result));
-+                continue;
-+            }
-             std::vector<u8> bytes(size);
-             result = api.vkGetPipelineCacheData(device, caches[index], &size, bytes.data());
-             // A growing cache may only fit partially. Keep the preceding complete snapshot.
--            if (result != VK_SUCCESS || size < 32 || size > bytes.size()) continue;
-+            if (result != VK_SUCCESS || size < 32 || size > bytes.size()) {
-+                std::fprintf(stderr,"GOW181 save phase=read bytes=%zu capacity=%zu result=%d\n",
-+                             size,bytes.size(),int(result));
-+                continue;
-+            }
-             bytes.resize(size);
-             const u64 hash = DriverCacheFile::Checksum(bytes);
-             if (saved_hashes[index] == hash) {
+@@ -420,15 +421,19 @@
                  if (index == 0) primary_saved = true;
                  continue;
              }
@@ -38,28 +17,32 @@
 +                                      std::getenv("GOW3_PRECOMPILE_ONLY")!=nullptr)) {
                  if (index == 0 && Gow123::Root() && !Gow123::Restore() &&
 -                    (DriverCacheFile::Load(File(0), identity) != bytes || !Gow123::Mark("saved")))
-+                    !Gow123::Mark("saved"))
-                     return false;
+-                    return false;
++                    !Gow123::Mark("saved") && !Gow123::Mark("saved"))
++                    std::fprintf(stderr,"GOW_CACHE_WARNING phase=marker errno=%d\n",errno);
++                if (!index && std::getenv("GOW3_PRECOMPILE_ONLY"))
++                    Gow196::progress.Save(directory,hash);
                  if (index == 0 && standard_offline165)
                      std::fprintf(stderr,"GOW165 offline snapshot=%d\n", int(Gow165::Publish(directory)));
                  saved_hashes[index] = hash;
                  if (index == 0) primary_saved = true;
                  std::printf("Driver pipeline cache: saved %zu bytes (slot %zu)\n", size, index);
-+            } else {
-+                std::error_code err181;
-+                const auto space181=std::filesystem::space(directory,err181);
-+                std::fprintf(stderr,"GOW181 save phase=write-or-verify bytes=%zu free=%llu errno=%d\n",
-+                    size,(unsigned long long)(err181?0:space181.available),errno);
++                if (!index) std::fprintf(stderr, "GOW_CACHE_SAVED bytes=%zu\n", size);
              }
          }
          return primary_saved;
-@@ -457,7 +472,22 @@
+@@ -455,7 +460,27 @@
              Common::ElfInfo::Instance().GameSerial() / "driver-v1" / key;
          state.standard_offline165 = !Gow123::Root() && std::getenv("GOW165_TURNIP") &&
              std::getenv("GOW3_PRECOMPILE_ONLY") && instance.GetDriverID() == vk::DriverId::eMesaTurnip;
 +        const bool partial181=std::getenv("GOW3_PRECOMPILE_ONLY") &&
 +            std::getenv("GOW165_TURNIP") && instance.GetDriverID()==vk::DriverId::eMesaTurnip &&
 +            instance.CanSkipOptionalCompile111() && !std::getenv("GOW181_FULL");
++        if (std::getenv("GOW3_PRECOMPILE_ONLY") &&
++            std::filesystem::is_regular_file(state.directory/"completed196")) {
++            auto seed = DriverCacheFile::Load(state.File(0),state.identity);
++            if (!seed.empty()) return seed;
++        }
 +        if (partial181 && Gow123::Root() && !Gow123::Restore()) {
 +            if (const auto* dir=std::getenv("GOW181_PLAYED")) {
 +                const auto source=std::filesystem::path(dir)/key;
@@ -76,15 +59,21 @@
              auto prior = Gow165::TakeProfile(state.directory,state.identity,profile);
              std::fprintf(stderr,"GOW165 offline verifiedBytes=%zu\n",prior.size());
              return prior;
-@@ -530,11 +560,17 @@
+@@ -527,12 +552,22 @@
+
  bool PipelineCache::SaveDriverCache() {
      if (Gow123::Restore() && (!Gow123::live || !Gow123::restored || Gow123::failed.load())) return false;
-     if (!driver_cache) return false;
+-    if (!driver_cache) return false;
 -    try { return driver_cache->Save(instance.GetDevice()); }
++    if (!driver_cache) return DriverCacheFile::Failure("unavailable", 0, 0);
 +    try {
 +        if (driver_cache->Save(instance.GetDevice())) return true;
 +    }
++    catch (const std::bad_alloc&) {
++        DriverCacheFile::Failure("allocate", 0, ENOMEM);
++    }
      catch (...) {
++        DriverCacheFile::Failure("exception", 0, EIO);
          LOG_WARNING(Render_Vulkan, "Driver pipeline cache checkpoint skipped");
 -        return false;
 -    }
@@ -95,11 +84,16 @@
 +    }
 +    return false;
  }
- 
+
  PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
-@@ -647,6 +683,10 @@
+@@ -644,7 +679,15 @@
+     const bool restored = created_cache.result == vk::Result::eSuccess && !driver_data.empty();
      if (created_cache.result != vk::Result::eSuccess && !driver_data.empty())
          created_cache = instance.GetDevice().createPipelineCacheUnique({});
++    if (driver_cache && std::getenv("GOW3_PRECOMPILE_ONLY")) {
++        Gow196::directory = driver_cache->directory;
++        Gow196::snapshot = restored ? DriverCacheFile::Checksum(driver_data) : 0;
++    }
      Gow170::policy.restored=restored;
 +    Gow181::enabled=restored && instance.CanSkipOptionalCompile111() &&
 +        std::getenv("GOW3_PRECOMPILE_ONLY") && std::getenv("GOW165_TURNIP") &&
@@ -110,7 +104,46 @@
          Gow123::restored = restored;
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
-@@ -1143,12 +1143,27 @@
+@@ -6,6 +6,7 @@
+ #include "shader_recompiler/recompiler.h"
+ #include "shader_recompiler/backend/spirv/emit_spirv.h"
+ #include "gow123_feedback.h"
++#include "gow196_resume.h"
+ #include "gow109_recipes.h"
+ #include "gow166_plan.h"
+ #include "common/elf_info.h"
+@@ -1013,6 +1014,9 @@
+                                            std::move(profile_data));
+         return false;
+     }
++    if (offline && !Gow196::directory.empty())
++        Gow196::progress.Restore(Gow196::directory,Gow196::snapshot,
++                                 DriverCacheFile::Checksum(profile_data));
+     if (profile_data.size() != sizeof(Shader::Profile)) {
+         LOG_WARNING(Render, "Pipeline cache profile has unexpected size ({} != {})",
+                     profile_data.size(), sizeof(Shader::Profile));
+@@ -1111,6 +1115,12 @@
+             ++num_total_pipelines;
+             report();
+
++            const auto tag196 = offline165 ? DriverCacheFile::Checksum(data) : 0;
++            if (offline165 && Gow196::progress.Reuse(tag196)) {
++                ++num_pipelines;
++                if (path180 && data.size()==1612) sources180.Add(hash180(data),data);
++                return;
++            }
+             Gow180::Bytes original180;
+             if (path180 && data.size()==1612) original180=data;
+             Serialization::Archive ar{std::move(data)};
+@@ -1133,6 +1143,7 @@
+             }
+
+             if (result) {
++                if (offline165 && Gow196::progress.enabled) Gow196::progress.done.insert(tag196);
+                 if (!original180.empty()) sources180.Add(hash180(original180),original180);
+                 ++num_pipelines;
+             }
+@@ -1143,12 +1154,31 @@
          num_total_pipelines==localKeys166) {
          std::ifstream input180(path180,std::ios::binary);
          auto candidates=sources180.Plan(input180,hash180);
@@ -118,27 +151,43 @@
 +            Gow181::checkpoint=SaveDriverCache();
 +            std::fprintf(stderr,"GOW181 mandatory checkpoint=%d keys=%u\n",
 +                         int(Gow181::checkpoint),localKeys166);
-+            if (!Gow181::checkpoint) candidates.clear();
++            // A temporary checkpoint failure must not suppress the final save.
++            if (!Gow181::checkpoint) std::fprintf(stderr,"GOW_CACHE_WARNING phase=checkpoint\n");
 +        }
          const auto start180=std::chrono::steady_clock::now();
          const auto* cancel180=std::getenv("GOW111_CANCEL");
          u32 attempted{}, accepted{};
          for (auto& bytes:candidates) {
++            const auto optional196 = DriverCacheFile::Checksum(bytes);
++            if (Gow196::progress.Reuse(optional196)) continue;
              std::error_code ec;
              if (cancel180 && std::filesystem::exists(cancel180,ec)) break;
 +            if (!(attempted%64)) {
 +                size_t size181=0;
 +                const auto result181=VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPipelineCacheData(
 +                    instance.GetDevice(),*pipeline_cache,&size181,nullptr);
-+                if (result181!=VK_SUCCESS || !Gow181::Room(size181,Gow138Ram::selected().workers==2)) {
-+                    std::fprintf(stderr,"GOW181 optional stop bytes=%zu result=%d\n",size181,int(result181));
-+                    break;
++                if (result181!=VK_SUCCESS || !Gow181::Room(size181)) {
++                    std::fprintf(stderr,"GOW_CACHE_WARNING phase=optional bytes=%zu vk=%d\n",size181,int(result181));
++                    if (result181==VK_ERROR_DEVICE_LOST || result181==VK_ERROR_OUT_OF_HOST_MEMORY ||
++                        result181==VK_ERROR_OUT_OF_DEVICE_MEMORY) break;
 +                }
 +            }
              Serialization::Archive ar{std::move(bytes)};
              Serialization::Reader rd{ar};
              u32 version{},kind{};
-@@ -1250,6 +1265,7 @@
+@@ -1159,7 +1189,10 @@
+             Gow180::rejected=false;
+             const bool loaded=LoadGraphicsPipeline(ar);
+             Gow180::optional=false;
+-            if (loaded && !Gow180::rejected) ++accepted;
++            if (loaded && !Gow180::rejected) {
++                ++accepted;
++                if (Gow196::progress.enabled) Gow196::progress.done.insert(optional196);
++            }
+             ++attempted;
+             if (progress) progress(localKeys166+attempted,expected+u32(candidates.size()));
+         }
+@@ -1250,6 +1283,7 @@
          // A key missed by the walk must prevent publishing a partial cache.
          num_total_pipelines = std::max(num_total_pipelines,expected);
      }

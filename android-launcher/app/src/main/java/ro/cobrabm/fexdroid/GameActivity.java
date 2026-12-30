@@ -939,6 +939,10 @@ public final class GameActivity extends Activity {
                      PrintWriter out=new PrintWriter(session)) {
                     String line; while ((line=r.readLine())!=null) {
                         failure.accept(line);
+                        if (line.startsWith("GOW_CACHE_ERROR ") && game==launched) {
+                            String detail=failure.cacheDetail("pt".equals(getResources().getConfiguration().getLocales().get(0).getLanguage()));
+                            if (!detail.isEmpty()) main.post(() -> { if (!destroyed && game==launched) captureNotice(detail); });
+                        }
                         out.println(line); out.flush();
                     }
                     int code=launched.waitFor();
@@ -986,6 +990,8 @@ public final class GameActivity extends Activity {
                             String done=report.isEmpty() ? "Offline shader cache compilation finished." : report;
                             main.post(() -> { if (!destroyed) { status.setText(UiText.get(this,done)); status.setVisibility(View.VISIBLE); } });
                         } else {
+                            String detail=failure.cacheDetail("pt".equals(getResources().getConfiguration().getLocales().get(0).getLanguage()));
+                            if (!detail.isEmpty()) { error(detail); return; }
                             int failureId=failure.message(code,true);
                             error(failureId==R.string.failure_cache && !report.isEmpty()
                                 && !report.startsWith("Offline pipeline cache ready") ? report : getString(failureId));
@@ -1011,7 +1017,8 @@ public final class GameActivity extends Activity {
                 else if (line.startsWith("total=")) total=line.substring(6);
             }
             if ("complete".equals(state)) return "Offline pipeline cache ready: "+loaded+"/"+total+"; gameplay was not launched.";
-            if ("partial".equals(state)) return getString(R.string.failure_partial);
+            if ("partial".equals(state)) return ("pt".equals(getResources().getConfiguration().getLocales().get(0).getLanguage())
+                ? "Progresso salvo. Próxima preparação retoma os pendentes. " : "Progress saved. Pending pipelines resume next time. ")+loaded+"/"+total;
             if ("empty-or-incompatible".equals(state)) return getString(R.string.failure_empty);
             return getString(R.string.failure_cache);
         } catch (Exception ignored) { return ""; }

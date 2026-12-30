@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "driver_cache_file.h"
 #include <atomic>
 #include <cstdio>
 
 namespace Gow181 {
 inline bool checkpoint{};
-inline bool Room(std::size_t bytes,bool limited) {
-    return bytes>=32 && bytes<((limited?192u:480u)<<20);
+inline bool Room(std::size_t bytes) {
+    return Vulkan::DriverCacheFile::Fits(bytes) && Vulkan::DriverCacheFile::MemoryAvailable(bytes);
 }
 inline std::atomic<bool> enabled{};
 inline std::atomic<unsigned> reused{}, required{}, errors{};

@@ -258,6 +258,7 @@ class MainActivity : ComponentActivity() {
                 val process = builder.start()
                 precompileProcess = process
                 check(!closing)
+                val failure196 = ro.cobrabm.fexdroid.RuntimeFailure()
                 var pending181 = false
                 var optional195 = 0
                 var added195 = 0
@@ -265,7 +266,8 @@ class MainActivity : ComponentActivity() {
                     process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
                         val portuguese=resources.configuration.locales[0].language=="pt"
                         lines.forEach { line ->
-                            if (line.startsWith("GOW195 ") || line.startsWith("GOW179 ") ||
+                            failure196.accept(line)
+                            if (line.startsWith("GOW_CACHE_") || line.startsWith("GOW196 ") || line.startsWith("GOW195 ") || line.startsWith("GOW179 ") ||
                                 line.startsWith("GOW193 ") || line.startsWith("GOW194 ") ||
                                 line.startsWith("GOW180 ") || line.startsWith("GOW181 ") ||
                                 line.startsWith("GOW176 ") || line.startsWith("GOW175 ") ||
@@ -305,9 +307,11 @@ class MainActivity : ComponentActivity() {
                 trace194("exit=$exit optional_pending=$pending181 cancelled=${signal.exists()}")
                 precompileProcess = null
                 val pt = resources.configuration.locales[0].language == "pt"
-                val message = when (exit) {
+                val detail196 = failure196.cacheDetail(pt)
+                val message = if (exit != 0 && exit != 80 && detail196.isNotEmpty()) detail196 else when (exit) {
                     0, 5 -> readPipelinePrecompileResult(resultFile, exit).let { report ->
-                        if (exit == 0 && pending181 && report.isNotEmpty()) {
+                        if (exit == 0 && report.isNotEmpty() && (report.startsWith("Progresso salvo") || report.startsWith("Progress saved"))) report
+                        else if (exit == 0 && pending181 && report.isNotEmpty()) {
                             if (pt) "Cache principal salvo. Parte das previsões ficou pendente."
                             else "Main cache saved. Some predictions are still pending."
                         } else if (exit == 0 && report.isNotEmpty() && (added195 > 0 || optional195 > 0)) {
@@ -358,6 +362,14 @@ class MainActivity : ComponentActivity() {
         val loaded = values["loaded"]?.toLongOrNull() ?: return ""
         val total = values["total"]?.toLongOrNull() ?: return ""
         if (loaded < 0 || loaded > total) return ""
+        if (exit == 0 && values["status"] == "partial" && loaded > 0) {
+            val remaining = total - loaded
+            val pt = resources.configuration.locales[0].language == "pt"
+            if (remaining == 0L) return if (pt) "Progresso salvo ($loaded/$total). Validação pendente."
+                else "Progress saved ($loaded/$total). Validation pending."
+            return if (pt) "Progresso salvo ($loaded/$total). Pendentes na próxima preparação: $remaining."
+                else "Progress saved ($loaded/$total). Remaining for next run: $remaining."
+        }
         if ((exit == 0) != (values["status"] == "complete")) return ""
         if (exit == 0 && (total == 0L || loaded != total)) return ""
         val gcn = values["wad_gcn"]?.toIntOrNull() ?: 0

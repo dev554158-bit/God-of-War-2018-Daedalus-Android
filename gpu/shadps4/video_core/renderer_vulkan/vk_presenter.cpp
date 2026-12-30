@@ -227,11 +227,11 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
         std::fprintf(stderr,"GOW111 offline finishing %u/%u\n",warmup_result.loaded,warmup_result.total);
         auto& cache = rasterizer->GetPipelineCache();
         const bool ready = warmup_result.profile_compatible && warmup_result.total > 0 &&
-                           warmup_result.loaded == warmup_result.total;
+                           warmup_result.loaded > 0;
         const bool complete = cache.Sync(ready);
         const char* status = !warmup_result.profile_compatible || warmup_result.total == 0
                                  ? "empty-or-incompatible"
-                                 : (!ready ? "partial" : (complete ? "complete" : "save-failed"));
+                                 : (!ready ? "partial" : !complete ? "save-failed" : (warmup_result.loaded == warmup_result.total ? "complete" : "partial"));
         if (const char* result_path = std::getenv("GOW3_PRECOMPILE_RESULT")) {
             const std::string path{result_path};
             const std::string temporary = path + ".tmp";
@@ -242,6 +242,17 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
                        << "total=" << warmup_result.total << '\n';
                 report.close();
                 std::rename(temporary.c_str(), path.c_str());
+            }
+        }
+        if (const char* report_path = std::getenv("GOW3_PRECOMPILE_RESULT")) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(report_path,ec)) {
+                std::fprintf(stderr,"GOW_CACHE_WARNING phase=report errno=%d\n",errno);
+                if (const char* root = std::getenv("GOW123_ROOT")) {
+                    std::ofstream backup(std::filesystem::path(root)/"result196");
+                    backup << "status=" << status << "\nloaded=" << warmup_result.loaded
+                           << "\ntotal=" << warmup_result.total << '\n';
+                }
             }
         }
         std::printf("GOW2018 offline pipeline compilation: status=%s loaded=%u total=%u guest=not-entered\n",

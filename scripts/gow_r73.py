@@ -47,7 +47,7 @@ def slot(root, title=TITLE):
     if len(files) != 1:
         raise ValueError('missing or ambiguous primary cache')
     f = files[0]
-    if f.is_symlink() or not 80 < f.stat().st_size <= 48 + (512 << 20):
+    if f.is_symlink() or not f.is_file() or f.stat().st_size <= 80:
         raise ValueError('invalid slot size')
     with f.open('rb') as inp:
         magic, vendor, device, driver, uuid, size, _ = struct.unpack('<4I16sQQ', inp.read(48))
@@ -61,8 +61,8 @@ def slot(root, title=TITLE):
                 profile=digest(recipes(root, title) / 'profile.bin'))
 
 
-def current(home, title=TITLE, repair=True):
-    for name in ('active', 'previous'):
+def current(home, title=TITLE, repair=True, refs=('active', 'previous')):
+    for name in refs:
         ref = home / name
         if not ref.is_file():
             continue
@@ -92,6 +92,10 @@ def begin(home, legacy, action, title=TITLE):
         if prior:
             atomic(prior/'booting', 'pending')
         return prior
+    # Partial generations seed offline work only. Gameplay retains its last complete snapshot.
+    resume = current(home, title, refs=('resume196',))
+    if resume:
+        prior = resume
     for stale in home.glob('gen-*'):
         if (stale/'building').is_file() and not stale.is_symlink():
             shutil.rmtree(stale)
@@ -111,7 +115,8 @@ def begin(home, legacy, action, title=TITLE):
     target = recipes(dest, title)
     target.mkdir(parents=True)
     (dest/'mesa').mkdir()
-    if prior and os.getenv('GOW137_INCREMENTAL') == '1':
+    if prior and (resume or os.getenv('GOW137_INCREMENTAL') == '1' or
+                  any((donor/'driver-v1').glob('*/completed196'))):
         # Only import the primary of a verified offline generation. Never
         # restore unverified gameplay state into the serial IR3 search.
         src, = (donor/'driver-v1').glob('*/0.bin')
@@ -120,6 +125,12 @@ def begin(home, legacy, action, title=TITLE):
         shutil.copyfile(src, dst)
         if digest(dst) != slot(prior, title)['sha']:
             raise ValueError('offline primary changed')
+        side = src.with_name('completed196')
+        if side.is_file() and not side.is_symlink():
+            try:
+                shutil.copyfile(side,dst.with_name(side.name))
+            except OSError as exc:
+                print('GOW_CACHE_WARNING phase=index-copy errno=%s' % exc.errno,file=sys.stderr)
         atomic(dest/'seed137', 'verified')
     # Keep gameplay bytes separate from verified generations. Pass only
     # a private path. Native checks the device, driver, UUID and profile.
@@ -168,32 +179,59 @@ def verify_recipes194(folder, expected):
 
 def promote(dest, result):
     home = dest.parent
-    if not (dest/'building').is_file():
+    if not (dest/'building').is_file() and not (dest/'saved').is_file():
         raise ValueError('not a pending generation')
     title = (dest/'title').read_text()
-    report = dict(line.split('=',1) for line in result.read_text().splitlines())
+    source = result if result.is_file() else dest/'result196'
+    report = dict(line.split('=',1) for line in source.read_text().splitlines())
     n = int(report['total'])
-    expected = dest/'expected195'
-    if expected.exists() and (expected.is_symlink() or int(expected.read_text()) != n):
-        raise ValueError('offline reconstructed recipes missing before promotion')
-    if (report['status'] != 'complete' or n <= 0 or n != int(report['loaded']) or
-            n != sum(1 for _ in recipes(dest, title).glob('*.key')) or not (dest/'saved').is_file()):
+    loaded = int(report['loaded'])
+    if report['status'] not in ('complete','partial') or not 0 < loaded <= n:
         raise ValueError('incomplete offline result')
+    folder = recipes(dest,title)
+    count = sum(1 for _ in folder.glob('*.key'))
+    expected = dest/'expected195'
+    if expected.is_symlink():
+        raise ValueError('invalid expected count')
+    required = int(expected.read_text()) if expected.exists() else n
+    if required != n and not count:
+        raise ValueError('offline reconstructed recipes missing before promotion')
+    partial = report['status']=='partial' or loaded != n or count != n or required != n
     if os.getenv('GOW3_PRECOMPILE_ONLY')=='1':
-        verify_recipes194(recipes(dest,title),n)
-    manifest = dict(profile_id=home.name, count=n, slot=slot(dest, title))
+        try:
+            verify_recipes194(folder,count)
+        except (ValueError,struct.error,OSError) as exc:
+            print('GOW_CACHE_WARNING phase=recipes',exc,file=sys.stderr)
+            partial = True
+    manifest = dict(profile_id=home.name, count=count, slot=slot(dest, title), loaded=loaded,
+                    total=max(n,count,required))
+    if not (dest/'saved').is_file():
+        print('GOW_CACHE_WARNING phase=marker verified slot',file=sys.stderr)
     atomic(dest/'manifest', json.dumps(manifest))
     # Reopen the committed manifest and cache before switching generations.
     if json.loads((dest/'manifest').read_text()) != manifest or slot(dest, title) != manifest['slot']:
         raise ValueError('offline cache changed before promotion')
-    old = current(home, title)
-    if old:
-        atomic(home/'previous', old.name)
     cancel = os.getenv('GOW111_CANCEL')
     if cancel and Path(cancel).exists():
         raise SystemExit(80)
-    (dest/'building').unlink()
+    if partial:
+        try:
+            atomic(result,'status=partial\nloaded=%d\ntotal=%d\n' % (loaded,manifest['total']))
+        except OSError as exc:
+            print('GOW_CACHE_WARNING phase=report errno=%s' % exc.errno,file=sys.stderr)
+        (dest/'building').unlink(missing_ok=True)
+        old_resume = current(home,title,refs=('resume196',))
+        atomic(home/'resume196',dest.name)
+        if old_resume and old_resume != dest and old_resume != current(home,title):
+            shutil.rmtree(old_resume,ignore_errors=True)
+        print('GOW196 progress saved %d/%d' % (loaded,manifest['total']),file=sys.stderr)
+        return
+    old = current(home, title)
+    if old:
+        atomic(home/'previous', old.name)
+    (dest/'building').unlink(missing_ok=True)
     atomic(home/'active', dest.name)
+    (home/'resume196').unlink(missing_ok=True)
     print('GOW194 verified generation=%s keys=%d bytes=%d sha256=%s' %
           (dest.name,n,next((recipes(dest,title)/'driver-v1').glob('*/0.bin')).stat().st_size,
            manifest['slot']['sha']),file=sys.stderr)
@@ -370,7 +408,12 @@ def main():
                 print(starter170(folder, game, helper))
         return
     if sys.argv[1] == 'publish':
-        promote(Path(sys.argv[2]), Path(os.environ['GOW3_PRECOMPILE_RESULT']))
+        try:
+            promote(Path(sys.argv[2]), Path(os.environ['GOW3_PRECOMPILE_RESULT']))
+        except (OSError,ValueError,KeyError,struct.error,MemoryError) as exc:
+            code = 12 if isinstance(exc,MemoryError) else getattr(exc,'errno',0) or 0
+            print('GOW_CACHE_ERROR phase=publish bytes=0 errno=%d vk=0' % code,exc,file=sys.stderr)
+            raise
         return
     from prepare import read_sfo
     action, game, root = sys.argv[1:]
