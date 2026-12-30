@@ -299,7 +299,10 @@ def main():
                     if os.getenv('GOW187_DISABLE')!='1':
                         try:
                             from gow187 import prepare
-                            extra=prepare(source,stamps,folder,stages,keys187,os.getenv('GOW186_REGION',''))
+                            runtime=os.getenv('GOW3_GPU_USER_DIR')
+                            reference=Path(runtime)/'cache'/title if runtime else None
+                            extra=prepare(source,stamps,folder,stages,keys187,
+                                          os.getenv('GOW186_REGION',''),reference)
                             kinds.update(extra)
                             print('GOW187 regional sources',len(extra),file=sys.stderr)
                         except (ImportError,ValueError,OSError,struct.error) as err:

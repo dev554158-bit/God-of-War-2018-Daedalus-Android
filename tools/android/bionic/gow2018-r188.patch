@@ -1,0 +1,23 @@
+--- a/gpu/shadps4/shader_recompiler/recompiler.cpp
++++ b/gpu/shadps4/shader_recompiler/recompiler.cpp
+@@ -4,6 +4,7 @@
+ #include "common/logging/classes.h"
+ #include "shader_recompiler/frontend/control_flow_graph.h"
+ #include "shader_recompiler/frontend/decode.h"
++#include "shader_recompiler/gow188_decode.h"
+ #include "shader_recompiler/frontend/structured_control_flow.h"
+ #include "shader_recompiler/frontend/translate/translate.h"
+ #include "shader_recompiler/ir/passes/ir_passes.h"
+@@ -79,7 +80,11 @@
+         if(code.size()!=r[2] || std::memcmp(code.data(),r+4,code.size_bytes()))return false;
+         auto* ids=r+4+r[2];
+         const u32 limit=static_cast<const u32*>(data)[3];
+-        for(u32 i=0;i<r[3];++i) if(ids[i]>=limit)return false;
++        for(u32 i=0;i<r[3];++i) {
++            if(ids[i]==0xfffffffeu || (i==0 && ids[i]==0xfffffffdu))
++                return Mixed188(code,{ids,r[3]},dict,limit,out);
++            if(ids[i]>=limit)return false;
++        }
+         out.resize(r[3]);
+         for(u32 i=0;i<r[3];++i)
+             std::memcpy(&out[i],dict+sizeof(Gcn::GcnInst)*ids[i],sizeof(Gcn::GcnInst));

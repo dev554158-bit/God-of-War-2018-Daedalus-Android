@@ -24,7 +24,13 @@ def ops(code):
         yield (i, w)
         i += n
 
-def scan(code, vertex=False, opaque=False):
+def image_access(words):
+    reads=[]
+    scan(words,reads=reads)
+    return tuple(reads)
+
+
+def scan(code, vertex=False, opaque=False, reads=None):
     # Each scalar load creates a fresh descriptor identity. Count repeated
     # accesses to the same SGPR definition only once. This is a static
     # estimate, not a control flow analysis or a replacement for SharpFetch.
@@ -50,7 +56,13 @@ def scan(code, vertex=False, opaque=False):
             x = code[idx + 1]
             pcf |= w >> 18 & 127 == 63
             a = (x >> 16 & 31) * 4
-            img.add(regs.get(a, a))
+            slot=regs.get(a,a)
+            if reads is not None and slot not in img and len(reads)<65:
+                # Resolve the image register to its defining scalar load.
+                load,off=regs.get(a,(-1,a))
+                addr=code[load]&0x7fff if load>=0 else 0
+                reads.append((addr,off,(w>>18)&127,(w>>12)&63))
+            img.add(slot)
             if w >> 18 & 127 >= 32:
                 a = (x >> 21 & 31) * 4
                 sam.add(regs.get(a, a))
@@ -66,7 +78,7 @@ def scan(code, vertex=False, opaque=False):
         user.add(0)
     return (max(0, len(img) - pcf), len(sam), len(buf)+extra, 2 * len(user))
 
-def describe(kind, b, code, group):
+def describe(kind, b, code, group, reads=None):
     a = kind
     if a not in (65, 69):
         return
@@ -78,7 +90,7 @@ def describe(kind, b, code, group):
     if a == 65:
         if b[124] > 32:
             return
-        im, sa, bu, user = scan(code,opaque=group==0x170)
+        im, sa, bu, user = scan(code,opaque=group==0x170,reads=reads)
         return (v, u, q, b[92:96], b[100:112], b[132:132 + 2 * b[124]], user, int(u > 0) + bu, im, sa)
     im, sa, bu, user = scan(code,True)
     return (v, u, q, b'', b'', b'', user, 2 + bu, im, sa)
@@ -111,8 +123,44 @@ def extract(data):
 
 
 
+class MaterialStream:
+    """Read aligned WAD records from the same sliding window as OrbShdr."""
+    def __init__(self, index, bit):
+        self.index = index
+        self.bit = bit
+        self.offset = 0
+        self.refs = None
+
+    def consume(self, data, end, base):
+        if self.offset is None:
+            return
+        while self.offset < base + end:
+            i = self.offset - base
+            if i < 0 or i+96 > len(data):
+                return
+            kind, size = struct.unpack_from('<II', data, i)
+            if i == 0 and not base and (kind != 21 or data[80:96] != b'YouLoveFromMaya\0'):
+                self.offset = None
+                return
+            self.offset += 96 + ((size+15) & ~15)
+            if kind == 0x140001:
+                self.refs = []
+            elif kind == 1 and self.refs is not None:
+                if len(self.refs) >= 256:
+                    self.refs = None
+                else:
+                    self.refs.append(data[i+8:i+24])
+            elif self.refs is not None:
+                if kind == 3 and self.refs:
+                    self.index.record(tuple(self.refs), self.bit)
+                self.refs = None
+
+
 class Catalog:
     def __init__(self):
+        self.signals={}
+        self.profiling=False
+        self.support=None
         self.loc={}
         self.info={}
         self.classes={}
@@ -120,6 +168,37 @@ class Catalog:
         self.sizes={}
         self.params={}
         self.roles={}
+        self.definitions = {}
+        self.materials = {}
+        self.ref_count = 0
+
+    def record(self, refs, bit):
+        if refs not in self.materials:
+            if self.ref_count + len(refs) > 524288:
+                return
+            self.ref_count += len(refs)
+        self.materials[refs] = self.materials.get(refs, 0) | bit
+
+    def define(self, guid, h):
+        if guid == bytes(16):
+            return
+        if guid in self.definitions:
+            if self.definitions[guid] != h:
+                self.definitions[guid] = None
+        elif len(self.definitions) < 131072:
+            self.definitions[guid] = h
+
+    def groups(self, area=None):
+        # Resolve only after all files, since definitions may follow references.
+        for refs, mask in self.materials.items():
+            if area is not None and not mask & area:
+                continue
+            programs = [self.definitions.get(ref) for ref in refs]
+            ps = tuple(h for h in programs if h in self.info and self.info[h][0] == 65)
+            vs = tuple(h for h in programs if h in self.info and self.info[h][0] == 69)
+            if ps and vs:
+                yield ps, vs, mask, refs
+
 
     def add(self,h,kind,words,flags,group,name,post,bit):
         self.loc[h]=self.loc.get(h,0)|bit
@@ -133,8 +212,11 @@ class Catalog:
                       sum(w>>26==60 for w in words),
                       *(len({w&511 for w in words if w>>22==op}) for op in (771,770)))
         if post[:8]==bytes(8):post=post[8:]
-        params=describe(kind,post,words,group)
+        reads=[] if self.profiling and kind==65 else None
+        params=describe(kind,post,words,group,reads)
         if params:self.params[h]=params
+        if self.profiling and params and kind==65:
+            self.signals[h]=tuple(reads)
 
     def scan(self,path,number):
         from pipelines174 import check_cancel
@@ -146,11 +228,14 @@ class Catalog:
         with path.open('rb') as stream:
             data=b''
             start=0
+            base=0
+            materials=MaterialStream(self,bit)
             while True:
                 check_cancel()
                 chunk=stream.read(4<<20)
                 data+=chunk
                 end=max(0,len(data)-262144-28-384) if chunk else len(data)
+                materials.consume(data,end,base)
                 pos=start
                 while True:
                     pos=data.find(b'\xff\x03\xeb\xbe',pos)
@@ -167,6 +252,10 @@ class Catalog:
                     if data[a+size-4:a+size]!=b'\x00\x00\x81\xbf':continue
                     h=struct.unpack_from('<Q',data,t+16)[0]
                     if not h:continue
+                    if (a>=152 and data[a-152:a-148]==b'\x01\x00\x0b\x00' and
+                            data[a-72:a-56]==b'YouLoveFromMaya\0' and
+                            struct.unpack_from('<I',data,a-148)[0]>=off+84):
+                        self.define(data[a-144:a-128],h)
                     if h in self.loc:
                         self.loc[h]|=bit
                         continue
@@ -174,8 +263,9 @@ class Catalog:
                     self.add(h,kind,struct.unpack_from('<%dI'%(size//4),data,a),
                              flags,group,data[a-128:a-72].split(b'\0')[0],data[t+28:t+412],bit)
                 if not chunk:break
-                cut=max(0,end-128)
+                cut=max(0,end-152)
                 start=end-cut
+                base+=cut
                 data=data[cut:]
 
     def binding(self,h):
@@ -295,6 +385,212 @@ def predict(index,stages,keys,limit=4096,area=None):
             for _,h,j,v,state in heapq.nlargest(limit,guesses())]
 
 
+def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, shared=False):
+    """Rank source hypotheses only. No shader or pipeline cache records are written."""
+    from pipelines174 import check_cancel, stage_id
+    info, classes = index.info, index.classes
+    known = set()
+    perms = Counter()
+    bound = defaultdict(Counter)
+    transitions = defaultdict(Counter)
+    layouts = defaultdict(Counter)
+    families = Counter()
+    modes = Counter()
+    tags = defaultdict(Counter)
+    pass_states = defaultdict(Counter)
+    assigned = defaultdict(set)
+    for i,(seed,row) in stages.items():
+        known.add(seed)
+        if row[56]==1:
+            perms[seed]=max(perms[seed],struct.unpack_from('<I',row,32)[0]+1)
+            bound[seed,row[40:52]][i]=0
+    for _,r in keys.values():
+        if len(r)!=1624:
+            continue
+        p,tc,te,v,g,c=struct.unpack_from('<6Q',r,20)
+        if not p or not v or tc or te or g or c:
+            continue
+        h,j=stages[p][0],stages[v][0]
+        if h not in info or j not in info:
+            continue
+        a,b=info[h][1],info[j][1]
+        flag=classes[h][1]
+        family=(a,b,classes[j][0])
+        state=r[68:]
+        tag=stages[v][1][40:52]
+        assigned[p,v].add(state)
+        transitions[a][b]+=1
+        families[family]+=1
+        modes[family,flag^classes[j][1]]+=1
+        bound[j,tag][v]+=1
+        layouts[j,tag,flag][v]+=1
+        tags[h][tag]+=1
+        for group in ((a,), (a,flag), (a,j), (a,j,flag)):
+            pass_states[group][state]+=1
+    edges={}
+    nearby=set()
+    for n,(ps,vs,mask,refs) in enumerate(index.groups(area)):
+        if n%256==0:
+            check_cancel()
+        seen=any(h in known for h in ps)
+        for h in set(ps):
+            if seen:
+                nearby.add(h)
+            a=info[h][1]
+            if a not in transitions or h not in index.params:
+                continue
+            for j in set(vs):
+                b=info[j][1]
+                if b in transitions[a] or b==a+6:
+                    edges[h,j]=edges.get((h,j),0)|mask
+                    if len(edges)>65536:
+                        raise ValueError('material edge limit')
+    # A material can use a shared shader from a different group. Restrict
+    # fallback edges to pass, role and flag relations observed in confirmed keys.
+    if shared:
+        vertices=defaultdict(list)
+        for seed,(kind,group,*_) in info.items():
+            if kind==69:
+                vertices[group].append(seed)
+        for n,(h,(kind,a,*_)) in enumerate(info.items()):
+            if n%256==0:
+                check_cancel()
+            if kind!=65 or h not in index.params or a not in transitions:
+                continue
+            mask=index.loc[h] if area is None else index.loc[h]&area
+            if not mask:
+                continue
+            for b in transitions[a]:
+                for j in vertices[b]:
+                    match=index.loc[j]&mask
+                    if not match or (h,j) in edges:
+                        continue
+                    if modes[((a,b,classes[j][0]),classes[h][1]^classes[j][1])]:
+                        edges[h,j]=-match
+                        if len(edges)>=65536:
+                            break
+                if len(edges)>=65536:
+                    break
+            if len(edges)>=65536:
+                break
+    density=Counter()
+    def family(h,j):
+        return info[h][1],info[j][1],classes[j][0]
+    for h,j in edges:
+        f=family(h,j)
+        density[f]+=1
+        density[f,classes[h][1]^classes[j][1]]+=1
+
+    # One queue per source pair and state. Expand the Cartesian product of ranked
+    # states and VS permutations only when that pair reaches the front.
+    pools={}
+    pending=[]
+    for n,((h,j),mask) in enumerate(edges.items()):
+        if n%128==0:
+            check_cancel()
+        f=family(h,j)
+        a,b,_=f
+        flag=classes[h][1]
+        mode=(f,flag^classes[j][1])
+        base=(families[f]+1)/(density[f]+8)
+        freq=(modes[mode]+4*base)/(density[mode]+4)
+        weight=(base*freq)**0.5 * abs(mask).bit_count()**0.55
+        if mask<0:
+            weight*=0.10
+        if h in nearby and h not in known:
+            weight*=2
+        if h in known:
+            weight*=0.28
+        tag=tags[h].most_common(1)[0][0] if tags.get(h) else index.binding(h)
+        grouping=(a,j,flag,tag)
+        if grouping not in pools:
+            choices=bound.get((j,tag),{})
+            local=layouts.get((j,tag,flag),{})
+            denom=sum(choices.values())+sum(local.values())+1
+            existing=sorted((((count+local.get(v,0)+0.4)/denom,v)
+                             for v,count in choices.items()),reverse=True)
+            votes=Counter()
+            for group,w in (((a,),4),((a,flag),3),((a,j),3),((a,j,flag),5)):
+                counts=pass_states.get(group)
+                if counts:
+                    count=sum(counts.values())
+                    for state,m in counts.most_common(states):
+                        votes[state]+=w*m/(count+3)
+            pools[grouping]=(existing,votes.most_common(states),0.16 if choices else 0.65)
+        existing,templates,prior=pools[grouping]
+        # A single row per template, not per future permutation.
+        for state,q in templates:
+            scale=q*weight
+            if existing:
+                pending.append((-scale*existing[0][0],h,j,0,state,scale,grouping))
+            if future and perms[j]<65536:
+                pending.append((-scale*prior,h,j,-1,state,scale,grouping))
+    heapq.heapify(pending)
+    count=0
+    while pending and count<limit:
+        if count%512==0:
+            check_cancel()
+        _,h,j,step,state,scale,grouping=pending[0]
+        existing,_,prior=pools[grouping]
+        if step<0:
+            v=stage_id(j,perms[j]-step-1)
+            score=prior/(1-step) if -step<future and perms[j]-step<65536 else None
+            step-=1
+        else:
+            v=existing[step][1]
+            step+=1
+            score=existing[step][0] if step<len(existing) else None
+        if score is None:
+            heapq.heappop(pending)
+        else:
+            heapq.heapreplace(pending,(-scale*score,h,j,step,state,scale,grouping))
+        p=stage_id(h,0)
+        if state not in assigned.get((p,v),()):
+            count+=1
+            yield h,j,p,v,state
+
+
+def material_predictions(index,stages,keys,limit=5120,area=None,*,future=1,states=1):
+    return [(h,j,struct.pack('<II6Q',13,0,p,0,0,v,0,0)+state)
+            for h,j,p,v,state in iter_material(index,stages,keys,limit,area,
+                                              future=future,states=states)]
+
+
+def offline_stream(index, stages, keys, budget=262144, area=None):
+    """Stream compact source tuples. No guessed recipe reaches Vulkan."""
+    if budget<=0:
+        return
+    front=set()
+    for row in iter_material(index,stages,keys,min(5120,budget),area):
+        front.add(row)
+        yield row
+    if len(front)>=budget:
+        return
+    sent=len(front)
+    for row in iter_material(index,stages,keys,budget,area,future=64,states=3,shared=True):
+        if row in front:
+            continue
+        yield row
+        sent+=1
+        if sent>=budget:
+            return
+
+
+def material_sources(index, stages, keys, known, area, budget=262144):
+    # Fold the offline proposal stream into source priorities. Keep the
+    # strongest evidence per vertex/fragment and discount repeated variants.
+    ranks={}
+    mass=Counter()
+    count=0
+    for count,(h,j,p,v,state) in enumerate(offline_stream(index,stages,keys,budget,area),1):
+        confidence=index.support(h,j,p,v,state) if index.support else 0
+        for seed in (j,h):
+            if seed not in known:
+                ranks.setdefault(seed,count)
+                mass[seed]+=(1+confidence)/(1024+count)
+    return sorted(ranks,key=lambda seed:(-(1/(512+ranks[seed])+mass[seed]*0.125),seed)),count
+
+
 def reserve(index,stages,keys,slots=1024,region=''):
     # Fuse membership and pass evidence. Keep the original byte and slot limits.
     known={h:r[56] for h,r in stages.values()}
@@ -302,9 +598,15 @@ def reserve(index,stages,keys,slots=1024,region=''):
     if slots<=0:return {}
     base=index.regional(known,4096)
     proposals=predict(index,stages,keys,4096,area=index.areas.get(region.lower()))
+    linked,attempts=material_sources(index,stages,keys,known,index.areas.get(region.lower()))
     rank=dict.fromkeys(h for h,j,b in proposals)
+    # Include missing vertices as well as fragments. Keep the previous regional
+    # fallback for incomplete files and effects outside MAT groups.
+    if attempts:
+        import sys
+        print('GOW190 offline hypotheses',attempts,'source candidates',len(linked),file=sys.stderr)
     weight=Counter()
-    for table,w in ((base,1.0),(rank,1.0)):
+    for table,w in ((base,1.0),(rank,1.0),(linked,2.0)):
         for i,h in enumerate(table):weight[h]+=w/(500+i)
     result={}
     remaining=8<<20
@@ -317,13 +619,19 @@ def reserve(index,stages,keys,slots=1024,region=''):
     return result
 
 
-def prepare(source,stamps,folder,stages,keys,region=''):
+def prepare(source,stamps,folder,stages,keys,region='',reference=None):
     """Cache only selected source IDs. Never load Python from the game directory."""
     import json,hashlib
     from gow175_model import SHA256
     from gow_r73 import atomic
     from pipelines174 import check_cancel
-    token=hashlib.sha256(json.dumps([187,stamps,SHA256,region]).encode()).hexdigest()
+    from gow190 import reference_rows,support
+    resources=list(reference_rows(reference,stages))
+    ident=hashlib.sha256()
+    for i,c,t in resources:
+        ident.update(struct.pack('<Q3B',i,*c))
+        ident.update(t)
+    token=hashlib.sha256(json.dumps([190,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
     path=folder/'selected187'
     known={h for h,r in stages.values()}
     check_cancel()
@@ -337,8 +645,11 @@ def prepare(source,stamps,folder,stages,keys,region=''):
         except (TypeError,ValueError):
             pass
     index=Catalog()
+    index.profiling=bool(resources)
     for i,(name,size,mtime) in enumerate(stamps):
         index.scan(source/name,i)
+    if resources:
+        index.support=support(index,stages,resources)
     extra=reserve(index,stages,keys,region=region)
     check_cancel()
     atomic(path,json.dumps([token,list(extra.items())]))
