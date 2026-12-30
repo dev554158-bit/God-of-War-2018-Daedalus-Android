@@ -1,0 +1,89 @@
+diff --git a/gpu/shadps4/shader_recompiler/recompiler.cpp b/gpu/shadps4/shader_recompiler/recompiler.cpp
+--- a/gpu/shadps4/shader_recompiler/recompiler.cpp
++++ b/gpu/shadps4/shader_recompiler/recompiler.cpp
+@@ -65,6 +65,12 @@
+         if(row==end) entries.swap(index);
+         std::fprintf(stderr,"GOW137 WAD ready=%zu\n",entries.size());
+     }
++    std::span<const u32> Code175(u64 hash) const {
++        const auto it=entries.find(hash);
++        if(it==entries.end()) return {};
++        const auto* row=it->second;
++        return {row+4,row[2]};
++    }
+     ~Catalog(){if(data!=MAP_FAILED)munmap(data,bytes);}
+     bool Read(u64 hash,std::span<const u32> code,std::vector<Gcn::GcnInst>& out) {
+         auto it=std::as_const(entries).find(hash);
+@@ -98,6 +104,10 @@
+     if (synchronous && !ready170.load(std::memory_order_acquire)) Prime170();
+     return ready170.load(std::memory_order_acquire);
+ }
++std::span<const u32> Code175(u64 hash) {
++    const auto* table=Current170();
++    return table ? table->Code175(hash) : std::span<const u32>{};
++}
+ bool Pending170() {
+     return !ready170.load(std::memory_order_acquire);
+ }
+diff --git a/gpu/shadps4/shader_recompiler/info.h b/gpu/shadps4/shader_recompiler/info.h
+--- a/gpu/shadps4/shader_recompiler/info.h
++++ b/gpu/shadps4/shader_recompiler/info.h
+@@ -240,7 +240,15 @@
+     }
+ 
+     void RefreshGowTable(const ImageResource& image);
++    std::span<const u32> replay175{};
++    bool invalid175{};
+     void RefreshFlatBuf() {
++        if (!replay175.empty()) {
++            invalid175 = replay175.size()!=srt_info.flattened_bufsize_dw;
++            flattened_ud_buf.assign(replay175.begin(),replay175.end());
++            if(invalid175) flattened_ud_buf.resize(65536);
++            return;
++        }
+         flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
+         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
+         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
+diff --git a/gpu/shadps4/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp b/gpu/shadps4/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
+--- a/gpu/shadps4/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
++++ b/gpu/shadps4/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
+@@ -350,6 +350,7 @@
+ 
+ namespace Shader {
+ void Info::RefreshGowTable(const ImageResource& image) {
++    if (!replay175.empty()) { invalid175=true; return; }
+ #ifndef ARCH_X86_64
+     const auto& t = image.table;
+     auto& flat = flattened_ud_buf;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -1,6 +1,9 @@
+ // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include "common/hash.h"
++#include "shader_recompiler/recompiler.h"
++#include "shader_recompiler/backend/spirv/emit_spirv.h"
+ #include "gow123_feedback.h"
+ #include "gow109_recipes.h"
+ #include "gow166_plan.h"
+@@ -53,7 +56,9 @@
+ 
+ #include "gow59_vertex.h"
+ 
++namespace Shader::Wad137 { std::span<const u32> Code175(u64 hash); }
+ namespace Vulkan {
++#include "gow175_offline.inc"
+ 
+ namespace PipelineBinaryCache {
+ bool ValidKey(const Key& key) {
+@@ -1042,6 +1047,8 @@
+         std::fprintf(stderr,"GOW137 cold host=%u guest=0\n",hostCount137);
+         return {hostCount137, hostCount137, true, true};
+     };
++    if (std::getenv("GOW175_MODEL") && !Storage::DataBase::Instance().IsOpened())
++        Learned175::Rebuild(profile,pools,progress);
+     const bool local166 = CheckCacheProfile();
+     if (!local166 && !missingProfile137) return {};
+     auto& store166 = Storage::DataBase::Instance();

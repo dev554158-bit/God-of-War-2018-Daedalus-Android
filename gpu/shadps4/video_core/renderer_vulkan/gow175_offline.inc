@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Included in namespace Vulkan. No input to this path comes from SAF archives.
+// All transient machine code and SPIR-V are generated on the user's device.
+namespace Learned175 {
+struct Stage {
+    u64 key, seed, code_digest, output_digest;
+    u32 permutation, words;
+};
+template<class T>
+bool Read(std::ifstream& in, T& data) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    return bool(in.read(reinterpret_cast<char*>(&data),sizeof(data)));
+}
+inline bool Publish(const std::filesystem::path& file,const void* data,size_t bytes) {
+    std::error_code ec;
+    if (std::filesystem::exists(file,ec) || ec) return false;
+    auto temp=file;
+    temp+=".new175";
+    std::ofstream out(temp,std::ios::binary|std::ios::trunc);
+    out.write(static_cast<const char*>(data),bytes);
+    out.close();
+    if (!out) return false;
+    std::filesystem::rename(temp,file,ec);
+    return !ec;
+}
+inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
+                    const std::function<void(u32,u32)>& progress) {
+    const auto* model=std::getenv("GOW175_MODEL");
+    const auto* root=std::getenv("GOW3_GPU_USER_DIR");
+    if (!model || !root || !std::getenv("GOW3_PRECOMPILE_ONLY") ||
+        !std::getenv("GOW137_WAD") || EmulatorSettings.IsPipelineCacheArchived() ||
+        EmulatorSettings.IsDumpShaders() || EmulatorSettings.IsPatchShaders() || Serialization::GowShaderVersion()!=142 ||
+        std::string(Common::ElfInfo::Instance().GameSerial())!="CUSA07408") return false;
+    const auto dest=std::filesystem::path(root)/"cache"/"CUSA07408";
+    std::error_code ec;
+    bool shell=false, has_profile=false;
+    if (std::filesystem::exists(dest,ec)) {
+        if (std::filesystem::is_symlink(dest,ec) || ec) return false;
+        for(std::filesystem::directory_iterator it(dest,ec),end; !ec && it!=end; it.increment(ec)) {
+            if(it->is_symlink(ec) || ec) return false;
+            shell=true;
+            if(it->path().filename()=="driver-v1" && it->is_directory(ec)) continue;
+            if(it->path().filename()!="profile.bin" || !it->is_regular_file(ec) ||
+               it->file_size(ec)!=sizeof(profile) || ec) return false;
+            Shader::Profile saved{};
+            std::ifstream previous(it->path(),std::ios::binary);
+            if(!Read(previous,saved) || saved!=profile) return false;
+            has_profile=true;
+        }
+    }
+    if (ec) return false;
+    std::ifstream in(model,std::ios::binary);
+    u32 magic{},stages{},keys{};
+    Shader::Profile src{};
+    if (!Read(in,magic)||magic!=175||!Read(in,stages)||!Read(in,keys)||
+        stages>4096||keys>4096||!Read(in,src)||sizeof(src)!=144||
+        sizeof(Shader::RuntimeInfo)!=280||sizeof(Shader::Backend::Bindings)!=12) return false;
+    src.gow_cache_identity=profile.gow_cache_identity;
+    if (src!=profile) {
+        std::fprintf(stderr,"GOW175 incompatible device profile\n");
+        return false;
+    }
+    auto scratch=dest;
+    scratch+=".rebuild175";
+    std::filesystem::remove_all(scratch,ec);
+    if (ec || !std::filesystem::create_directories(scratch,ec)) return false;
+    SCOPE_EXIT { std::filesystem::remove_all(scratch,ec); };
+    const auto* cancel=std::getenv("GOW111_CANCEL");
+    auto cancelled=[&]{return cancel && std::filesystem::exists(cancel,ec);};
+    std::unordered_map<u64,bool> ready;
+    u32 eligible=0,compiled=0,published=0;
+    for(u32 i=0;i<stages;++i) {
+        if(cancelled()) return false;
+        if(progress && i%16==0) progress(i,stages+keys);
+        Stage row{};
+        Shader::RuntimeInfo rt{};
+        Shader::Backend::Bindings start{};
+        if(!Read(in,row)||!Read(in,start)||!Read(in,rt)||row.words<16||row.words>65536||
+            row.permutation>65535||HashCombine(row.seed,u64(row.permutation))!=row.key) return false;
+        std::vector<u32> flat(row.words);
+        if(!in.read(reinterpret_cast<char*>(flat.data()),row.words*4))return false;
+        auto code=Shader::Wad137::Code175(row.seed);
+        if(code.empty() || XXH3_64bits(code.data(),code.size_bytes())!=row.code_digest)continue;
+        ++eligible;
+        if(rt.hw_stage==Shader::HwStage::Vertex && rt.hw.vs.motion_vectors)continue;
+        Shader::ShaderParams params{std::span<const u32,16>(flat.data(),16),code,row.seed};
+        Shader::Info info(rt.hw_stage,rt.sw_stage,params);
+        info.replay175=flat;
+        Shader::Gcn::FetchShaderSnapshot empty{};
+        empty.info=&info;
+        Shader::Gcn::ScopedFetchShaderSnapshot guard(empty);
+        auto binding=start;
+        const auto ir=Shader::TranslateProgram(code,pools,info,rt,profile);
+        if(info.translation_failed || info.has_fetch_shader || info.invalid175) continue;
+        auto spv=Shader::Backend::SPIRV::EmitSPIRV(profile,rt,ir,binding);
+        ++compiled;
+        if(spv.empty() || XXH3_64bits(spv.data(),spv.size()*4)!=row.output_digest)continue;
+        Shader::StageSpecialization spec(info,rt,profile,start);
+        Serialization::Archive ar;
+        Serialization::Writer meta{ar};
+        meta.Write(Serialization::ShaderMetaVersion);
+        meta.Write(Serialization::GowShaderVersion());
+        meta.Write(row.key);
+        meta.Write(size_t(row.permutation));
+        spec.Serialize(ar);
+        info.Serialize(ar);
+        auto bytes=ar.TakeOff();
+        if(!Publish(scratch/fmt::format("{:#018x}_{}.spv",row.seed,row.permutation),spv.data(),spv.size()*4)||
+           !Publish(scratch/fmt::format("{:#018x}.meta",row.key),bytes.data(),bytes.size()))return false;
+        ready[row.key]=true;
+    }
+    for(u32 i=0;i<keys;++i) {
+        if(cancelled()) return false;
+        u64 name{};
+        u32 len{};
+        if(!Read(in,name)||!Read(in,len)||(len!=16 && len!=1612))return false;
+        std::vector<u8> data(len);
+        if(!in.read(reinterpret_cast<char*>(data.data()),len))return false;
+        const bool compute=len==16;
+        bool ok=true;
+        for(unsigned j=0;j<(compute?1u:6u);++j) {
+            u64 id{};
+            std::memcpy(&id,data.data()+8+j*8,8);
+            if(id&&!ready.contains(id))ok=false;
+        }
+        if(!ok) continue;
+        if(!Publish(scratch/fmt::format("{}_{:#018x}.key",compute?'c':'g',name),
+                    data.data(),len))return false;
+        ++published;
+    }
+    std::fprintf(stderr,"GOW175 WAD=%u emitted=%u exact=%zu keys=%u/%u\n",
+                 eligible,compiled,ready.size(),published,keys);
+    if(!published||cancelled()||!Publish(scratch/"profile.bin",&profile,sizeof(profile)))return false;
+    if(shell) {
+        // Never replace an existing driver cache. Publish dependencies before any key.
+        for(bool keys_only : {false,true}) {
+            for(std::filesystem::directory_iterator it(scratch,ec),end; !ec && it!=end; it.increment(ec)) {
+                const auto& path=it->path();
+                if(keys_only!=(path.extension()==".key") ||
+                   (has_profile && path.filename()=="profile.bin")) continue;
+                std::filesystem::create_hard_link(path,dest/path.filename(),ec);
+                if(ec)return false;
+            }
+            if(ec)return false;
+        }
+        return true;
+    }
+    std::filesystem::rename(scratch,dest,ec);
+    return !ec;
+}
+} // namespace Learned175

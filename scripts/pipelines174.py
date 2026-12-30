@@ -276,6 +276,46 @@ def migrate(owner, target):
     return True
 
 
+def prepare175(root,title,version,wad):
+    if title!=TITLE or version not in ('01.35','1.35') or not wad.is_file():
+        return
+    if (root/'incoming174'/title/'selected').exists() or any(recipes(root,title).glob('*.key')):
+        return
+    import base64, zlib
+    from gow175_model import TABLE, SHA256
+    raw=zlib.decompress(base64.b64decode(TABLE,validate=True))
+    need(hashlib.sha256(raw).hexdigest()==SHA256,'learned state integrity')
+    magic,n,count=struct.unpack_from('<III',raw)
+    need(magic==175 and 0<n<=4096 and 0<count<=4096,'model')
+    known=set(catalog(wad))
+    offset=156
+    hit=set()
+    for _ in range(n):
+        key,seed,_,_,perm,words=struct.unpack_from('<QQQQII',raw,offset)
+        need(key==stage_id(seed,perm) and 16<=words<=65536,'stage')
+        if seed in known:
+            hit.add(key)
+        offset+=332+4*words
+    complete=0
+    for _ in range(count):
+        _,size=struct.unpack_from('<QI',raw,offset)
+        need(size in (16,1612),'key')
+        ids=set(struct.unpack_from('<Q' if size==16 else '<6Q',raw,offset+20))-{0}
+        if ids and ids<=hit:
+            complete+=1
+        offset+=12+size
+    need(offset==len(raw),'model extent')
+    if not complete:
+        return
+    path=wad.parent/('state175-'+SHA256)
+    if not path.is_file() or digest(path)!=SHA256:
+        with tempfile.NamedTemporaryFile(dir=wad.parent,delete=False) as f:
+            f.write(raw)
+        Path(f.name).replace(path)
+    print('GOW175 candidate keys',complete,file=sys.stderr)
+    return path
+
+
 def main(args):
     action = args[0]
     if action in ('import','export'):
@@ -294,6 +334,11 @@ def main(args):
         migrate(Path(cache)/'savedata'/'1',sfo.get('INSTALL_DIR_SAVEDATA') or title)
     need(title in SUPPORTED and version, 'game')
     root=Path(root)
+    if action=='train':
+        model=prepare175(root,title,version,Path(wad))
+        if model:
+            print(model)
+        return
     atomic(root/'last174', title+' '+version)
     if action=='game':
         return

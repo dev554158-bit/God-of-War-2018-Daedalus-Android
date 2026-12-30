@@ -99,7 +99,9 @@ def begin(home, legacy, action, title=TITLE):
     incoming = os.getenv('GOW174_INCOMING')
     if incoming and not any(donor.glob('*.key')):
         donor = Path(incoming)
-    if not any(donor.glob('*.key')):
+    cold175 = (not incoming and not prior and title == TITLE and
+               action == 'precompile' and os.getenv('GOW175_MODEL'))
+    if not any(donor.glob('*.key')) and not cold175:
         # Let the standard cache seed from compatible buckets or compile the
         # renderer's built-in pipelines without creating an empty generation.
         return None
@@ -119,7 +121,9 @@ def begin(home, legacy, action, title=TITLE):
         if digest(dst) != slot(prior, title)['sha']:
             raise ValueError('offline primary changed')
         atomic(dest/'seed137', 'verified')
-    if donor.is_dir():
+    if cold175:
+        atomic(dest/'cold175','pending')
+    if donor.is_dir() and not cold175:
         for src in donor.iterdir():
             if src.name != 'profile.bin' and src.suffix not in ('.meta','.spv','.key'):
                 continue

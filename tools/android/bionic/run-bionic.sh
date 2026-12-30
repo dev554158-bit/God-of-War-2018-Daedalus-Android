@@ -403,7 +403,7 @@ if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] &&
         fi
     fi
 fi
-unset GOW174_PLAN GOW174_WAD_PATH GOW174_INCOMING
+unset GOW175_MODEL GOW174_PLAN GOW174_WAD_PATH GOW174_INCOMING
 if [ "$action" = precompile ]; then
     export GOW174_WAD_PATH="$TMPDIR/wad174-$$"
     rm -f "$GOW174_WAD_PATH"
@@ -422,6 +422,14 @@ if [ "${level:-0}" = 0 ] && [ -f "$runtime/bin/gow-wad137" ]; then
         fi
     else
         echo 'GOW137 WAD preparation unavailable, using normal decoder' >&2
+    fi
+fi
+if [ "$action" = precompile ] && [ -n "${root106:-}" ] && [ -s "${GOW174_WAD_PATH:-}" ] &&
+   [ -f "$base/scripts/gow175_model.py" ] && [ -n "${GOW131_CACHE_ID:-}" ]; then
+    wad175=$(cat "$GOW174_WAD_PATH")
+    if model175=$("$python" "$base/scripts/pipelines174.py" train "$game" "$root106" "" "$wad175" "") &&
+       [ -s "$model175" ]; then
+        export GOW175_MODEL="$model175" GOW137_WAD="$wad175"
     fi
 fi
 echo 'GOW 2018 | Checking Vulkan'
@@ -582,6 +590,21 @@ while :; do
     "$@" "$out/boot-linked.bin" --content-profile "$out/content.bin" --patches "$out/patches.bin" \
  --app0 "$game" --user "$base/user" --timeout "${GOW3_TIMEOUT:-0}" || status=$?
     if [ "$status" -ne 86 ] && [ -n "${GOW174_PLAN:-}" ]; then rm -f "$GOW174_PLAN"; fi
+    # No compatible learned stages. Run the existing host-only path once,
+    # retaining the previous live cache. Never retry crashes, timeouts or cancellation.
+    if [ "$status" = 5 ] && [ "$action" = precompile ] && [ -n "$generation" ] &&
+       [ -f "$generation/cold175" ] && [ -f "$GOW3_PRECOMPILE_RESULT" ] &&
+       grep -qx 'status=empty-or-incompatible' "$GOW3_PRECOMPILE_RESULT" &&
+       [ ! -f "${GOW111_CANCEL:-}" ]; then
+        echo "GOW175 no compatible guest recipes, retaining standard offline preparation" >&2
+        unset GOW175_MODEL GOW123_ROOT GOW2018_IR3_83 GOW174_PLAN
+        export GOW3_GPU_USER_DIR="$root106/runtime" MESA_SHADER_CACHE_DIR="$root106/mesa"
+        export GOW60_DISABLE_PORTABLE=1 GOW61_DISABLE_SEARCH=1 GOW62_DISABLE_WORK=1
+        export GOW109_CACHE=1
+        generation=
+        rm -f "$GOW3_PRECOMPILE_RESULT"
+        continue
+    fi
     if [ "$status" = 0 ] && [ "$action" = precompile ] && [ -n "$generation" ]; then
         "$python" "$base/scripts/gow_r73.py" publish "$generation" || {
             code=$?
