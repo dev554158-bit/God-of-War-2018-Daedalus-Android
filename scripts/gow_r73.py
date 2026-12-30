@@ -155,6 +155,20 @@ def promote(dest, result):
             shutil.rmtree(p, ignore_errors=True)
 
 
+def starter170(folder, game, helper):
+    # This catalog is optional and private. The companion commits by rename.
+    # It cannot overwrite the manually prepared full catalog.
+    import subprocess
+    folder = folder / 'start170'
+    folder.mkdir(exist_ok=True)
+    target = folder / 'starter'
+    if not target.exists():
+        subprocess.Popen([helper, game, str(target), '--starter'],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
+    return target
+
+
 def main():
     if sys.argv[1] == 'wad137':
         import subprocess, fcntl
@@ -193,6 +207,8 @@ def main():
                 print(n)
             elif data.is_file() and manifest.is_file() and data.stat().st_size<=192<<20 and digest(data)==manifest.read_text():
                 print(data)
+            elif action=='game' and os.getenv('GOW170_STARTER')=='1':
+                print(starter170(folder, game, helper))
         return
     if sys.argv[1] == 'publish':
         promote(Path(sys.argv[2]), Path(os.environ['GOW3_PRECOMPILE_RESULT']))

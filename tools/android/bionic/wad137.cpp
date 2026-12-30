@@ -9,6 +9,9 @@
 #include <string>
 #include <cctype>
 #include <unistd.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <stdexcept>
 #include <type_traits>
 using namespace Shader::Gcn;
@@ -63,7 +66,19 @@ static fs::path child(fs::path root,const char* name) {
     throw 1;
 }
 int main(int argc,char** argv) try {
-    if(argc!=3) return 1;
+    const bool starter=argc==4 && !strcmp(argv[3],"--starter");
+    if(!starter && argc!=3) return 1;
+    if(starter) {
+        // Short first-run pass, no queue of whole-game reads during play.
+        const int lockfd=open((string(argv[2])+".lock").c_str(),O_CREAT|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);
+        if(lockfd<0 || flock(lockfd,LOCK_EX|LOCK_NB) || access(argv[2],F_OK)==0) return 0;
+        setpriority(PRIO_PROCESS,0,12);
+        ifstream mem("/proc/meminfo");
+        string line;
+        unsigned long long avail=0;
+        while(getline(mem,line)) if(sscanf(line.c_str(),"MemAvailable: %llu kB",&avail)==1) break;
+        if(avail<1536ull*1024) return 0;
+    }
     const auto dir=child(child(child(argv[1],"exec"),"wad"),"orbis_le");
     vector<fs::path> files;
     for(auto& e:fs::directory_iterator(dir))
@@ -76,10 +91,14 @@ int main(int argc,char** argv) try {
     vector<char> buf(step+overlap);
     unsigned scanned=0;
     for(auto& f:files) {
+        if(starter && lower(f)!="r_perm.wad" && lower(f)!="r_system.wad") continue;
         ifstream in(f,ios::binary);
         if(!in) continue;
         size_t keep=0;
+        unsigned blocks=0;
         for(;;){
+            if(starter && (blocks++>=8 || count137>=4096 || rows.size()>2000000 ||
+                           dictionary.size()>64000)) break;
             in.read(buf.data()+keep,buf.size()-keep);
             size_t got=keep+in.gcount(), end=got==buf.size()?step:got;
             auto p=buf.data();
@@ -88,6 +107,7 @@ int main(int argc,char** argv) try {
                 if(!p) break;
                 if(got-(p-buf.data())>=4 && word(p)==0xbeeb03ff)
                     try{add(p,got-(p-buf.data()));}catch(int){}catch(const out_of_range&){}
+                if(starter && (count137>=4096 || rows.size()>2000000 || dictionary.size()>64000)) break;
                 ++p;
             }
             if(got<buf.size())break;

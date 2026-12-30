@@ -1,0 +1,912 @@
+diff --git a/gpu/shadps4/shader_recompiler/recompiler.cpp b/gpu/shadps4/shader_recompiler/recompiler.cpp
+index a7f85c6..55865e1 100644
+--- a/gpu/shadps4/shader_recompiler/recompiler.cpp
++++ b/gpu/shadps4/shader_recompiler/recompiler.cpp
+@@ -16,6 +16,8 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <atomic>
++#include <memory>
++#include <chrono>
+ #include <unordered_map>
+ #include <fcntl.h>
+ #include <utility>
+@@ -33,9 +35,8 @@ class Catalog {
+     std::unordered_map<u64,const u32*> entries;
+     std::atomic<unsigned> hits{};
+ public:
+-    Catalog() {
++    explicit Catalog(const char* path) {
+         static_assert(std::is_trivially_copyable_v<Gcn::GcnInst>);
+-        const char* path=std::getenv("GOW137_WAD");
+         if (!path || !*path) return;
+         int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+         if(fd<0)return;
+@@ -54,6 +55,7 @@ public:
+         auto* row=reinterpret_cast<const u32*>(dict+size_t(h[3])*h[1]);
+         const auto* end=row+h[4];
+         std::unordered_map<u64,const u32*> index;
++        index.reserve(h[2]);
+         for(u32 i=0;i<h[2];++i) {
+             if(end-row<4 || row[2]>65536 || !row[3] || row[3]>row[2] ||
+                end-row<4+row[2]+row[3])return;
+@@ -80,6 +82,25 @@ public:
+         return true;
+     }
+ };
++// A cold launch need not wait for the companion. Only a worker indexes
++// its atomic publication. Misses always use the normal decoder.
++static std::atomic<Catalog*> ready170{};
++void Prime170() {
++    if (ready170.load(std::memory_order_acquire)) return;
++    const auto* path=std::getenv("GOW137_WAD");
++    if (!path) path=std::getenv("GOW170_PENDING");
++    if (!path || access(path,R_OK)) return;
++    static Catalog table(path);
++    ready170.store(&table,std::memory_order_release);
++}
++static Catalog* Current170() {
++    static const bool synchronous=std::getenv("GOW137_WAD")!=nullptr;
++    if (synchronous && !ready170.load(std::memory_order_acquire)) Prime170();
++    return ready170.load(std::memory_order_acquire);
++}
++bool Pending170() {
++    return !ready170.load(std::memory_order_acquire);
++}
+ }
+ 
+ namespace Shader {
+@@ -143,8 +164,8 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
+ 
+     // Decode and save instructions
+     IR::Program program{info};
+-    static Wad137::Catalog catalog;
+-    if (!catalog.Read(info.pgm_hash,code,program.ins_list)) {
++    auto* catalog=Wad137::Current170();
++    if (!catalog || !catalog->Read(info.pgm_hash,code,program.ins_list)) {
+         program.ins_list.reserve(code.size());
+         while (!slice.atEnd()) {
+             program.ins_list.emplace_back(decoder.decodeInstruction(slice));
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+index 55190a2..bc53e3c 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow137_queue.h
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ #pragma once
+ #include <atomic>
++#include <algorithm>
++#include <iterator>
+ #include <chrono>
+ #include <condition_variable>
+ #include <cstdio>
+@@ -9,6 +11,8 @@
+ #include <functional>
+ #include <utility>
+ #include <mutex>
++#include <memory>
++namespace Gow170 { class VertexPool; }
+ #include <thread>
+ #include <vector>
+ #if defined(__ANDROID__)
+@@ -44,7 +48,14 @@ inline bool ReadRam169() {
+ class Queue {
+     std::mutex mutex;
+     std::condition_variable work, idle;
+-    std::deque<std::packaged_task<void()>> jobs;
++    struct Task170 {
++        std::packaged_task<void()> run;
++        const void* owner;
++        bool urgent{};
++        Task170(std::packaged_task<void()>&& fn, const void* id=nullptr)
++            : run(std::move(fn)),owner(id) {}
++    };
++    std::deque<Task170> jobs;
+     const unsigned limit;
+     const bool producer169, reuse169;
+     bool (*const room169)();
+@@ -100,9 +111,9 @@ class Queue {
+                 }
+             }
+             const bool extra=jobs.empty();
+-            auto& queue=extra ? variants : jobs;
+-            auto task=std::move(queue.front());
+-            queue.pop_front();
++            auto task=extra ? std::move(variants.front()) : std::move(jobs.front().run);
++            if (extra) variants.pop_front();
++            else jobs.pop_front();
+             if (extra) ++auxiliary;
+             if (++active>peak) peak=active;
+             if (room169 && active==3) ++assisted169;
+@@ -124,6 +135,7 @@ class Queue {
+         }
+     }
+ public:
++    std::shared_ptr<Gow170::VertexPool> vertices170;
+     size_t Workers() const { return workers.size(); }
+     // DrawPipe (A -> B) and the Vulkan recorder (B -> C) are independent.
+     // A can advance even if B must issue a direct Vulkan bind.
+@@ -159,7 +171,7 @@ public:
+         work.notify_all();
+         for (auto& w:workers) w.join();
+     }
+-    template<class F> std::shared_future<void> Submit(F&& fn) {
++    template<class F> std::shared_future<void> Submit(F&& fn, const void* owner=nullptr) {
+         std::packaged_task<void()> task(std::forward<F>(fn));
+         auto ready=task.get_future().share();
+         {
+@@ -167,7 +179,7 @@ public:
+             ++submitted;
+             updated.store(true,std::memory_order_release);
+             if (!workers.empty() && jobs.size()<limit && !stop) {
+-                jobs.emplace_back(std::move(task));
++                jobs.emplace_back(std::move(task),owner);
+                 const unsigned depth=active-auxiliary+static_cast<unsigned>(jobs.size());
+                 if (depth>max_backlog) max_backlog=depth;
+                 work.notify_one();
+@@ -178,6 +190,47 @@ public:
+         task(); // Saturation or worker creation failure: preserve the current draw.
+         return ready;
+     }
++    // Give a required first bind precedence over previews, without
++    // creating a fifth compiler. Never overtake a forked dependency.
++    bool Promote170(const void* owner) {
++        std::lock_guard lock(mutex);
++        if (!owner) return false;
++        auto begin=jobs.begin();
++        while (begin!=jobs.end() && (!begin->owner || begin->urgent)) ++begin;
++        auto hit=std::find_if(begin,jobs.end(),[&](const auto& t){return t.owner==owner;});
++        if (hit==jobs.end()) return false;
++        hit->urgent=true;
++        std::rotate(begin,hit,std::next(hit));
++        work.notify_one();
++        return true;
++    }
++    bool Spare170() {
++        std::lock_guard lock(mutex);
++        return !stop && jobs.empty() && active+1<workers.size();
++    }
++    bool Memory170() const {
++        // Recheck outside the queue mutex. Cache on the worker, not the producer.
++        using Clock=std::chrono::steady_clock;
++        thread_local Clock::time_point next{};
++        thread_local bool ok{};
++        if (const auto now=Clock::now(); now>=next) {
++            ok=ReadRam169();
++            next=now+std::chrono::milliseconds(250);
++        }
++        return ok;
++    }
++    // Only a running primary can fork. Reserve an idle lane atomically.
++    // No nested forks, no waiting behind a primary and no extra threads.
++    template<class F> std::shared_future<void> Fork170(F&& fn) {
++        std::lock_guard lock(mutex);
++        if (stop || room169 || workers.size()<4 || !jobs.empty() ||
++            active>=workers.size() || !limit) return {};
++        std::packaged_task<void()> task(std::forward<F>(fn));
++        auto ticket=task.get_future().share();
++        jobs.emplace_front(std::move(task));
++        work.notify_one();
++        return ticket;
++    }
+     bool Outstanding168() {
+         std::lock_guard lock(mutex);
+         return !jobs.empty() || active>auxiliary;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow170_library.h b/gpu/shadps4/video_core/renderer_vulkan/gow170_library.h
+new file mode 100644
+index 0000000..dd37768
+--- /dev/null
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow170_library.h
+@@ -0,0 +1,202 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <atomic>
++#include <algorithm>
++#include <bit>
++#include <chrono>
++#include <cstdio>
++#include <future>
++#include <memory>
++#include <mutex>
++#include <array>
++#include <vector>
++#include <cstdint>
++#include <utility>
++
++// Four-part reuse inspired by ducvd89/Bloodborne-Android (vk_gpl.h).
++// No lookup by shader hash, no guest pointers retained, no on-disk key changes.
++namespace Gow170 {
++inline std::atomic<unsigned> allHits{}, vertexHits{}, splits{}, reused{}, failures{}, links{};
++struct Policy {
++    std::atomic<bool> vertexHeavy{}, disabled{}, restored{};
++    std::atomic<unsigned> slow{};
++    void Sample(long long vs, long long fs, long long link) {
++        // The calling lane is occupied until both parts finish. Prefer
++        // scheduling the shorter part on the borrowed lane next time.
++        if (vs>fs*2 || fs>vs*2) vertexHeavy.store(vs>fs);
++        if (link>=std::min(vs,fs) && slow.fetch_add(1)>=7) disabled=true;
++    }
++};
++inline Policy policy;
++// Use the non-throwing raw overload. Enhanced Vulkan-Hpp asserts on
++// driver rejection in debug builds before the caller can fall back.
++inline vk::UniquePipeline CreatePart(vk::Device device, vk::PipelineCache pc,
++                                     const vk::GraphicsPipelineCreateInfo& info) {
++    vk::Pipeline handle{};
++    const auto result=device.createGraphicsPipelines(pc,1,&info,nullptr,&handle);
++    if (result!=vk::Result::eSuccess) return {};
++    using Destroy=vk::UniqueHandleTraits<vk::Pipeline,VULKAN_HPP_DEFAULT_DISPATCHER_TYPE>::deleter;
++    return vk::UniquePipeline(handle,Destroy(device));
++}
++// One device and shader-module lifetime. Only dynamic vertex input, fixed
++// entry point, no specialization, constant push range, full descriptor layout.
++// The remaining dynamic declarations and enabled extensions are device-wide.
++struct VertexKey {
++    vk::ShaderModule module{};
++    std::vector<uint32_t> state;
++    bool operator==(const VertexKey&) const = default;
++};
++class PartPool {
++    struct Entry {
++        VertexKey key;
++        vk::UniquePipeline lib;
++    };
++    std::array<std::shared_ptr<Entry>,16> slots{};
++    std::mutex mutex;
++    unsigned next{};
++public:
++    std::shared_ptr<vk::UniquePipeline> Find(const VertexKey& key) {
++        std::lock_guard lock(mutex);
++        for (auto& e:slots)
++            if (e && e->key==key) return {e,&e->lib};
++        return {};
++    }
++    void Insert(VertexKey key,vk::UniquePipeline lib) {
++        auto item=std::make_shared<Entry>(Entry{std::move(key),std::move(lib)});
++        std::lock_guard lock(mutex);
++        for (auto& e:slots) if (e && e->key==item->key) return;
++        slots[next++%slots.size()].swap(item);
++    }
++    void Clear() {
++        decltype(slots) old{};
++        std::lock_guard lock(mutex);
++        old.swap(slots);
++    }
++};
++class VertexPool {
++public:
++    std::array<PartPool,4> parts;
++    void Clear() { for (auto& part:parts) part.Clear(); }
++};
++struct Fragment { VertexKey vertex; };
++inline void Report() {
++    const auto attempts=splits.exchange(0), hits=reused.exchange(0);
++    const auto errors=failures.exchange(0), built=links.exchange(0);
++    if (attempts || hits || errors || built)
++        std::fprintf(stderr,"GOW170 split=%u fragmentReuse=%u vertexReuse=%u linked=%u fallback=%u fullHits=%u\n",
++                     attempts,hits,vertexHits.exchange(0),built,errors,allHits.exchange(0));
++}
++
++// Dynamic vertex input and fixed shader entry points only. Layout equality
++// includes every binding. No pointers, guest hashes or driver blobs in keys.
++template<class Queue, class Create>
++vk::UniquePipeline Link(const vk::GraphicsPipelineCreateInfo& full, Queue& q,
++                        Fragment& cache, bool alternate, Create&& create) {
++    using F=vk::GraphicsPipelineLibraryFlagBitsEXT;
++    if (policy.disabled || !q.vertices170 || cache.vertex.state.size()<8 ||
++        !full.pStages || full.stageCount!=2 || full.pStages[0].stage!=vk::ShaderStageFlagBits::eVertex ||
++        full.pStages[1].stage!=vk::ShaderStageFlagBits::eFragment ||
++        full.pStages[0].pSpecializationInfo || full.pStages[1].pSpecializationInfo ||
++        full.flags || full.renderPass || !full.pNext || full.pVertexInputState ||
++        !full.pInputAssemblyState || !full.pMultisampleState || !full.pColorBlendState) return {};
++    const auto* rendering=static_cast<const vk::PipelineRenderingCreateInfo*>(full.pNext);
++    const auto& ms=*full.pMultisampleState;
++    const auto& cb=*full.pColorBlendState;
++    if (rendering->sType!=vk::StructureType::ePipelineRenderingCreateInfo ||
++        rendering->pNext || rendering->viewMask || ms.pNext || ms.pSampleMask || cb.pNext ||
++        cb.attachmentCount!=rendering->colorAttachmentCount) return {};
++    std::array<VertexKey,4> keys{};
++    keys[0].state={uint32_t(full.pInputAssemblyState->topology)};
++    keys[1]=cache.vertex;
++    keys[1].module=full.pStages[0].module;
++    keys[2].module=full.pStages[1].module;
++    // Push mode followed by descriptor signatures, without raster state.
++    const auto& layout=keys[1].state;
++    keys[2].state.push_back(layout.front());
++    keys[2].state.insert(keys[2].state.end(),layout.begin()+8,layout.end());
++    for (unsigned i:{2u,3u}) {
++        auto& state=keys[i].state;
++        state.insert(state.end(),{uint32_t(ms.rasterizationSamples),ms.sampleShadingEnable,
++            std::bit_cast<uint32_t>(ms.minSampleShading),ms.alphaToCoverageEnable,ms.alphaToOneEnable});
++    }
++    auto& out=keys[3].state;
++    out.insert(out.end(),{cb.logicOpEnable,uint32_t(cb.logicOp),cb.attachmentCount,
++        uint32_t(rendering->depthAttachmentFormat),uint32_t(rendering->stencilAttachmentFormat)});
++    for (unsigned i=0; i<cb.attachmentCount; ++i) {
++        const auto& a=cb.pAttachments[i];
++        out.insert(out.end(),{uint32_t(rendering->pColorAttachmentFormats[i]),a.blendEnable,
++            uint32_t(a.srcColorBlendFactor),uint32_t(a.dstColorBlendFactor),uint32_t(a.colorBlendOp),
++            uint32_t(a.srcAlphaBlendFactor),uint32_t(a.dstAlphaBlendFactor),uint32_t(a.alphaBlendOp),
++            uint32_t(a.colorWriteMask)});
++    }
++    auto& pool=q.vertices170->parts;
++    std::array<std::shared_ptr<vk::UniquePipeline>,4> found{};
++    std::array<vk::UniquePipeline,4> fresh{};
++    for (unsigned i=0;i<4;++i)
++        if (i!=1 || !alternate) found[i]=pool[i].Find(keys[i]);
++    if (alternate && !found[2]) return {};
++    const vk::PipelineRenderingCreateInfo mask{};
++    const vk::GraphicsPipelineLibraryCreateInfoEXT ext[]={
++        {.flags=F::eVertexInputInterface},
++        {.pNext=&mask,.flags=F::ePreRasterizationShaders},
++        {.pNext=&mask,.flags=F::eFragmentShader},
++        {.pNext=rendering,.flags=F::eFragmentOutputInterface}};
++    vk::GraphicsPipelineCreateInfo ci[4]{
++        {.pInputAssemblyState=full.pInputAssemblyState},
++        {.stageCount=1,.pStages=full.pStages,.pViewportState=full.pViewportState,
++         .pRasterizationState=full.pRasterizationState,.layout=full.layout},
++        {.stageCount=1,.pStages=full.pStages+1,.pMultisampleState=&ms,
++         .pDepthStencilState=full.pDepthStencilState,.layout=full.layout},
++        {.pMultisampleState=&ms,.pColorBlendState=&cb}};
++    for (unsigned i=0;i<4;++i) {
++        ci[i].pNext=ext+i;
++        ci[i].flags=vk::PipelineCreateFlagBits::eLibraryKHR;
++        ci[i].pDynamicState=full.pDynamicState;
++    }
++    using Clock=std::chrono::steady_clock;
++    long long vt{},ft{};
++    const bool both=!found[1] && !found[2];
++    auto run=[&](bool vertex) {
++        const auto start=Clock::now();
++        const unsigned idx=vertex?1:2;
++        if (!found[idx]) fresh[idx]=create(ci[idx]);
++        (vertex ? vt : ft)=(Clock::now()-start).count();
++    };
++    if (both) {
++        const bool heavy=policy.vertexHeavy.load();
++        auto other=q.Fork170([&]{run(!heavy);});
++        if (!other.valid()) return {};
++        ++splits;
++        struct Join {
++            std::shared_future<void>& job;
++            ~Join(){ job.wait(); }
++        } join{other};
++        run(heavy);
++        other.get();
++    } else {
++        run(true);
++        run(false);
++    }
++    const auto start=Clock::now();
++    for (unsigned i:{0u,3u}) if (!found[i]) fresh[i]=create(ci[i]);
++    vk::Pipeline parts[4]{};
++    for (unsigned i=0;i<4;++i) {
++        parts[i]=found[i]? **found[i] : *fresh[i];
++        if (!parts[i]) { ++failures; policy.disabled=true; return {}; }
++    }
++    const vk::PipelineLibraryCreateInfoKHR libraries{.libraryCount=4,.pLibraries=parts};
++    const vk::GraphicsPipelineCreateInfo finalInfo{.pNext=&libraries,.layout=full.layout};
++    auto result=create(finalInfo);
++    if (!result) { ++failures; policy.disabled=true; return {}; }
++    if (both) policy.Sample(vt,ft,(Clock::now()-start).count());
++    if (found[1]) ++vertexHits;
++    if (found[2]) ++reused;
++    if (found[0] && found[1] && found[2] && found[3]) ++allHits;
++    // A single-instance VS has a temporary module. Never cache its handle.
++    for (unsigned i=0;i<4;++i)
++        if (!found[i] && !(alternate && i==1))
++            pool[i].Insert(std::move(keys[i]),std::move(fresh[i]));
++    ++links;
++    return result;
++}
++}
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow170_recent.h b/gpu/shadps4/video_core/renderer_vulkan/gow170_recent.h
+new file mode 100644
+index 0000000..75e3061
+--- /dev/null
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow170_recent.h
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
++#include <unordered_set>
++#include <vector>
++
++// Like Bloodborne-Android StartWarmJobs: record actual uses, never predictions.
++// Hashes are scheduling hints only. Neither shader nor pipeline lookup uses them.
++namespace Gow170 {
++class Recent {
++    std::filesystem::path file;
++    std::unordered_set<std::uint64_t> previous;
++    std::vector<std::uint64_t> current;
++public:
++    void Open(const std::filesystem::path& runtime,const std::string& title) {
++        if (title!="CUSA07408" && title!="CUSA07410" &&
++            title!="CUSA07411" && title!="CUSA07412") return;
++        file=runtime/(title+".recent170");
++        std::ifstream in(file,std::ios::binary);
++        std::uint64_t h;
++        for (unsigned n=0; n<=4096 && in.read(reinterpret_cast<char*>(&h),sizeof(h)); ++n)
++            previous.insert(h);
++        if (!in.eof() || in.gcount()!=0) previous.clear();
++    }
++    bool Later(std::uint64_t h) const {
++        return !previous.empty() && !previous.contains(h);
++    }
++    bool Recording() const { return !file.empty() && current.size()<4096; }
++    void Used(std::uint64_t h) { if (Recording()) current.push_back(h); }
++    void Save() {
++        if (file.empty() || current.empty()) return;
++        auto tmp=file;
++        tmp+=".tmp";
++        std::ofstream out(tmp,std::ios::binary|std::ios::trunc);
++        out.write(reinterpret_cast<const char*>(current.data()),current.size()*sizeof(current[0]));
++        out.close();
++        std::error_code ec;
++        if (out) std::filesystem::rename(tmp,file,ec);
++        if (!out || ec) std::filesystem::remove(tmp,ec);
++        file.clear();
++    }
++};
++}
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+index 406816b..778b980 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp
+@@ -178,7 +178,8 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
+                 std::chrono::steady_clock::now()-start).count(),std::memory_order_relaxed);
+         }
+         signal.set_value(*pipeline);
+-    });
++    },this);
++    promote170=ordered;
+     pending137.store(true,std::memory_order_release);
+ }
+ 
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
+index a9168da..f9eda03 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.h
+@@ -54,6 +54,9 @@ public:
+                     Gow137::Queue* ordered = nullptr, std::atomic<u64>* dirty = nullptr);
+     using Ticket = std::shared_future<vk::Pipeline>;
+     Ticket Pending167(bool deferred) const {
++        if (pending137.load(std::memory_order_acquire) && promote170 &&
++            driver137.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
++            promote170->Promote170(this);
+         if (deferred && pending137.load(std::memory_order_acquire) && ticket167.valid() &&
+             ticket167.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+             return ticket167;
+@@ -65,6 +68,7 @@ public:
+     vk::Pipeline Recovery159() const { return *recovery159; }
+ 
+ private:
++    Gow137::Queue* promote170{};
+     Ticket ticket167;
+     bool spatial111{};
+     std::shared_ptr<Gow159::Boot> startup159;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+index 9528cab..a8682dc 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include "gow59_vertex.h"
+ #include "gow116_pair.h"
++#include "gow170_library.h"
+ 
+ namespace Vulkan {
+ 
+@@ -78,7 +79,9 @@ GraphicsPipeline::GraphicsPipeline(
+         }
+     }
+     uniform_buffer_masks = sdata.uniform_buffer_masks;
+-    BuildDescSetLayout();
++    std::vector<u32> signature170;
++    BuildDescSetLayout(queue137 && queue137->vertices170 && !preloading ?
++                       &signature170 : nullptr);
+     const auto debug_str = GetDebugString();
+ 
+     const vk::PushConstantRange push_constants = {
+@@ -206,7 +209,13 @@ GraphicsPipeline::GraphicsPipeline(
+ 
+     // Stage A has finished reading mutable guest data. Rebuild all Vulkan pointer
+     // chains inside the job, using only owned values and cache-lifetime handles.
++    // Limit extra driver objects to larger profiles and plain VS+PS pairs.
++    auto part170 = queue137 && queue137->vertices170 && instance.Libraries170() &&
++        !preloading && shader_stages.size()==2 && vs_hash && ps_hash &&
++        !instance.IsMixedDepthSamplesSupported() ? std::make_shared<Gow170::Fragment>() : nullptr;
++    if (part170) part170->vertex.state=std::move(signature170);
+     auto create137 = [this, &instance, started, device, debug_str, preloading, pipeline_cache,
++                      part170, queue137,
+                       ps_hash, vs_hash, is_rect_list, is_quad_list]
+                      (const SerializationSupport& sdata, auto& shader_stages, bool deferred137,
+                       bool variant_only, bool* fork_variant) {
+@@ -546,6 +555,25 @@ GraphicsPipeline::GraphicsPipeline(
+         const bool pair59 = !needs_square_pass && !shader_stages.empty() &&
+             shader_stages.front().stage == vk::ShaderStageFlagBits::eVertex &&
+             Gow59V::pipeline89(vs_hash,ps_hash,key.num_color_attachments);
++        const auto try170=[&](const vk::GraphicsPipelineCreateInfo& ci,bool alternate) {
++            if (!part170 || Gow170::policy.disabled || !deferred137 || needs_square_pass || coarse ||
++                (!alternate && !fork_variant)) return vk::UniquePipeline{};
++            if (!alternate && !queue137->Memory170()) {
++                if (queue137->vertices170) queue137->vertices170->Clear();
++                return vk::UniquePipeline{};
++            }
++            // Preserve native warm hits, including those of pre-library builds.
++            if (!alternate && Gow170::policy.restored) {
++                if (!instance.CanSkipOptionalCompile111()) return vk::UniquePipeline{};
++                auto probe=ci;
++                probe.flags |= vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT;
++                if (auto hit=Gow170::CreatePart(device,pipeline_cache,probe)) return hit;
++            }
++            return Gow170::Link(ci,*queue137,*part170,alternate,
++                [&](const vk::GraphicsPipelineCreateInfo& subset) {
++                    return Gow170::CreatePart(device,pipeline_cache,subset);
++                });
++        };
+         const auto alternate59 = [&] {
+             auto words = Gow59V::lookup(device, shader_stages.front().module, vs_hash);
+             if (!ps_hash && !key.num_color_attachments && shader_stages.size()==1)
+@@ -558,6 +586,10 @@ GraphicsPipeline::GraphicsPipeline(
+             stages59.front().module = *module.value;
+             auto info59 = pipeline_info;
+             info59.pStages = stages59.data();
++            if (auto linked=try170(info59,true)) {
++                single59=std::move(linked);
++                return;
++            }
+             auto alt = device.createGraphicsPipelineUnique(pipeline_cache,info59);
+             if (alt.result == vk::Result::eSuccess) single59 = std::move(alt.value);
+         };
+@@ -565,6 +597,14 @@ GraphicsPipeline::GraphicsPipeline(
+             if (pair59) alternate59();
+             return;
+         }
++        if (auto linked=try170(pipeline_info,false)) {
++            pipeline=std::move(linked);
++            if (pair59) *fork_variant=true;
++            SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
++            g_gow3_pipeline_total_ns += NsSince(started);
++            ++g_gow3_pipelines_built;
++            return;
++        }
+         const bool overlap59 = !deferred137 && pair59 && !preloading && std::getenv("GOW2018_REQUIRE_PIPELINES") &&
+             !std::getenv("GOW116_SERIAL") && !instance.GetPipelineBinaryGlobalKey().keySize;
+         auto [pipeline_result, pipe] = Gow116::paired(overlap59, [&] {
+@@ -658,7 +698,8 @@ GraphicsPipeline::GraphicsPipeline(
+         }
+         const auto us=elapsed165/1000;
+         if (us>=2000) std::fprintf(stderr,"GOW137 driver us=%llu\n",(unsigned long long)us);
+-    });
++    },this);
++    promote170=queue137;
+     pending137.store(true,std::memory_order_release);
+ }
+ 
+@@ -719,7 +760,7 @@ template void GraphicsPipeline::GetVertexInputs(
+     VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
+     VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
+ 
+-void GraphicsPipeline::BuildDescSetLayout() {
++void GraphicsPipeline::BuildDescSetLayout(std::vector<u32>* signature) {
+     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
+     u32 binding{};
+ 
+@@ -760,6 +801,17 @@ void GraphicsPipeline::BuildDescSetLayout() {
+         }
+     }
+     uses_push_descriptors = binding < instance.MaxPushDescriptors();
++    if (signature && bindings.size()<=128) {
++        signature->reserve(8+4*bindings.size());
++        signature->insert(signature->end(),{u32(uses_push_descriptors),u32(key.prim_type),
++            u32(key.patch_control_points),u32(key.depth_clamp_enable),u32(key.depth_clip_enable),
++            u32(key.polygon_mode),u32(key.provoking_vtx_last),u32(key.clip_space)});
++        for (const auto& b:bindings) {
++            if (b.pImmutableSamplers) { signature->clear(); break; }
++            signature->insert(signature->end(),{b.binding,u32(b.descriptorType),
++                b.descriptorCount,u32(b.stageFlags)});
++        }
++    }
+     // Exact signature, not VkPipelineLayout handle identity. All graphics
+     // layouts here have one set and the same PushData range.
+     if (uses_push_descriptors && bindings.size() <= Desc61::MaxWrites) {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
+index e70d9f8..7ac5de7 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h
+@@ -118,11 +118,15 @@ public:
+ 
+     /// gow3: second draw squaring a self-scaled MIN/MAX blend, or null (vk_blend_rewrite.h).
+     using Ticket137 = std::shared_future<std::pair<vk::Pipeline,vk::Pipeline>>;
++    bool FirstUse170() const { return !std::exchange(used170,true); }
+     bool Ready168() const {
+         return !pending137.load(std::memory_order_acquire) ||
+             driver137.wait_for(std::chrono::seconds(0))==std::future_status::ready;
+     }
+     Ticket137 PendingBind137(bool deferred) const {
++        if (pending137.load(std::memory_order_acquire) && promote170 &&
++            driver137.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
++            promote170->Promote170(this);
+         if (deferred && pending137.load(std::memory_order_acquire) && ticket137.valid() &&
+             ticket137.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+             return ticket137;
+@@ -146,9 +150,11 @@ public:
+                          u32 step_rate_1) const;
+ 
+ private:
+-    void BuildDescSetLayout();
++    void BuildDescSetLayout(std::vector<u32>* signature);
+ 
+ private:
++    mutable bool used170{}; // Only the selection thread writes it.
++    Gow137::Queue* promote170{};
+     Ticket137 ticket137;
+     mutable Gow137::Demand167 variant167;
+     GraphicsPipelineKey key;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+index 0b6f80b..b47f25e 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+@@ -227,6 +227,7 @@ bool Instance::CreateDevice() {
+         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
+         vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR,
+         vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE,
++        vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT,
+         vk::PhysicalDevicePipelineBinaryFeaturesKHR,
+         vk::PhysicalDeviceMaintenance5FeaturesKHR,
+         vk::PhysicalDeviceConditionalRenderingFeaturesEXT>();
+@@ -235,6 +236,7 @@ bool Instance::CreateDevice() {
+     const vk::StructureChain properties_chain = physical_device.getProperties2<
+         vk::PhysicalDeviceProperties2, vk::PhysicalDeviceVulkan11Properties,
+         vk::PhysicalDeviceVulkan12Properties, vk::PhysicalDeviceVulkan13Properties,
++        vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT,
+         vk::PhysicalDevicePushDescriptorPropertiesKHR>();
+     vk11_props = properties_chain.get<vk::PhysicalDeviceVulkan11Properties>();
+     vk12_props = properties_chain.get<vk::PhysicalDeviceVulkan12Properties>();
+@@ -324,6 +326,17 @@ bool Instance::CreateDevice() {
+         feature_chain.get<vk::PhysicalDeviceMaintenance5FeaturesKHR>().maintenance5 &&
+         feature_chain.get<vk::PhysicalDevicePipelineBinaryFeaturesKHR>().pipelineBinaries &&
+         add_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
++    const auto& lib170=properties_chain.get<vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT>();
++    libraries170 = std::getenv("GOW168_STREAM") && !std::getenv("GOW170_NO_GPL") &&
++        !std::getenv("GOW170_DISABLE") &&
++        !std::getenv("GOW123_ROOT") && !gow_material_vrs &&
++        (!pipeline_binaries || !EmulatorSettingsImpl::Flag("GOW3_PIPELINE_BINARY_GLOBAL_KEY",true)) &&
++        feature_chain.get<vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>().graphicsPipelineLibrary &&
++        lib170.graphicsPipelineLibraryFastLinking &&
++        lib170.graphicsPipelineLibraryIndependentInterpolationDecoration &&
++        add_extension(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
++        add_extension(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
++    std::fprintf(stderr,"GOW170 fastLibraries=%d\n",int(libraries170));
+     maintenance_8 = add_extension(VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
+     attachment_feedback_loop = add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
+     if (attachment_feedback_loop) {
+@@ -644,6 +657,7 @@ bool Instance::CreateDevice() {
+         vk::PhysicalDeviceMaintenance5FeaturesKHR{
+             .maintenance5 = true,
+         },
++        vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT{.graphicsPipelineLibrary=true},
+         vk::PhysicalDevicePipelineBinaryFeaturesKHR{
+             .pipelineBinaries = true,
+         },
+@@ -728,6 +742,7 @@ bool Instance::CreateDevice() {
+     if (!maintenance_5) {
+         device_chain.unlink<vk::PhysicalDeviceMaintenance5FeaturesKHR>();
+     }
++    if (!libraries170) device_chain.unlink<vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>();
+     if (!pipeline_binaries) {
+         device_chain.unlink<vk::PhysicalDevicePipelineBinaryFeaturesKHR>();
+     }
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
+index 7e4d68d..f44338e 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
+@@ -71,6 +71,7 @@ public:
+     }
+ 
+     /// Returns the Vulkan device
++    bool Libraries170() const { return libraries170 && !pipeline_binary_global_key.keySize; }
+     bool GowMaterialVrs() const { return gow_material_vrs; }
+ 
+     vk::Device GetDevice() const {
+@@ -611,6 +612,7 @@ private:
+     bool workgroup_memory_explicit_layout{};
+     bool maintenance_5{};
+     bool pipeline_binaries{};
++    bool libraries170{};
+     vk::PipelineBinaryKeyKHR pipeline_binary_global_key{};
+     bool maintenance_8{};
+     bool attachment_feedback_loop{};
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 877f9ee..78a5b4a 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -50,6 +50,9 @@ extern "C" unsigned runtime_gow168_stream() __attribute__((weak));
+ #include "gow49_capture.h"
+ 
+ #include "gow59_vertex.h"
++#include "gow170_library.h"
++
++namespace Shader::Wad137 { void Prime170(); bool Pending170(); }
+ 
+ namespace Vulkan {
+ 
+@@ -643,6 +646,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
+     const bool restored = created_cache.result == vk::Result::eSuccess && !driver_data.empty();
+     if (created_cache.result != vk::Result::eSuccess && !driver_data.empty())
+         created_cache = instance.GetDevice().createPipelineCacheUnique({});
++    Gow170::policy.restored=restored;
+     auto [cache_result, cache] = std::move(created_cache);
+     if (Gow123::Restore()) {
+         Gow123::restored = restored;
+@@ -716,8 +720,18 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
+             stream && lanes==2 && std::thread::hardware_concurrency()>=8 &&
+             !std::getenv("GOW167_TWO") && !std::getenv("GOW169_NO_ASSIST") ?
+                 &Gow137::ReadRam169 : nullptr);
++        if (instance.Libraries170() && builds137->Workers()>=4 &&
++            instance.IsVertexInputDynamicState())
++            builds137->vertices170=std::make_shared<Gow170::VertexPool>();
+         stream168=stream && builds137->Workers() && !std::getenv("GOW168_NO_LEAD");
+         if (stream168) {
++            // No guest state. Index the private offline decode table during
++            // startup on the existing queue. The first read uses the same static.
++            if (std::getenv("GOW137_WAD") || std::getenv("GOW170_PENDING"))
++                builds137->Submit([]{ Shader::Wad137::Prime170(); });
++            if (const char* root=std::getenv("GOW3_GPU_USER_DIR");
++                root && !Gow123::Root() && !std::getenv("GOW170_DISABLE"))
++                recent170.Open(root,std::string(Common::ElfInfo::Instance().GameSerial()));
+             preview168=std::make_unique<Preview168>();
+             std::fprintf(stderr,"GOW168 stream enabled lanes=%zu binaries=%d\n",
+                          builds137->Workers(),int(instance.GetPipelineBinaryGlobalKey().keySize!=0));
+@@ -728,6 +742,8 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
+ }
+ 
+ PipelineCache::~PipelineCache() {
++    later170.clear();
++    recent170.Save();
+     if (builds137) builds137->Drain();
+     builds137.reset();
+     StopDriverCache();
+@@ -995,6 +1011,20 @@ void PipelineCache::SeedWorkerCaches() {
+ 
+ void PipelineCache::ReportBurst167() {
+     if (builds137) builds137->Report167();
++    if (stream168 && Shader::Wad137::Pending170()) {
++        static const bool pending=std::getenv("GOW170_PENDING")!=nullptr;
++        if (pending) {
++            using Clock170=std::chrono::steady_clock;
++            static thread_local Clock170::time_point next{};
++            static thread_local unsigned polls{};
++            if (const auto now=Clock170::now(); polls<120 && now>=next && builds137->Room168()) {
++                ++polls;
++                next=now+std::chrono::milliseconds(250);
++                builds137->Submit([]{ Shader::Wad137::Prime170(); });
++            }
++        }
++    }
++    if (stream168 && instance.Libraries170()) Gow170::Report();
+     if (stream168) {
+         window168.EndFrame();
+         preview168->Report(window168.epoch);
+@@ -1056,7 +1086,10 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
+ 
+ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
+                                                            const PreparedDraw* prepared, bool post) {
+-    return Select168(sel,params,prepared,false,post);
++    const auto* p=Select168(sel,params,prepared,false,post);
++    if (p && recent170.Recording() && p->FirstUse170())
++        recent170.Used(std::hash<GraphicsPipelineKey>{}(p->GetGraphicsKey()));
++    return p;
+ }
+ 
+ const GraphicsPipeline* PipelineCache::Select168(PipelineSelection& sel, DrawIndirectParams params,
+@@ -1260,9 +1293,12 @@ unsigned PipelineCache::Lead168(std::span<const u32> commands) {
+             ++p.stalled;
+             return false;
+         }
+-        // Stop as soon as the first real pipeline is ready. Do not hold
+-        // up a cache hit while translating the rest of a material batch.
+-        if (first && (first->Ready168() || steady_clock::now()-begin>=milliseconds(64))) {
++        // Never delay a leading cache hit. During a cold run the next
++        // issued draw may still be blocked. Cover that wait only within
++        // the original budget, packet boundaries and queue limits.
++        if (first && (steady_clock::now()-begin>=milliseconds(64) ||
++            (first->Ready168() && (!deferred || limit<8 || !p.pending ||
++              p.issued[p.pending-1]->Ready168())))) {
+             ++p.cutoff;
+             return false;
+         }
+@@ -1873,6 +1909,8 @@ std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule mo
+     PublishShaders(true);
+     PublishGraphics(true);
+     if (builds137) builds137->Drain();
++    later170.clear();
++    if (builds137 && builds137->vertices170) builds137->vertices170->Clear();
+     std::optional<vk::ShaderModule> new_module{};
+     for (const auto& [_, program] : program_cache) {
+         for (auto& m : program->modules) {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+index 8ff0039..f8890a0 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -4,6 +4,8 @@
+ #pragma once
+ 
+ #include "gow168_region.h"
++#include "gow170_recent.h"
++#include <deque>
+ #include <functional>
+ #include <unordered_map>
+ #include <shared_mutex>
+@@ -273,6 +275,8 @@ private:
+     };
+     std::array<std::unordered_map<u64,WarmStage116>,MaxShaderStages> warm_stages116;
+     size_t reused_stages116{};
++    Gow170::Recent recent170;
++    std::deque<std::function<void()>> later170;
+     WarmupPool* warmup_pool = nullptr;
+     std::mutex warmup_results_mutex;
+     std::vector<std::pair<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>>> warmup_graphics;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+index a9b6be4..6369238 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -835,6 +835,21 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
+             known.emplace(hash,WarmStage116{sel.infos[stage_idx],sel.modules[stage_idx],sel.fetch_shader});
+     }
+ 
++    // Keep shader metadata and permutation numbering synchronous. Defer only
++    // Vulkan creation, never a guest pointer read or a required draw.
++    if (stream168 && builds137 && later170.size()<1024 && sdata.tcs.empty() &&
++        sdata.tes.empty() && recent170.Later(std::hash<GraphicsPipelineKey>{}(sel.graphics_key))) {
++        later170.emplace_back([this,key=sel.graphics_key,infos=sel.infos,fetch=sel.fetch_shader,
++                               modules=sel.modules,data=std::move(sdata)]() mutable {
++            if (graphics_pipelines.contains(key)) return;
++            static const std::array<Shader::RuntimeInfo,MaxShaderStages> unused{};
++            auto pipe=std::make_unique<GraphicsPipeline>(instance,scheduler,desc_heap,profile,
++                key,*pipeline_cache,infos,unused,fetch,modules,data,true,builds137.get());
++            graphics_pipelines.try_emplace(key,std::move(pipe));
++        });
++        return true;
++    }
++
+     const auto [it, is_new] = graphics_pipelines.try_emplace(sel.graphics_key);
+     if (!is_new) return false;
+ 
+@@ -1135,6 +1150,11 @@ PipelineCache::WarmUpResult PipelineCache::WarmUp(
+         decltype(warmup_compute){}.swap(warmup_compute);
+         pool.reset();
+     }
++    if (!later170.empty()) {
++        num_pipelines-=static_cast<u32>(later170.size());
++        num_total_pipelines-=static_cast<u32>(later170.size());
++        std::fprintf(stderr,"GOW170 deferred warm=%zu\n",later170.size());
++    }
+     std::printf("Pipeline warm-up: %u of %u pipelines in %.2f s (%u threads)\n", num_pipelines,
+                 num_total_pipelines,
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
+@@ -1368,6 +1388,13 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
+ }
+ 
+ void PipelineCache::PumpWarmUp() {
++    // Bounded producer work. Demand can win by creating the key normally
++    // before this callback, or by promoting its pending Vulkan job.
++    if (!later170.empty() && builds137 && builds137->Spare170()) {
++        auto next=std::move(later170.front());
++        later170.pop_front();
++        next();
++    }
+     if (!background || background->finished) {
+         return;
+     }
+@@ -1521,6 +1548,7 @@ void PipelineCache::StopWarmUp() {
+ }
+ 
+ bool PipelineCache::Sync(bool persist_driver) {
++    if (persist_driver) recent170.Save();
+     if (builds137) builds137->Drain();
+     StopDriverCache();
+     StopWarmUp();

@@ -382,7 +382,13 @@ fi
 
 # Diagnose the effective (possibly overlaid) version before native preparation.
 "$python" "$base/scripts/gow2018.py" --check-version "$game" "$out"
-unset GOW137_WAD
+unset GOW137_WAD GOW170_STARTER GOW170_PENDING
+if [ "$action" = game ] && [ "${level:-0}" = 0 ] && [ "${GOW170_DISABLE:-0}" != 1 ]; then
+    case "$GOW138_RAM_PROFILE" in
+        12|16) export GOW170_STARTER=1 ;;
+        stock) if [ "${ram_kib:-0}" -gt 17825792 ]; then export GOW170_STARTER=1; fi ;;
+    esac
+fi
 wad_count=0
 if [ "${level:-0}" = 0 ] && [ -f "$runtime/bin/gow-wad137" ]; then
     chmod 700 "$runtime/bin/gow-wad137" || true
@@ -390,7 +396,10 @@ if [ "${level:-0}" = 0 ] && [ -f "$runtime/bin/gow-wad137" ]; then
         if [ "$action" = precompile ]; then
             wad_count=${wad:-0}
         elif [ -n "$wad" ]; then
-            export GOW137_WAD="$wad"
+            case "$wad" in
+                */starter) export GOW170_PENDING="$wad" ;;
+                *) export GOW137_WAD="$wad" ;;
+            esac
         fi
     else
         echo 'GOW137 WAD preparation unavailable, using normal decoder' >&2
