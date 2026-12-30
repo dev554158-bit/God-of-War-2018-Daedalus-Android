@@ -800,7 +800,10 @@ static ABI int32_t speech_status(uint32_t mode,int32_t *state) {
 static ABI int32_t keyboard_absent(void) { return (int32_t)0x80BC0023; }
 static ABI int32_t keyboard_closed(void) { return (int32_t)0x80BC0002; }
 static ABI int32_t open_id_unavailable(void) { return (int32_t)0x80020001; }
+#include "tlou2_services.inc"
 static const RuntimeExport exports[]={
+    {"sceDiscMapRequestToBlockRangeWithoutBitmap",disc_installed},
+    {"sceImeDialogGetPanelSizeExtended",ime_panel}, {"sceSystemServiceLoadExec",service_exec},
     {"sceVoiceSetMuteFlag",voice_mute}, {"sceVoiceSetMuteFlagAll",voice_all},
     {"sceVoiceGetMuteFlag",voice_muted}, {"sceVoiceSetVolume",voice_gain},
     {"sceVoiceGetVolume",voice_volume},

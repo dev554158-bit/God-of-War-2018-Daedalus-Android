@@ -118,7 +118,7 @@ if [ "$mode" = 720p ]; then
 else
     export GOW3_SCREEN_W=1920 GOW3_SCREEN_H=1080 GOW3_OUTPUT_RES=1920x1080
 fi
-echo "TLOU2 R10 profile=$title_profile mode=$mode fps=30 driver=$turnip memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1 readbacks=$GOW3_READBACKS fences=$TLOU2_GPU_FENCES srt=range"
+echo "TLOU2 R11 profile=$title_profile mode=$mode fps=30 driver=$turnip memory=$DAEDALUS_RETAIL_MEMORY tables=1 lights=1 readbacks=$GOW3_READBACKS fences=$TLOU2_GPU_FENCES srt=range"
 cd "$base"
 # Only retry an incompatible virtual address layout before starting guest code.
 attempt=1

@@ -144,7 +144,10 @@ static ABI int32_t rtc_rfc2822_local(char *out, const uint64_t *utc_tick) {
     return 0;
 }
 
+#include "tlou2_dates.inc"
 static const RuntimeExport exports[]={
+    {"sceRtcFormatRFC2822",rtc_mail}, {"sceRtcParseDateTime",rtc_parse},
+    {"sceRtcFormatRFC3339",rtc_iso}, {"sceRtcFormatRFC3339LocalTime",rtc_iso_local},
     {"sceRtcGetCurrentClockLocalTime",rtc_current_local}, {"sceRtcGetCurrentClock",rtc_current_clock},
     {"sceRtcGetCurrentTick",rtc_current_tick}, {"sceRtcGetCurrentNetworkTick",rtc_current_tick},
     {"sceRtcConvertUtcToLocalTime",rtc_utc_to_local}, {"sceRtcConvertLocalTimeToUtc",rtc_local_to_utc},

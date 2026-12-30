@@ -195,6 +195,10 @@ static const char *canonical_name(const char *name, char out[128]) {
     snprintf(out,128,"%.*s#libkernel",(int)(posix-name),name);
     return out;
 }
+static const struct { const char *nid, *symbol; } import_names[]={
+#include "import_names.inc"
+};
+#include "tlou2_modules.inc"
 uintptr_t runtime_resolve(const char *name, int is_data) {
     if (!(capabilities & 1)) return 0;
     char canonical[128];
@@ -207,6 +211,8 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
         if (!strcmp(name, "djxxOmW6-aw#libkernel")) return (uintptr_t)&progname;
         return 0;
     }
+    if (!strcmp(name,"wzvqT4UqKX8#libkernel")) return (uintptr_t)guest_module;
+    if (!strcmp(name,"LwG8g3niqwA#libkernel")) return (uintptr_t)guest_symbol;
     /* Exact imports; the suffix is the exporting library. */
     if (!strcmp(name, "bzQExy189ZI#libc")) return (uintptr_t)init_env;
     if (!strcmp(name, "8G2LB+A3rzg#libc")) return (uintptr_t)guest_atexit;
@@ -266,9 +272,7 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (file) return file;
     return gow3gpu_resolve(name);
 }
-static const struct { const char *nid, *symbol; } import_names[]={
-#include "import_names.inc"
-};
+
 /* Symbol name for a scoped NID, or NULL when this eboot/libc never imports it. */
 const char *runtime_symbol(const char *nid) {
     for (size_t i=0;i<sizeof(import_names)/sizeof(*import_names);++i)

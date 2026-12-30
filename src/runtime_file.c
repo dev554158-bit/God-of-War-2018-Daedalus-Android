@@ -574,7 +574,11 @@ static ABI int32_t fsst_hint(uint32_t files,uint32_t workers) {
     fprintf(stderr,"TLOU2 filesystem requested files=%u workers=%u (host managed)\n",files,workers);
     return 0;
 }
+#include "tlou2_file.inc"
 static const RuntimeExport exports[]={
+#ifndef _WIN32
+    {"sceKernelChmod",guest_chmod}, {"sceKernelUtimes",guest_utimes}, {"select",guest_select},
+#endif
     {"sceKernelGetdents",kernel_entries},
     {"sceKernelSync",file_sync_all},
     {"sceKernelSetFsstParam",fsst_hint},

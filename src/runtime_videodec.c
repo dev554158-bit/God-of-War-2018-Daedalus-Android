@@ -183,7 +183,10 @@ static ABI int32_t videodec_delete(Ctrl *ctrl) {
 #ifdef __ANDROID__
 #include "tlou2_images.inc"
 #endif
+#include "tlou2_jpeg.inc"
 static const RuntimeExport exports[]={
+    {"sceJpegEncQueryMemorySize",j_query}, {"sceJpegEncCreate",j_create},
+    {"sceJpegEncEncode",j_encode}, {"sceJpegEncDelete",j_delete},
     {"sceAudiodecInitLibrary",aac_init}, {"sceAudiodecTermLibrary",aac_term},
     {"sceAudiodecCreateDecoder",aac_create}, {"sceAudiodecDeleteDecoder",aac_delete},
     {"sceAudiodecDecode",aac_decode},
