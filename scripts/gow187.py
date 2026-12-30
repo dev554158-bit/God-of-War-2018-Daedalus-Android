@@ -519,7 +519,11 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
             pools[grouping]=(existing,votes.most_common(states),0.16 if choices else 0.65)
         existing,templates,prior=pools[grouping]
         # A single row per template, not per future permutation.
+        ps=stages.get(stage_id(h,0)) if shared else None
         for state,q in templates:
+            # RuntimeInfo carries the eight color buffers of a known PS.
+            if ps and ps[1][256:320]!=state[136:200]:
+                continue
             scale=q*weight
             if existing:
                 pending.append((-scale*existing[0][0],h,j,0,state,scale,grouping))
@@ -534,7 +538,14 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
         existing,_,prior=pools[grouping]
         if step<0:
             v=stage_id(j,perms[j]-step-1)
-            score=prior/(1-step) if -step<future and perms[j]-step<65536 else None
+            score=None
+            if -step<future and perms[j]-step<65536:
+                score=prior/(1-step)
+                if shared:
+                    # A heavily reused vertex program can acquire many bindings.
+                    # Prefer early slots for sparse programs without pruning later ones.
+                    width=2+perms[j]
+                    score*=width/(width-step)
             step-=1
         else:
             v=existing[step][1]
@@ -556,6 +567,44 @@ def material_predictions(index,stages,keys,limit=5120,area=None,*,future=1,state
                                               future=future,states=states)]
 
 
+def vertex_only(index,stages,keys,area=None):
+    """Stream passes with no fragment stage and a confirmed empty binding."""
+    from pipelines174 import check_cancel,stage_id
+    states=defaultdict(Counter)
+    assigned=set()
+    next_slot=Counter()
+    for seed,row in stages.values():
+        if row[56]==1:
+            next_slot[seed]=max(next_slot[seed],struct.unpack_from('<I',row,32)[0]+1)
+    for _,row in keys.values():
+        if len(row)!=1624:
+            continue
+        p,tc,te,v,g,c=struct.unpack_from('<6Q',row,20)
+        if p or tc or te or g or c or v not in stages:
+            continue
+        seed,r=stages[v]
+        if seed in index.info and r[56]==1 and r[40:52]==bytes(12):
+            states[index.info[seed][1]][row[68:]]+=1
+            assigned.add((v,row[68:]))
+    if not states:
+        return
+    groups={k:v.most_common(3) for k,v in states.items()}
+    for offset in range(4):
+        check_cancel()
+        for j,(kind,group,*_) in index.info.items():
+            if kind!=69 or group not in groups or j not in index.params:
+                continue
+            if area is not None and not (area & index.loc[j]):
+                continue
+            slot=next_slot[j]+offset
+            if slot>=65536:
+                continue
+            v=stage_id(j,slot)
+            for state,_ in groups[group]:
+                if (v,state) not in assigned:
+                    yield 0,j,0,v,state
+
+
 def offline_stream(index, stages, keys, budget=262144, area=None):
     """Stream compact source tuples. No guessed recipe reaches Vulkan."""
     if budget<=0:
@@ -567,13 +616,30 @@ def offline_stream(index, stages, keys, budget=262144, area=None):
     if len(front)>=budget:
         return
     sent=len(front)
+    # Interleave a bounded minority of vertex-only passes after the fixed prefix.
+    depth=vertex_only(index,stages,keys,area)
     for row in iter_material(index,stages,keys,budget,area,future=64,states=3,shared=True):
+        if depth is not None and (sent-len(front))%64==0:
+            extra=next(depth,None)
+            if extra is None:
+                depth=None
+            else:
+                yield extra
+                sent+=1
+                if sent>=budget:
+                    return
         if row in front:
             continue
         yield row
         sent+=1
         if sent>=budget:
             return
+    if depth is not None:
+        for extra in depth:
+            yield extra
+            sent+=1
+            if sent>=budget:
+                return
 
 
 def material_sources(index, stages, keys, known, area, budget=262144):
@@ -585,13 +651,13 @@ def material_sources(index, stages, keys, known, area, budget=262144):
     for count,(h,j,p,v,state) in enumerate(offline_stream(index,stages,keys,budget,area),1):
         confidence=index.support(h,j,p,v,state) if index.support else 0
         for seed in (j,h):
-            if seed not in known:
+            if seed and seed not in known:
                 ranks.setdefault(seed,count)
                 mass[seed]+=(1+confidence)/(1024+count)
     return sorted(ranks,key=lambda seed:(-(1/(512+ranks[seed])+mass[seed]*0.125),seed)),count
 
 
-def reserve(index,stages,keys,slots=1024,region=''):
+def reserve(index,stages,keys,slots=4096,region=''):
     # Fuse membership and pass evidence. Keep the original byte and slot limits.
     known={h:r[56] for h,r in stages.values()}
     slots=min(slots,4096-len(known))
@@ -604,7 +670,7 @@ def reserve(index,stages,keys,slots=1024,region=''):
     # fallback for incomplete files and effects outside MAT groups.
     if attempts:
         import sys
-        print('GOW190 offline hypotheses',attempts,'source candidates',len(linked),file=sys.stderr)
+        print('GOW191 offline hypotheses',attempts,'source candidates',len(linked),file=sys.stderr)
     weight=Counter()
     for table,w in ((base,1.0),(rank,1.0),(linked,2.0)):
         for i,h in enumerate(table):weight[h]+=w/(500+i)
@@ -631,14 +697,14 @@ def prepare(source,stamps,folder,stages,keys,region='',reference=None):
     for i,c,t in resources:
         ident.update(struct.pack('<Q3B',i,*c))
         ident.update(t)
-    token=hashlib.sha256(json.dumps([190,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
+    token=hashlib.sha256(json.dumps([191,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
     path=folder/'selected187'
     known={h for h,r in stages.values()}
     check_cancel()
-    if path.is_file() and path.stat().st_size<=65536:
+    if path.is_file() and path.stat().st_size<=131072:
         try:
             tag,rows=json.loads(path.read_text())
-            if tag==token and len(rows)<=min(1024,4096-len(known)) and all(
+            if tag==token and len(rows)<=4096-len(known) and all(
                 type(h) is int and 0<h<2**64 and h not in known and type(k) is int
                 and k in (65,69,81) for h,k in rows):
                 return dict(rows)

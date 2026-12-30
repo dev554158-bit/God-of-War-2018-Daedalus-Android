@@ -160,6 +160,51 @@ class Profiles:
         for _,slot,other in alternatives[:6]:
             yield compose(counts,mask,buf,b''.join(values[:slot]+[other]+values[slot+1:]),sam)
 
+    def joint_layouts(self,h,counts,base):
+        # Some vertex formats or paired texture views vary together. Only
+        # combine descriptors observed at the same slot, retaining the mask.
+        kind,group=self.index.info[h][:2]
+        b,i,_=counts
+        histograms=[]
+        if kind==69:
+            for slot in range(max(0,b-2)):
+                histograms.append(self.vertex_slots.get((group,b,slot)))
+        elif kind==65:
+            seq=self.signals.get(h,())
+            if len(seq)!=i:
+                return
+            for op in seq:
+                histograms.append(next((self.image_types[tag] for tag in self.image_tags(h,op)
+                                        if tag in self.image_types),None))
+        else:
+            return
+        size=16 if kind==69 else 24
+        votes=Counter()
+        for rank,tail in enumerate(base[:3],1):
+            mask,buf,img,sam=fields(counts,tail)
+            data=buf if kind==69 else img
+            choices=[]
+            for slot,hist in enumerate(histograms):
+                bit=127-slot-(0 if kind==69 else b)
+                if not hist or mask[bit]!=49:
+                    continue
+                off=slot*size
+                for item,n in hist.most_common(3):
+                    if item!=data[off:off+size]:
+                        choices.append((n/sum(hist.values()),off,item))
+            choices.sort(reverse=True)
+            for x,(u,left,first) in enumerate(choices[:8]):
+                for v,right,second in choices[x+1:8]:
+                    if left==right:
+                        continue
+                    alt=bytearray(data)
+                    alt[left:left+size]=first
+                    alt[right:right+size]=second
+                    parts=(bytes(alt),img) if kind==69 else (buf,bytes(alt))
+                    votes[compose(counts,mask,*parts,sam)]+=u*v/rank
+        for tail,_ in votes.most_common(16):
+            yield tail
+
     def _options(self,h):
         f=self.index.params[h]
         counts=tuple(f[-3:])
@@ -208,6 +253,9 @@ class Profiles:
                                     img[:off]+item+img[off+24:],sam)
                         choices[alt]+=n/order
             tails=dict.fromkeys(base[:8]+[v for v,_ in choices.most_common(8)]+base[8:])
+        if base:
+            items=list(tails)
+            tails=dict.fromkeys(items[:16]+list(self.joint_layouts(h,counts,base))+items[16:])
         return tuple(bodies),tuple(tails)
 
     def variants(self,h,start,fixed=None,limit=1):
@@ -262,9 +310,12 @@ def support(index,stages,resources):
 
     @lru_cache(maxsize=32768)
     def count(h,start,fixed):
-        return sum(1 for _ in profiles.variants(h,start,fixed,16))
+        return sum(1 for _ in profiles.variants(h,start,fixed,32))
 
     def score(h,j,p,v,state):
+        if not h and not p and j in index.params:
+            n=count(j,bytes(12),None)
+            return n**-0.5 if n else 0
         if h not in index.params or j not in index.params:
             return 0
         start=index.binding(h)
