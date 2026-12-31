@@ -42,7 +42,7 @@ index 6ceae6b..a7f85c6 100644
 +        close(fd);
 +        if(data==MAP_FAILED)return;
 +        const auto* h=static_cast<const u32*>(data);
-+        if(h[0]!=0x137c0001 || h[1]!=sizeof(Gcn::GcnInst) || h[2]>32768 ||
++        if(h[0]!=0x137c0001 || h[1]!=sizeof(Gcn::GcnInst) || h[2]>183500 ||
 +           h[3]>300000 || 20+size_t(h[3])*h[1]+size_t(h[4])*4!=bytes)return;
 +        dict=reinterpret_cast<const unsigned char*>(h+5);
 +        auto* row=reinterpret_cast<const u32*>(dict+size_t(h[3])*h[1]);

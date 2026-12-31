@@ -231,7 +231,7 @@ def latest(storage, title, version):
 def catalog(path):
     with path.open('rb') as f:
         magic, stride, count, words, size = struct.unpack('<5I',f.read(20))
-        need(magic == 0x137c0001 and count <= 32768 and
+        need(magic == 0x137c0001 and count <= 183500 and
              20+stride*words+size*4 == path.stat().st_size <= 192<<20, 'WAD catalog')
         f.seek(stride*words,1)
         ids = []
@@ -297,7 +297,7 @@ def learned176():
     raw=zlib.decompress(base64.b64decode(TABLE,validate=True))
     need(hashlib.sha256(raw).hexdigest()==SHA256,'learned state integrity')
     magic,n,count=struct.unpack_from('<III',raw)
-    need(magic==176 and 0<n<=4096 and 0<count<=4096,'model')
+    need(magic==176 and 0<n<=183500 and 0<count<=183500,'model')
     offset=156
     stages={}
     for _ in range(n):
@@ -456,7 +456,7 @@ def expand181(stages,keys):
                     if new not in seen:
                         extra.append(key+bytes(8)+witness)
                         seen.add(new)
-    return base+b''.join(extra[:max(0,16384-len(base)//24)])
+    return base+b''.join(extra[:max(0,183500-len(base)//24)])
 
 
 def material_mask193(index,stages,keys,paths):
@@ -473,7 +473,7 @@ def material_mask193(index,stages,keys,paths):
         if len(row)==1624:
             ids[row[:8]]=struct.unpack_from('<Q16xQ',row,20)
     pairs=[(ids[paths[i:i+8]][0],ids[paths[i+16:i+24]][1])
-           for i in range(0,min(len(paths),16384*24),24)]
+           for i in range(0,min(len(paths),183500*24),24)]
     votes=Counter(pairs)
     keep=bytearray((len(pairs)+7)//8)
     for i,(ps,vs) in enumerate(pairs):
@@ -493,19 +493,61 @@ def compact193(paths,wad):
         return paths
     try:
         path=Path(wad).parent/'selected187'
-        if path.is_symlink() or path.stat().st_size>147456:
+        if path.is_symlink() or path.stat().st_size>183500*40:
             return paths
-        _,_,(expected,encoded)=json.loads(path.read_text())
+        _,_,(expected,encoded)=json.loads(path.read_text())[:3]
         if expected!=hashlib.sha256(paths).hexdigest():
             return paths
         keep=bytes.fromhex(encoded)
-        n=min(len(paths)//24,16384)
+        n=min(len(paths)//24,183500)
         if len(keep)!=(n+7)//8:
             return paths
         return b''.join(paths[i*24:i*24+24] for i in range(n)
                         if keep[i//8]&(1<<(i%8)))
     except (OSError,ValueError,TypeError,RecursionError):
         return paths
+
+
+def plan_size202(stages, budget):
+    # Each PS table comes from a frozen record. Bound allocations by
+    # the largest legal donor, with space for every proposal.
+    largest=max((len(row)-332 for _,row in stages.values() if not row[56]),default=0)
+    return 20+(324+328+largest)*budget
+
+
+def predicted201(wad, stages=None):
+    # The hash binds the ranked stream to the selection, including the WAD
+    # timestamps, profile reference, region and frozen model identity.
+    if not wad or os.getenv('GOW187_DISABLE')=='1':
+        return b''
+    folder=Path(wad).parent
+    meta=folder/'selected187'
+    path=folder/'predictions201'
+    try:
+        if (path.is_symlink() or meta.is_symlink() or meta.stat().st_size>183500*40
+                or path.stat().st_size>plan_size202(stages if stages is not None else learned176()[1],183500)):
+            return b''
+        sha=json.loads(meta.read_text())[3]
+        data=path.read_bytes()
+        if hashlib.sha256(data).hexdigest()!=sha:return b''
+        magic,states,n=struct.unpack_from('<8sII',data)
+        if not 0<states<=n<=183500:return b''
+        end=16+states*304
+        if magic==b'GOW202V1':
+            count=struct.unpack_from('<I',data,end)[0]
+            if count>n:return b''
+            end+=4
+            for j in range(count):
+                words=struct.unpack_from('<I',data,end+44)[0]
+                if not 16<=words<=65536:return b''
+                end+=328+4*words
+            print('GOW180 WAD fragmentTemplates=%d'%count,file=sys.stderr)
+        elif magic!=b'GOW201V1':return b''
+        if len(data)!=end+n*20:return b''
+        print('GOW180 WAD proposals=%d states=%d'%(n,states),file=sys.stderr)
+        return data
+    except (OSError,IndexError,KeyError,ValueError,TypeError,struct.error):
+        return b''
 
 
 def main(args):
@@ -544,7 +586,7 @@ def main(args):
         try:
             _,stages,keys=learned176()
             paths=compact193(expand181(stages,keys),wad)
-            Path(plan+'.broad').write_bytes(paths)
+            Path(plan+'.broad').write_bytes(predicted201(wad,stages)+paths)
         except (OSError,ValueError,struct.error) as err:
             print('GOW180 optional plan skipped',type(err).__name__,file=sys.stderr)
     target=Path(cache)/'cache'/title

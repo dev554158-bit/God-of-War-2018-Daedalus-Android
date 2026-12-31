@@ -378,6 +378,7 @@ def main():
                             kinds.update(extra)
                             print('GOW187 regional sources',len(extra),file=sys.stderr)
                         except (ImportError,ValueError,OSError,struct.error) as err:
+                            (folder/'selected187').unlink(missing_ok=True)
                             print('GOW187 exact sources only',type(err).__name__,file=sys.stderr)
                     targets=''.join(f'{seed} {kind}\n' for seed,kind in sorted(kinds.items()))
                     atomic(folder/'wanted176',targets)
@@ -394,7 +395,7 @@ def main():
                         print(int(fields[2]))
                         return
                 n=int(subprocess.check_output([helper,game,str(data)],text=True,env=env))
-                if not 0<n<=32768:
+                if not 0<n<=183500:
                     raise ValueError('invalid WAD count')
                 sha=digest(data)
                 atomic(manifest,sha)

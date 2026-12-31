@@ -185,7 +185,7 @@ class Catalog:
         if guid in self.definitions:
             if self.definitions[guid] != h:
                 self.definitions[guid] = None
-        elif len(self.definitions) < 131072:
+        elif len(self.definitions) < 183500:
             self.definitions[guid] = h
 
     def groups(self, area=None):
@@ -203,7 +203,7 @@ class Catalog:
     def add(self,h,kind,words,flags,group,name,post,bit):
         self.loc[h]=self.loc.get(h,0)|bit
         if h in self.info:return
-        if len(self.loc)>32768:raise ValueError('WAD program limit')
+        if len(self.loc)>183500:raise ValueError('WAD program limit')
         role=self.roles.setdefault(name.split(b'_vs_')[0],len(self.roles)) if kind==69 else 65535
         self.classes[h]=(role,flags)
         self.sizes[h]=(kind,len(words)*4)
@@ -220,7 +220,7 @@ class Catalog:
 
     def scan(self,path,number):
         from pipelines174 import check_cancel
-        if number>=4096:raise ValueError('WAD file limit')
+        if number>=183500:raise ValueError('WAD file limit')
         bit=1<<number
         self.areas[path.name[:3].lower()]|=bit
         # Preserve both the material header before a block and the full
@@ -282,17 +282,14 @@ class Catalog:
         for h in known:weights.update(bits(self.loc.get(h,0)))
         def rank(h):return -sum(weights[i] for i in bits(self.loc[h])),h
         result={}
-        budget=8<<20
         for h in sorted(self.loc.keys()-set(known),key=rank):
-            if len(result)>=min(slots,4096-len(known)):break
+            if len(result)>=slots:break
             kind,size=self.sizes[h]
-            if size<=budget:
-                result[h]=kind
-                budget-=size
+            if size>0:result[h]=kind
         return result
 
 
-def predict(index,stages,keys,limit=4096,area=None):
+def predict(index,stages,keys,limit=183500,area=None):
     from pipelines174 import stage_id,check_cancel
     loc,cl=index.loc,index.classes
     info=index.info
@@ -355,7 +352,7 @@ def predict(index,stages,keys,limit=4096,area=None):
             n=sum(sample.values())
             for b,c in sample.most_common(5):dist[b]+=w*c/(n+2)
         return dist.most_common(4)
-    affinity={h:i for i,h in enumerate(index.regional(used,4096))}
+    affinity={h:i for i,h in enumerate(index.regional(used,183500))}
     def guesses():
         for h,j,f,m in links():
             weight=prior[f]/(density[f]+8)*(m.bit_count()/loc[h].bit_count())**2
@@ -453,7 +450,7 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
                 b=info[j][1]
                 if b in transitions[a] or b==a+6:
                     edges[h,j]=edges.get((h,j),0)|mask
-                    if len(edges)>65536:
+                    if len(edges)>183500:
                         raise ValueError('material edge limit')
     # A material can use a shared shader from a different group. Restrict
     # fallback edges to pass, role and flag relations observed in confirmed keys.
@@ -477,11 +474,11 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
                         continue
                     if modes[((a,b,classes[j][0]),classes[h][1]^classes[j][1])]:
                         edges[h,j]=-match
-                        if len(edges)>=65536:
+                        if len(edges)>=183500:
                             break
-                if len(edges)>=65536:
+                if len(edges)>=183500:
                     break
-            if len(edges)>=65536:
+            if len(edges)>=183500:
                 break
     density=Counter()
     def family(h,j):
@@ -610,7 +607,7 @@ def iter_material(index, stages, keys, limit, area=None, *, future=1, states=1, 
             yield h,j,p,v,state
 
 
-def material_predictions(index,stages,keys,limit=5120,area=None,*,future=1,states=1):
+def material_predictions(index,stages,keys,limit=183500,area=None,*,future=1,states=1):
     return [(h,j,struct.pack('<II6Q',13,0,p,0,0,v,0,0)+state)
             for h,j,p,v,state in iter_material(index,stages,keys,limit,area,
                                               future=future,states=states)]
@@ -760,6 +757,8 @@ def offline_stream(index, stages, keys, budget=183500, area=None):
     if budget<=0:
         return
     front=set()
+    # Only the ranking prefix is frozen for comparability. The same output
+    # continues below until the full offline budget or source exhaustion.
     for row in iter_material(index,stages,keys,min(5120,budget),area):
         front.add(row)
         yield row
@@ -802,13 +801,14 @@ def offline_stream(index, stages, keys, budget=183500, area=None):
                 return
 
 
-def material_sources(index, stages, keys, known, area, budget=183500):
+def material_sources(index, stages, keys, known, area, budget=183500, plan=None):
     # Fold the offline proposal stream into source priorities. Keep the
     # strongest evidence per vertex/fragment and discount repeated variants.
     ranks={}
     mass=Counter()
     count=0
     for count,(h,j,p,v,state) in enumerate(offline_stream(index,stages,keys,budget,area),1):
+        if plan is not None:plan.add(p,v,state,h)
         confidence=index.support(h,j,p,v,state) if index.support else 0
         for seed in (j,h):
             if seed and seed not in known:
@@ -817,13 +817,13 @@ def material_sources(index, stages, keys, known, area, budget=183500):
     return sorted(ranks,key=lambda seed:(-(1/(512+ranks[seed])+mass[seed]*0.125),seed)),count
 
 
-def reserve(index,stages,keys,slots=4096,region='',budget=183500):
+def reserve(index,stages,keys,slots=183500,region='',budget=183500,plan=None):
     # Share one proposal budget. Regional fallback consumes no extra keys.
     known={h:r[56] for h,r in stages.values()}
-    slots=min(slots,4096-len(known))
+    slots=slots
     if slots<=0:return {}
-    base=index.regional(known,4096)
-    linked,attempts=material_sources(index,stages,keys,known,index.areas.get(region.lower()),budget)
+    base=index.regional(known,slots)
+    linked,attempts=material_sources(index,stages,keys,known,index.areas.get(region.lower()),budget,plan)
     # Include missing vertices as well as fragments. Keep the previous regional
     # fallback for incomplete files and effects outside MAT groups.
     if attempts:
@@ -833,12 +833,10 @@ def reserve(index,stages,keys,slots=4096,region='',budget=183500):
     for table,w in ((base,1.0),(linked,2.0)):
         for i,h in enumerate(table):weight[h]+=w/(500+i)
     result={}
-    remaining=8<<20
     for h in sorted(weight,key=lambda h:(weight[h],h),reverse=True):
         kind,size=index.sizes[h]
-        if h in known or not 0<size<=remaining:continue
+        if h in known or size<=0:continue
         result[h]=kind
-        remaining-=size
         if len(result)==slots:break
     return result
 
@@ -870,7 +868,7 @@ def merge_scan(index,part):
         index.loc[h]=index.loc.get(h,0)|loc[h]
         if h in index.info:
             continue
-        if len(index.loc)>32768:
+        if len(index.loc)>183500:
             raise ValueError('WAD program limit')
         role,flag=classes[h]
         if item[0]==69:
@@ -893,7 +891,7 @@ def merge_scan(index,part):
 def scan_catalog(source,stamps,profiling=False):
     import os,sys,time,marshal
     from pipelines174 import check_cancel
-    if len(stamps)>4096:
+    if len(stamps)>183500:
         raise ValueError("WAD file limit")
     count=scan_workers(stamps)
     started=time.monotonic()
@@ -976,13 +974,74 @@ def scan_catalog(source,stamps,profiling=False):
         return read(0,len(stamps))
 
 
+class Predictions201:
+    """Intern the fixed part of a v13 graphics key. No shader bytes or pointers."""
+    def __init__(self):
+        self.states={}
+        self.entries=bytearray()
+
+        self.seeds={}
+
+    def add(self,p,v,state,seed=0):
+        if seed and p:self.seeds[p]=seed
+        if len(state)!=1556 or not v or len(self.entries)>=183500*20:
+            raise ValueError('v13 WAD prediction')
+        fixed=state[:304]
+        i=self.states.setdefault(fixed,len(self.states))
+        self.entries.extend(struct.pack('<QQI',p,v,i))
+
+    def fragments(self,index,stages):
+        # Runtime inputs come from the OrbShdr trailer. Use only sanitized
+        # descriptor words from the bundled model, never raw guest addresses.
+        from pipelines174 import stage_id,check_cancel
+        from gow190 import Profiles
+        profiles=Profiles(index,stages,[])
+        donors=defaultdict(list)
+        for ident,(h,r) in stages.items():
+            if h not in index.params or r[56]!=0 or r[40:52]!=bytes(12):continue
+            donors[tuple(index.params[h][-4:])].append((h,r))
+        for n,(ident,h) in enumerate(self.seeds.items()):
+            if n%128==0:check_cancel()
+            if ident in stages or ident!=stage_id(h,0) or h not in index.params:continue
+            f=index.params[h]
+            counts=tuple(f[-4:])
+            if not donors.get(counts) or index.info[h][0]!=65:continue
+            if counts[1]>40 or counts[2]>64 or counts[3]>16:continue
+            group=index.info[h][1]
+            reads=index.signals.get(h,())
+            def rank(item):
+                src,row=item
+                sig=index.signals.get(src,())
+                return (sig==reads,tuple(x[:2] for x in sig)==tuple(x[:2] for x in reads),
+                        index.info[src][1]==group,index.params[src][3]==f[3],
+                        index.classes[src][1]==index.classes[h][1],
+                        -abs(index.sizes[src][1]-index.sizes[h][1]),-src)
+            donor,r=max(donors[counts],key=rank)
+            bodies=next((profiles.bodies[tag] for tag in profiles.runtime_tags(h)
+                         if profiles.bodies.get(tag)),None)
+            if not bodies:continue
+            body=restore(f,bodies.most_common(1)[0][0])
+            if len(body)!=280 or body[:8]!=bytes(8):continue
+            flat=r[332:]
+            if not 16<=len(flat)//4<=65536 or len(flat)%4:continue
+            yield (struct.pack('<QQQ6I',ident,h,struct.unpack_from('<Q',r)[0],index.sizes[h][1],
+                               *counts,len(flat)//4)+body+flat)
+
+    def encode(self,index=None,stages=None):
+        records=list(self.fragments(index,stages)) if index is not None else []
+        extra=(struct.pack('<I',len(records))+b''.join(records)) if records else b''
+        magic=b'GOW202V1' if records else b'GOW201V1'
+        return (struct.pack('<8sII',magic,len(self.states),len(self.entries)//20)
+                +b''.join(self.states)+extra+self.entries)
+
+
 def prepare(source,stamps,folder,stages,keys,region='',reference=None):
     """Cache only selected source IDs. Never load Python from the game directory."""
     import json,hashlib,sys,time
     started=time.monotonic()
     from gow175_model import SHA256
     from gow_r73 import atomic
-    from pipelines174 import check_cancel
+    from pipelines174 import check_cancel,plan_size202
     from gow190 import reference_rows,support
     budget=183500
     resources=list(reference_rows(reference,stages))
@@ -990,30 +1049,42 @@ def prepare(source,stamps,folder,stages,keys,region='',reference=None):
     for i,c,t in resources:
         ident.update(struct.pack('<Q3B',i,*c))
         ident.update(t)
-    token=hashlib.sha256(json.dumps([193,budget,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
+    token=hashlib.sha256(json.dumps([202,2,budget,stamps,SHA256,region,ident.hexdigest()]).encode()).hexdigest()
     path=folder/'selected187'
+    predicted=folder/'predictions201'
     known={h for h,r in stages.values()}
     check_cancel()
-    if path.is_file() and path.stat().st_size<=147456:
+    if path.is_file() and path.stat().st_size<=183500*40:
         try:
-            tag,rows,_=json.loads(path.read_text())
-            if tag==token and len(rows)<=4096-len(known) and all(
+            tag,rows,_,sha=json.loads(path.read_text())
+            if (tag==token and len(rows)<=budget and predicted.is_file() and
+                not predicted.is_symlink() and predicted.stat().st_size<=plan_size202(stages,budget) and
+                hashlib.sha256(predicted.read_bytes()).hexdigest()==sha and all(
                 type(h) is int and 0<h<2**64 and h not in known and type(k) is int
-                and k in (65,69,81) for h,k in rows):
+                and k in (65,69,81) for h,k in rows)):
                 print('GOW194 selection cached=1 proposals_run=0 reserved=%d ms=%d' %
                       (len(rows),round(1000*(time.monotonic()-started))),file=sys.stderr)
                 return dict(rows)
         except (TypeError,ValueError):
             pass
-    index=scan_catalog(source,stamps,bool(resources))
+    index=scan_catalog(source,stamps,True)
     if resources:
         index.support=support(index,stages,resources)
-    extra=reserve(index,stages,keys,region=region,budget=budget)
+    plan=Predictions201()
+    extra=reserve(index,stages,keys,region=region,budget=budget,plan=plan)
     check_cancel()
     from pipelines174 import expand181,material_mask193
     paths=expand181(stages,keys)
     mask=material_mask193(index,stages,keys,paths)
-    atomic(path,json.dumps([token,list(extra.items()),mask]))
+    import os
+    payload=plan.encode(index,stages)
+    tmp=predicted.with_suffix('.tmp')
+    with tmp.open('wb') as out:
+        out.write(payload)
+        out.flush()
+        os.fsync(out.fileno())
+    tmp.replace(predicted)
+    atomic(path,json.dumps([token,list(extra.items()),mask,hashlib.sha256(payload).hexdigest()]))
     print('GOW194 selection cached=0 reserved=%d ms=%d' %
           (len(extra),round(1000*(time.monotonic()-started))),file=sys.stderr)
     return extra

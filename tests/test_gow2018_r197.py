@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import subprocess
 import unittest
 import tempfile
@@ -13,7 +14,8 @@ class AndroidMemory(unittest.TestCase):
             exe = Path(tmp)/'pressure'
             subprocess.run(['g++','-std=c++20','-O2','-Wall','-Wextra','-Werror',
                             '-I',VK,ROOT/'tests/gow197_memory.cpp','-o',exe],check=True)
-            subprocess.run([exe],check=True)
+            for profile in ("8", "12", "16"):
+                subprocess.run([exe],check=True,env=dict(os.environ,GOW138_RAM_PROFILE=profile))
 
     def test_staging_on_gen8(self):
         text=(ROOT/'tools/android/bionic/run-bionic.sh').read_text()

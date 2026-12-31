@@ -82,7 +82,26 @@ class Regional176(unittest.TestCase):
             env=dict(os.environ,GOW176_TARGETS=str(target))
             out=base/'catalog'
             cmd=[tool,base/'game',out]
-            subprocess.run(cmd,env=env,check=True)
+            # R188 preserves the full-dictionary mixed stream by default.
+            # Check both paths and keep the original raw fallback assertions.
+            hybrid=dict(env)
+            hybrid.pop('GOW188_DISABLE',None)
+            subprocess.run(cmd,env=hybrid,check=True)
+            data=out.read_bytes()
+            _,width,n,items,_=struct.unpack_from('<5I',data)
+            self.assertEqual(n,2)
+            offset=20+items*width
+            found=set()
+            for i in range(n):
+                seed,words,tokens=struct.unpack_from('<QII',data,offset)
+                found.add(seed)
+                self.assertEqual(words,3)
+                self.assertEqual(tokens,2)
+                self.assertEqual(struct.unpack_from('<II',data,offset+16+words*4),(0,0xfffffffe))
+                offset+=16+4*(words+tokens)
+            self.assertEqual(found,{123,222})
+            self.assertEqual(offset,len(data))
+            subprocess.run(cmd,env=dict(env,GOW188_DISABLE='1'),check=True)
             data=out.read_bytes()
             _,width,n,items,_=struct.unpack_from('<5I',data)
             self.assertEqual(n,1)

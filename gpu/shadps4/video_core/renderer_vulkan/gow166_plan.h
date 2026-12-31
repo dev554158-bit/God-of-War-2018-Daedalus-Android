@@ -74,11 +74,11 @@ Plan Find(const fs::path& runtime, const Profile& active, const std::string& tit
             std::ifstream data(path,std::ios::binary);
             if (!data.read(reinterpret_cast<char*>(h),sizeof(h))) {ok=false;break;}
             if (ext==".key") {
-                ok=h[0]==key_version && h[1]<=1 && (h[1] ? n==16 : n>16) && ++keys<=16384;
+                ok=h[0]==key_version && h[1]<=1 && (h[1] ? n==16 : n>16) && ++keys<=183500;
             } else if (ext==".meta") {
-                ok=n>=24 && h[0]==meta_version && h[1]==shader_version && ++meta<=65536;
+                ok=n>=24 && h[0]==meta_version && h[1]==shader_version && ++meta<=183500;
             } else {
-                ok=n>=20 && n%4==0 && h[0]==0x07230203 && ++modules<=65536;
+                ok=n>=20 && n%4==0 && h[0]==0x07230203 && ++modules<=183500;
             }
             if (!ok) break;
         }

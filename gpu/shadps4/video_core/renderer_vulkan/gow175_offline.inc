@@ -106,7 +106,7 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
     u32 magic{},stages{},keys{};
     Shader::Profile src{};
     if (!Read(in,magic)||magic!=176||!Read(in,stages)||!Read(in,keys)||
-        stages>4096||keys>4096||!Read(in,src)||sizeof(src)!=144||
+        stages>183500||keys>183500||!Read(in,src)||sizeof(src)!=144||
         sizeof(Shader::RuntimeInfo)!=280||sizeof(Shader::Backend::Bindings)!=12) return false;
     src.gow_cache_identity=profile.gow_cache_identity;
     // The reference compiler used the 840-only UBO allowlist. Rebuild
@@ -183,7 +183,8 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
         ++eligible;
         if(rt.hw_stage==Shader::HwStage::Vertex && rt.hw.vs.motion_vectors)continue;
         Shader::ShaderParams params{std::span<const u32,16>(flat.data(),16),code,row.seed};
-        if(adapt) {
+        auto verifyOriginal203=[&] {
+            Gow203::Original original;
             // Check the original fingerprint without submitting the reference
             // module. Do not use 840 bytecode or its descriptor set on the 830.
             auto referenceRuntime=rt;
@@ -194,10 +195,11 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
             Shader::Gcn::ScopedFetchShaderSnapshot snapshot(emptyRef);
             auto bindings=start;
             const auto irRef=Shader::TranslateProgram(code,pools,reference,referenceRuntime,src);
-            if(reference.translation_failed || reference.has_fetch_shader || reference.invalid175)continue;
+            if(reference.translation_failed || reference.has_fetch_shader || reference.invalid175)return false;
             const auto check=Shader::Backend::SPIRV::EmitSPIRV(src,referenceRuntime,irRef,bindings);
-            if(check.empty() || XXH3_64bits(check.data(),check.size()*4)!=row.output_digest)continue;
-        }
+            return !check.empty() && XXH3_64bits(check.data(),check.size()*4)==row.output_digest;
+        };
+        if(adapt && !verifyOriginal203())continue;
         Shader::Info info(rt.hw_stage,rt.sw_stage,params);
         info.replay175=flat;
         Shader::Gcn::FetchShaderSnapshot empty{};
@@ -210,7 +212,11 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
         ++compiled;
         if(spv.empty() || spv.front()!=0x07230203u)continue;
         const auto emitted=XXH3_64bits(spv.data(),spv.size()*4);
-        if(!adapt && emitted!=row.output_digest)continue;
+        if(!adapt && emitted!=row.output_digest) {
+            const bool atlas=std::any_of(info.images.begin(),info.images.end(),
+                [&](const auto& d){ return d.Atlas203(info,d.GetSharp(info)); });
+            if(!atlas || !verifyOriginal203())continue;
+        }
         if(adapt) {
             u16 mask=0;
             const auto slots=std::min<u32>(profile.uniform_buffer_slots,info.buffers.size());

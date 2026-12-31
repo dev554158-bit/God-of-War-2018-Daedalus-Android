@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstring>
+#include "shader_recompiler/gow203_atlas.h"
 #include "common/types.h"
 #include "shader_recompiler/ir/type.h"
 #include "video_core/amdgpu/resource.h"
@@ -161,7 +162,15 @@ struct ImageResource {
         if (table.count || !Fetch(info.FlatUserData().data(), &image)) {
             return AmdGpu::Image::Null(is_depth);
         }
+        Gow203::map(*this,image);
         return FinishSharp(image);
+    }
+
+    bool Atlas203(const auto& info, const AmdGpu::Image& view) const noexcept {
+        if (!is_array || view.type!=9 || view.width!=255 || view.height!=4095 || table.count)
+            return false;
+        AmdGpu::Image raw{};
+        return Fetch(info.FlatUserData().data(),&raw) && Gow203::matches(*this,raw);
     }
 
     AmdGpu::Image FinishSharp(AmdGpu::Image image) const noexcept {

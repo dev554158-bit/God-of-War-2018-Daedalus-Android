@@ -68,8 +68,20 @@ int main() {
         assert(ring.blocks[2].buffer==&busy);
         assert(uploads[0].held && uploads[1].tick==12 && uploads[2].last_used_frame==5);
     }
-    assert(uploads.size()==3 && ring.blocks.size()==18);
-    assert(released==1888*MiB);
+    const auto blocks=Compact()?4u:18u;
+    assert(uploads.size()==3 && ring.blocks.size()==blocks);
+    assert(released==(36*32+(64-blocks)*16)*MiB);
+    std::printf("urgent ring=%zu releasedMiB=%llu\n",ring.blocks.size(),
+                (unsigned long long)(released/MiB));
+    // A 224 MiB idle upload ring with four other protected 16 MiB allocations.
+    ring.blocks.assign(14,{&ready,0});
+    ring.current=13;
+    uploads.assign(4,{&ready,1,0,true});
+    p.update({device.total,1100*MiB,true},2000,60);
+    for (unsigned i=0;i<20;++i) collect(180+i,3700+i);
+    assert(ring.blocks.size()==(Compact()?8u:14u) && uploads.size()==4);
+    assert(ring.current+1==ring.blocks.size());
+    std::printf("moderate ringMiB=%zu\n",ring.blocks.size()*16);
     p.update({device.total,1500*MiB,true},5000,170);
     assert(p.active && !p.urgent());
     p.update({device.total,2048*MiB,true},5250,186);

@@ -573,6 +573,7 @@ if [ "${level:-0}" = 0 ] && [ -n "${root106:-}" ] && [ -n "${GOW131_CACHE_ID:-}"
         rm -f "$plan174" "$plan174.state" "$plan174.broad"
         "$python" "$base/scripts/pipelines174.py" precompile "$game" "$root106" "$GOW3_GPU_USER_DIR" "$stages174" "$plan174" || { code=$?; [ "$code" != 80 ] || exit 80; exit 5; }
         if [ -s "$plan174.broad" ]; then export GOW180_PLAN="$plan174.broad"; fi
+        if [ -s "$plan174.broad" ] && [ -s "$stages174" ]; then export GOW137_WAD="$stages174"; fi
         if [ -f "$plan174.state" ]; then
             unset GOW175_MODEL
             if [ -s "$plan174.state" ]; then

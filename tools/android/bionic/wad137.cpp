@@ -41,14 +41,14 @@ static void add(const char* p,size_t size,bool embedded) {
        word(p+bytes-4)!=0xbf810000) return;
     u64 id; memcpy(&id,p+off+16,8);
     const size_t capacity=hybrid188 ? capacity188 : 12000000;
-    if (!id || seen.contains(id) || count137>=32768 || rows.size()>=capacity) return;
+    if (!id || seen.contains(id) || count137>=183500 || rows.size()>=capacity) return;
     auto target=wanted.find(id);
     if(embedded && target==wanted.end())return;
     if(target!=wanted.end() && target->second!=(flags&255))return;
     // Reserve space for late regional shaders. The ordinary decoder can
     // consume code-only rows after the instruction dictionary fills up.
     if(target==wanted.end() && (rows.size()+bytes/2+4+reserved_words>capacity ||
-       count137+wanted.size()>=32768))return;
+       count137+wanted.size()>=183500))return;
     vector<u32> code(bytes/4+8);
     memcpy(code.data(),p,bytes);
     GcnCodeSlice slice(code.data(),code.data()+bytes/4);
@@ -143,7 +143,7 @@ int main(int argc,char** argv) try {
             ifstream input(path);
             u64 hash;unsigned kind;
             while(input>>hash>>kind) wanted.emplace(hash,kind);
-            if(!input.eof() || wanted.size()>4096)return 2;
+            if(!input.eof() || wanted.size()>183500)return 2;
             reserved_words=min<size_t>(6000000,wanted.size()*4096);
         }
         for(auto& e:fs::recursive_directory_iterator(dir))

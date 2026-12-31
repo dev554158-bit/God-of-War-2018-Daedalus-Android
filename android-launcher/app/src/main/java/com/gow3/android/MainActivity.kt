@@ -186,7 +186,7 @@ class MainActivity : ComponentActivity() {
                 stats194?.println("elapsed_ms=${android.os.SystemClock.elapsedRealtime()-start194} $event")
                 stats194?.flush()
             }
-            trace194("start proposal_limit=183500 driver_limit_mib=512 vulkan_workers=1")
+            trace194("start proposal_limit=183500 optional_limit=183500 vulkan_workers=1")
             val base = File(filesDir, "gow3port")
             val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
             try {
@@ -278,10 +278,11 @@ class MainActivity : ComponentActivity() {
                                 added195 = line.substringAfter("newKeys=", "").substringBefore('/').toIntOrNull() ?: 0
                             }
                             if (line.startsWith("GOW180 broad ")) {
-                                val counts = Regex("(planned|attempted|built)=([0-9]+)").findAll(line)
+                                val counts = Regex("(planned|attempted|built|reused)=([0-9]+)").findAll(line)
                                     .associate { it.groupValues[1] to it.groupValues[2] }
                                 optional195 = counts["built"]?.toIntOrNull() ?: 0
-                                if (counts["planned"] != counts["built"]) pending181 = true
+                                val reused = counts["reused"]?.toIntOrNull() ?: 0
+                                if (counts["planned"]?.toIntOrNull() != optional195 + reused) pending181 = true
                             }
                             if (line.startsWith("GOW181 optional save failed") ||
                                 line.startsWith("GOW181 optional stop") ||

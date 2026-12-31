@@ -2,6 +2,8 @@
 #pragma once
 #include "driver_cache_file.h"
 #include <unordered_set>
+#include <array>
+#include <cstring>
 
 namespace Gow196 {
 namespace fs = std::filesystem;
@@ -34,6 +36,36 @@ struct Progress {
         if (!(in >> check) || check != sum || !(in >> std::ws).eof()) return;
         prior.swap(keys);
         std::fprintf(stderr,"GOW196 restored keys=%zu\n", prior.size());
+    }
+
+    // LP64 v13 only. The three fixed-capacity vertex arrays serialize
+    // uninitialized tails. Never hash those bytes into a resume decision.
+    static Tag Stable(std::span<const std::uint8_t> data) {
+        Tag version{};
+        if (data.size()!=1612) return Checksum(data);
+        std::memcpy(&version,data.data(),8);
+        if (version!=13) return Checksum(data);
+        std::array<std::uint8_t,1612> copy;
+        std::memcpy(copy.data(),data.data(),copy.size());
+        auto clear=[&](unsigned base,unsigned end,unsigned stride){
+            Tag n{};
+            std::memcpy(&n,copy.data()+end,8);
+            if (n>32) return false;
+            std::memset(copy.data()+base+n*stride,0,(32-n)*stride);
+            return true;
+        };
+        if (!clear(360,872,16) || !clear(880,1264,12) || !clear(1272,1528,8))
+            return Checksum(data);
+        // VkPipelineMultisampleStateCreateInfo padding before pNext.
+        std::memset(copy.data()+1540,0,4);
+        return Checksum(copy);
+    }
+
+    bool ReuseBlob(Tag key,std::span<const std::uint8_t> bytes) {
+        if (!enabled || prior.empty()) return false;
+        if (!prior.contains(key) && !prior.contains(Checksum(bytes))) return false;
+        done.insert(key);
+        return true;
     }
 
     bool Reuse(Tag key) {

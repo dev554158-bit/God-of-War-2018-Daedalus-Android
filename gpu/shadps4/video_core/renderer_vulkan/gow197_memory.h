@@ -129,7 +129,9 @@ struct Pressure {
             }
         }
         // These are targets for idle retention, never limits on transfers.
-        const Bytes target = urgent() ? 384 : memory.available < memory.reserve() ? 512 : 640;
+        const bool compactPressure=Compact() && memory.available<memory.reserve();
+        const Bytes target = compactPressure ? (urgent() ? 128 : 192)
+                           : urgent() ? 384 : memory.available < memory.reserve() ? 512 : 640;
         if (total <= target*MiB) return 0;
         if (largest>=blockSize) {
             auto& cache=caches[chosen];
@@ -138,7 +140,9 @@ struct Pressure {
         }
         for (std::size_t c=0;c<rings.size();++c) {
             auto& ring=rings[c];
-            if (ring.blocks.size()<=Gow118::floor_blocks(c==upload,keep)) continue;
+            const Bytes floor=Gow118::floor_blocks(c==upload,keep);
+            const Bytes idle=compactPressure ? (c==upload ? (urgent()?4:8) : 1) : floor;
+            if (ring.blocks.size()<=std::min(idle,floor)) continue;
             for (std::size_t i=ring.blocks.size();i-- > 0;) {
                 const auto& b=ring.blocks[i];
                 if (i==ring.current || b.last_used_frame>=limit ||
