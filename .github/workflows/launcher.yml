@@ -58,34 +58,11 @@ jobs:
           name: Launcher-for-offline-signing
           path: staging/unsigned.bin
           if-no-files-found: error
-  launcher-smoke:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: Launcher-for-offline-signing
-          path: staging
-      - run: bash .github/emulator-only.sh
-      - run: sudo chown "$USER" /dev/kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          script: python3 tools/android/bionic/test_gow2018_ui.py
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: GOW2018-launcher-screens
-          path: screen-*.png
 
+  # Emulator checks run separately via recheck.yml.
   signed-apk:
-    needs: [build, launcher-smoke]
-    if: github.ref == 'refs/heads/main'
+    needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.result == 'success'
     uses: ./.github/workflows/sign.yml
     with:
       artifact: Launcher-for-offline-signing
