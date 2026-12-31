@@ -211,9 +211,9 @@ jobs:
   signed-apk:
     needs: build
     if: github.ref == 'refs/heads/main' && needs.build.result == 'success'
-    uses: ./.github/workflows/sign.yml
+    uses: ./.github/workflows/sign-custom.yml
     with:
       artifact: Native-for-offline-signing
     secrets:
-      GOW_KEYSTORE_B64: ${{ secrets.GOW_KEYSTORE_B64 }}
-      GOW_STORE_PASS: ${{ secrets.GOW_STORE_PASS }}
+      CUSTOM_KEYSTORE_B64: ${{ secrets.CUSTOM_KEYSTORE_B64 }}
+      CUSTOM_STORE_PASS: ${{ secrets.CUSTOM_STORE_PASS }}

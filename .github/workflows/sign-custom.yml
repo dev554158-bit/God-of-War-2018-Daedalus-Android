@@ -1,0 +1,71 @@
+name: Sign Custom ARM64 APK
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+    secrets:
+      CUSTOM_KEYSTORE_B64:
+        required: true
+      CUSTOM_STORE_PASS:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: staging
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'build-tools;36.0.0'
+
+      - name: Sign custom APK
+        shell: bash
+        env:
+          KEY_B64: ${{ secrets.CUSTOM_KEYSTORE_B64 }}
+          PW: ${{ secrets.CUSTOM_STORE_PASS }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+
+          printf '%s' "$KEY_B64" | base64 -d > "$tmp/key.p12"
+
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+
+          "$BT/zipalign" -c -P 16 4 staging/unsigned.bin
+
+          mkdir -p signed
+
+          "$BT/apksigner" sign \
+            --ks "$tmp/key.p12" \
+            --ks-key-alias daedalus-custom \
+            --ks-pass env:PW \
+            --key-pass env:PW \
+            --out signed/Daedalus-Custom-arm64.apk \
+            staging/unsigned.bin
+
+          "$BT/apksigner" verify --verbose --print-certs signed/Daedalus-Custom-arm64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Daedalus-Custom-ARM64
+          path: signed/*.apk
+          if-no-files-found: error
