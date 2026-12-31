@@ -17,6 +17,14 @@ export GOW3_CONFIG="$base/gow3.ini"
 mkdir -p "$TMPDIR" "$HOME/.fex-emu" "$HOME/.cache/fex-emu" "$base/user" "$base/logs"
 [ -f "$GOW3_CONFIG" ] || cp "$base/gow3.default.ini" "$GOW3_CONFIG"
 setting() { sed -n "s/^$1=//p" "$GOW3_CONFIG" | tail -n 1; }
+unset GOW208_ZEROFG
+if [ "$action" = game ]; then
+    factor208=$(setting gow2018_zerofg)
+    case "$factor208" in
+        2|3|4) export GOW208_ZEROFG="$factor208" ;;
+    esac
+    echo "GOW208 ZeroFG requested x${GOW208_ZEROFG:-1}"
+fi
 chip=$("$runtime/bin/kgsl-chip-id" 2>/dev/null || true)
 export GOW3_ANDROID_PORT=1 GOW109_SURFACES=1 GOW109_CACHE=1
 # R138 RAM selection. MemTotal excludes swap and Android virtual RAM.

@@ -1,0 +1,116 @@
+#include <cstdio>
+#include <ctime>
+#include <cassert>
+#include <algorithm>
+#include <vector>
+#include <random>
+#include <array>
+#include <numeric>
+#include <cmath>
+#include "gow61_desc.h"
+#include "gow125_packet.h"
+#include "gow208_descriptor.h"
+using namespace Vulkan;
+using VkBuffer=uint64_t;using VkSampler=uint64_t;using VkImageView=uint64_t;using VkBufferView=uint64_t;
+namespace vk {
+enum class DescriptorType:uint32_t {eSampler,eCombinedImageSampler,eSampledImage,eStorageImage,eUniformTexelBuffer,eStorageTexelBuffer,eUniformBuffer,eStorageBuffer};
+struct Buffer {uint64_t buffer,offset,range;};
+struct Image {uint64_t sampler,imageView;uint32_t imageLayout;};
+struct WriteDescriptorSet {uint32_t sType;const void* pNext;uint64_t dstSet;uint32_t dstBinding,dstArrayElement,descriptorCount;DescriptorType descriptorType;const Image* pImageInfo;const Buffer* pBufferInfo;const uint64_t* pTexelBufferView;};
+}
+using W=vk::WriteDescriptorSet;
+static_assert(sizeof(W)==64);
+struct Result {std::span<const W> active;Desc61::Delta delta;};
+struct Scheduler { alignas(64) std::array<char,262144> heap;size_t n=0;bool CanRepeatDesc59(){return true;}bool IsRecordingDeferred(){return true;}void* AllocatePacket125(size_t bytes,size_t a){if(n+bytes>=heap.size())n=0;auto p=&heap[n];n+=bytes;return p;}};
+#include "run.inc"
+struct Case{
+ std::array<Binding61,64> defs;
+ W orig[64]{};
+ vk::Buffer buf[64][4]{};
+ vk::Image img[64][4]{};
+ uint64_t tx[64][4]{};
+ unsigned n;
+ void init(unsigned size,unsigned layout,bool arrays=false){
+ n=size;
+ for(unsigned i=0;i<n;i++){
+ auto& w=orig[i]; w={};w.dstBinding=i;w.descriptorCount=arrays?i%4+1:1;
+ unsigned t=arrays?i%8:i<8?7:i<13?2:0;w.descriptorType=vk::DescriptorType(t);
+ defs[i]={i,t,w.descriptorCount,layout};
+ if(t>=6)w.pBufferInfo=buf[i];else if(t>=4)w.pTexelBufferView=tx[i];else w.pImageInfo=img[i];
+ for(unsigned j=0;j<w.descriptorCount;j++){buf[i][j]={i+1,1024*j,256};img[i][j]={i+55,i+43,1};tx[i][j]=i+8;}}
+ }
+};
+uint64_t digest(Result x,bool scalar){
+ uint64_t v=0;
+ for(auto&w:x.active){
+ if(!scalar)v=v*113+w.dstBinding;
+ for(unsigned i=0;i<w.descriptorCount;i++){
+ if(scalar)v=v*113+w.dstBinding+i;
+ if(w.pImageInfo)v=v*113+w.pImageInfo[i].imageView+w.pImageInfo[i].sampler+w.pImageInfo[i].imageLayout;
+ else if(w.pBufferInfo)v=v*113+w.pBufferInfo[i].offset+w.pBufferInfo[i].range+w.pBufferInfo[i].buffer;
+ else v=v*113+w.pTexelBufferView[i];
+ }}
+ return v;
+}
+void correctness(){
+ Desc61 a{},b{};Scheduler sa,sb; Case x{};std::mt19937 m(42);W u[64],v[64];unsigned size=15;
+ for(unsigned k=0;k<100000;k++){
+ if(k%13==0){size=1+m()%64;x.init(size,m()%3,m()%5==0);}
+ unsigned i=m()%size;
+ x.buf[i][0].offset=m();x.img[i][0].imageView=m();x.tx[i][0]=m();
+ memcpy(u,x.orig,size*sizeof(W));memcpy(v,x.orig,size*sizeof(W));
+ if(k%73==0)u[i].dstArrayElement=v[i].dstArrayElement=1;
+ if(k%109==0)u[i].pNext=v[i].pNext=&a;
+ auto r=base(a,{x.defs.data(),size},{u,size},sa,k%59!=0);
+ auto t=candidate(b,{x.defs.data(),size},{v,size},sb,k%59!=0,Gow208::Joins(std::span{x.defs.data(),size}));
+ assert(r.delta.mask==t.delta.mask && r.delta.omitted==t.delta.omitted && r.delta.comparable==t.delta.comparable && r.delta.saved_words==t.delta.saved_words);
+ bool scalar=std::all_of(x.orig,x.orig+size,[](auto& w){return w.descriptorCount==1;});
+ assert(digest(r,scalar)==digest(t,scalar));
+ assert(a.old_count==b.old_count);
+ }
+ puts("100000 comparisons OK");
+}
+uint64_t now(){timespec t;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return t.tv_sec*1000000000ull+t.tv_nsec;}
+struct Work{unsigned changes,layout;};
+std::vector<Work> workload;
+volatile uint64_t sink;
+template<auto F>
+double run(unsigned draws,int frames,int mode){
+ Desc61 dc{};Scheduler s;Case x{}; x.init(15,0,mode==3);W ww[64];uint64_t sum=0,omitted=0,total=0;
+ auto t=now();
+ for(unsigned k=0;k<draws*frames;k++){
+ auto work=workload[k%workload.size()];
+ auto n=15u+(work.layout&1);
+ if(mode==3)n=15;
+ if(n!=x.n)x.init(n,work.layout);
+ x.defs[0][3]=work.layout;
+ for(unsigned j=0;j<8;j++)if(work.changes&(1<<j))x.buf[j][0].offset+=256;
+ if(work.changes&256)x.img[8][0].imageView++;
+ memcpy(ww,x.orig,n*sizeof(W));
+ auto out=F(dc,{x.defs.data(),n},{ww,n},s,true,0);
+ asm volatile(""::"r"(out.active.data()):"memory");
+ sum+=out.delta.mask;omitted+=out.delta.omitted;total+=n;
+ }
+ auto elapsed=now()-t;sink=sum;
+ if(frames==1)printf("omitted=%.3f ",double(omitted)/total);
+ return elapsed*1e-6/frames;
+}
+int main(){correctness();std::mt19937 rng(128);
+for(int mode=0;mode<4;mode++){
+ unsigned layout=0;workload.clear();
+ for(int i=0;i<50000;i++){
+ if(rng()%100<(mode==0?25:mode==1?5:mode==2?85:25))layout+=1+(rng()%3);
+ unsigned mask=0;for(int j=0;j<9;j++)if(rng()%100<71)mask|=1<<j;
+ workload.push_back({mask|1,layout});}
+ for(unsigned draws:{4374u,7323u}){
+ std::vector<double>a,b,d;
+ printf("mode=%d draws=%u ",mode,draws);run<base>(draws,1,mode);
+ for(int j=0;j<35;j++){
+ double x,y;
+ if(j%2){y=run<candidate>(draws,12,mode);x=run<base>(draws,12,mode);}
+ else{x=run<base>(draws,12,mode);y=run<candidate>(draws,12,mode);}
+ a.push_back(x);b.push_back(y);d.push_back(x-y);}
+ for(auto* v:{&a,&b,&d})std::sort(v->begin(),v->end());
+ printf("%.4f -> %.4f paired %.4f p10 %.4f p90 %.4f gain %.1f%%\n",a[17],b[17],d[17],d[3],d[31],100*d[17]/a[17]);fflush(stdout);
+ }}
+}

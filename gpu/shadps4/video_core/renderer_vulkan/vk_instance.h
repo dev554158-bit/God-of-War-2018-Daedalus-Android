@@ -47,6 +47,10 @@ public:
         return vk13_features.pipelineCreationCacheControl;
     }
 
+    bool SupportsZeroFG() const {
+        return properties.apiVersion >= VK_API_VERSION_1_3 &&
+               vk13_features.synchronization2 && features.shaderStorageImageExtendedFormats;
+    }
     bool IsStorageImageWriteWithoutFormatEnabled() const {
         return features.shaderStorageImageWriteWithoutFormat;
     }

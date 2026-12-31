@@ -263,7 +263,17 @@ endif()
 if(ANDROID)
     target_compile_definitions(gow3gpu PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
     target_include_directories(gow3gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools/android/present)
-    target_link_libraries(gow3gpu PRIVATE nativewindow dl)
+    include(FetchContent)
+    get_target_property(ZFG_HEADERS Vulkan::Headers INTERFACE_INCLUDE_DIRECTORIES)
+    set(ZEROFG_VULKAN_HEADERS_DIR "${ZFG_HEADERS}" CACHE PATH "" FORCE)
+    set(ZEROFG_PREBUILT_SHADERS ON CACHE STRING "" FORCE)
+    FetchContent_Declare(zerofg
+        GIT_REPOSITORY https://github.com/ZeroFGLabs/ZeroFG.git
+        GIT_TAG f96473f90a7ba2e74ec79ab7419fe55b6d248c68)
+    FetchContent_MakeAvailable(zerofg)
+    execute_process(COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/zerofg_sync.py"
+                    "${zerofg_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+    target_link_libraries(gow3gpu PRIVATE nativewindow dl zerofg::zerofg)
     # Runtime exports are resolved by gow3-probe; verify_bionic.py checks them before packaging.
     target_link_options(gow3gpu PRIVATE -Wl,-z,undefs
         -Wl,--exclude-libs,libavcodec.a:libavformat.a:libavutil.a:libswscale.a:libswresample.a)

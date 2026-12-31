@@ -1,0 +1,48 @@
+#include "bits.h"
+using RegionBits=Common::BitArray<1024>;
+enum class Type { CPU,GPU };
+enum class GpuReadbacksMode { Disabled };
+struct {GpuReadbacksMode GetReadbacksMode(){return GpuReadbacksMode::Disabled;}} EmulatorSettings;
+struct Pages {
+    static constexpr size_t TRACKER_BYTES_PER_PAGE=4096, NUM_PAGES_PER_REGION=1024;
+    RegionBits bits{},writeable{},watch{},upload{},hot{};
+    unsigned num_hot{};
+    u64 cpu_addr=0;
+    Pages* tracker=this;
+    void KeepHotPagesModified(size_t a,size_t b){bits|=RegionBits(hot,a,b);}
+    template<bool,bool> void UpdatePageWatchers(u64 a,u64 n){watch.SetRange(a/4096,(a+n)/4096);}
+    template<bool,bool> void UpdateProtection(){watch=bits^writeable;writeable=bits;}
+    template<bool fast> void run(size_t start_page,size_t end_page){
+        constexpr bool clear=true;
+        constexpr Type type=Type::CPU;
+        auto func=[&](u64 a,u64 n){upload.SetRange(a/4096,(a+n)/4096);};
+        if constexpr(fast){
+@After@
+        }else{
+@Before@
+        }
+    }
+};
+void memory_test(){
+    std::mt19937 rng(345);
+    for(unsigned i=0;i<100000;++i){
+        Pages a,b;
+        a.bits.Fill();
+        unsigned start=rng()%1024,end=start+1+rng()%(1024-start);
+        if(i%2)for(int j=0;j<20;++j){unsigned pos=rng()%1024;a.bits.UnsetRange(pos,pos+1);}
+        if(i%3==0){a.num_hot=1;a.hot.SetRange(start,start+1);}
+        b.bits=a.bits;b.hot=a.hot;b.num_hot=a.num_hot;
+        a.writeable=b.writeable=a.bits;
+        a.run<false>(start,end);b.run<true>(start,end);
+        assert(a.bits==b.bits && a.writeable==b.writeable && a.watch==b.watch && a.upload==b.upload);
+    }
+    struct Fence {u64 position,before140,address; unsigned num_bytes,source_queue;bool release;};
+    for(unsigned cursor=0;cursor<45;++cursor)for(int yes:{0,1}){
+        AmdGpu::Release152 f;
+        std::vector<Fence> q{{12,0,16,4,2,false},{24,18,32,4,3,true}};
+        bool ok=f.Retire156(q,1,32,4,40,[&](u64){return yes;},[&](u64 x){return cursor>=x;});
+        assert(ok==(yes && cursor>=24 && cursor<40));
+        assert(q.empty()==bool(yes && cursor>=24));
+    }
+    puts("Protection and fence equivalence OK");
+}

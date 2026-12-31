@@ -1,0 +1,228 @@
+// Linux x86-64 benchmark. Paired runs, same ordered inputs on two pinned cores.
+#include <x86intrin.h>
+#include <fstream>
+#include <sched.h>
+#include <thread>
+#include <unistd.h>
+#include <mutex>
+using u8=uint8_t;
+#define ASSERT assert
+#define COMMON_CPU_RELAX() _mm_pause()
+static void pin(int core) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(core,&set);
+    assert(!sched_setaffinity(0,sizeof(set),&set));
+}
+int consumer;
+namespace Common {
+void SetCurrentThreadName(const char*){}
+u64 FencedRDTSC(){_mm_lfence();return __rdtsc();}
+}
+namespace Gow3Affinity {
+enum class Worker { DrawRec };
+void Apply(Worker){pin(consumer);}
+}
+namespace Gow3Threads {int Available(){return 8;}}
+#include "before.h"
+#include "after.h"
+#include "gow138_wait.h"
+#include "memory.inc"
+struct Layout {
+    std::vector<Binding61> defs;
+    u64 joins{};
+    unsigned textures{},vsbuffers{};
+};
+std::vector<Layout> layouts;
+struct Event {unsigned layout,serial;u64 change;unsigned texture{},ring{};bool miss{};};
+Tx tx[2];
+struct State {
+    bool check{};
+    u64 expanded{};
+    Scheduler sched;
+    Desc61 cache{};
+    W scratch[64]{};
+    vk::Buffer buffers[64]{};
+    vk::Image images[64]{};
+    u64 calls{},writes{},items{},signature{},begin{},end{};
+    template<bool fast>
+    static void handle(void* ptr,const u8* data,u32 size) {
+        State& s=*static_cast<State*>(ptr);
+        if(size==1){s.begin=now();return;}
+        if(size==2){s.end=now();return;}
+        Event e;
+        memcpy(&e,data,sizeof e);
+        auto& l=layouts[e.layout];
+        auto n=l.defs.size();
+        assert(e.serial==s.calls++);
+        if(!s.check){
+            if(e.texture)s.signature+=tx[fast].lookup<fast>(e.texture,l.textures,e.miss);
+            Shader::Info vs{l.vsbuffers},ps{1};
+            RingBinding binds[16];
+            unsigned nr=0;
+            for(unsigned mask=e.ring;mask;mask&=mask-1)
+                binds[nr++]={unsigned(std::countr_zero(mask)),128,256*s.calls,0};
+            const Rings rr{{{&vs,binds,nr},{&ps,nullptr,0}}};
+            s.signature+=rr.bind<fast>(vs)+rr.bind<fast>(ps);
+        }
+        if(!fast)std::fill_n(s.scratch,n,W{});
+        for(unsigned i=0;i<n;i++){
+            auto& w=s.scratch[i];
+            w.dstBinding=i;
+            w.descriptorCount=1;
+            w.descriptorType=vk::DescriptorType(l.defs[i][1]);
+            if(l.defs[i][1]>=6){
+                if(e.change>>i&1)s.buffers[i]={i+1,256*s.calls,256};
+                w.pImageInfo=nullptr;
+                w.pBufferInfo=&s.buffers[i];
+            }else{
+                if(e.change>>i&1)s.images[i]={s.calls,s.calls+1,1};
+                w.pBufferInfo=nullptr;
+                w.pImageInfo=&s.images[i];
+            }
+        }
+        Result r=(fast?candidate:base)(s.cache,l.defs,{s.scratch,n},s.sched,true,l.joins);
+        if(s.check){
+            s.expanded=digest(r,true);
+            u64 remaining=r.delta.mask;
+            for(auto& w:r.active){
+                assert(w.descriptorCount && !w.dstArrayElement && !w.pNext);
+                for(unsigned j=0;j<w.descriptorCount;j++){
+                    unsigned slot=w.dstBinding+j;
+                    assert(slot<n && remaining && slot==unsigned(std::countr_zero(remaining)));
+                    remaining&=remaining-1;
+                    auto& def=l.defs[slot];
+                    assert(def[1]==unsigned(w.descriptorType) && def[3]==l.defs[w.dstBinding][3]);
+                    if(def[1]>=6){
+                        assert(w.pBufferInfo && !w.pImageInfo);
+                        auto& b=w.pBufferInfo[j];auto& src=s.buffers[slot];
+                        assert(b.buffer==src.buffer && b.offset==src.offset && b.range==src.range);
+                    }else{
+                        assert(w.pImageInfo && !w.pBufferInfo);
+                        auto& b=w.pImageInfo[j];auto& src=s.images[slot];
+                        assert(b.imageView==src.imageView && b.sampler==src.sampler &&
+                               b.imageLayout==src.imageLayout);
+                    }
+                }
+            }
+            assert(!remaining);
+        }
+        s.signature=s.signature*131+r.delta.mask;
+        s.writes+=r.active.size();
+        s.items+=n-r.delta.omitted;
+        asm volatile(""::"r"(r.active.data()):"memory");
+    }
+};
+// Check every field outside timing. Expand the packed output back into slots.
+void validate() {
+    State a{},b{};a.check=b.check=true;
+    std::mt19937_64 gen(7);
+    for(unsigned i=0;i<layouts.size();++i)for(int k=0;k<20;++k){
+        Event e{i,unsigned(a.calls),k?gen():~u64(0)};
+        State::handle<false>(&a,(u8*)&e,sizeof e);
+        State::handle<true>(&b,(u8*)&e,sizeof e);
+        assert(a.signature==b.signature && a.items==b.items);
+        assert(a.expanded==b.expanded);
+    }
+}
+struct Sample {double cpu,wait,wall;u64 writes,items,signature;};
+template<class Pipe,bool fast>
+Sample measure(const std::vector<Event>& events,int frames) {
+    State state{};
+    Pipe p(&State::handle<fast>,&state);
+    auto stamp=[&](unsigned n){p.Begin(n);p.Commit(n);p.Drain();};
+    stamp(1);
+    auto clock=[](){return std::chrono::steady_clock::now();};
+    auto start=clock();
+    double wait=0;
+    for(auto& e:events){
+        memcpy(p.Begin(sizeof(e)),&e,sizeof(e));p.Commit(sizeof(e));
+        if((e.serial+1)%28==0){
+            auto t=clock();p.Drain(73,false,18);
+            wait+=std::chrono::duration<double,std::milli>(clock()-t).count();
+        }
+    }
+    p.Drain();
+    double ms=std::chrono::duration<double,std::milli>(clock()-start).count();
+    stamp(2);
+    assert(state.calls==events.size());
+    return {double(state.end-state.begin)*1e-6/frames,wait/frames,ms/frames,state.writes,state.items,state.signature};
+}
+int main(int argc,char** argv){
+    assert(argc==4);
+    pin(atoi(argv[2]));consumer=atoi(argv[3]);
+    setenv("GOW3_PIPE_SPIN_US","5",1);
+    std::ifstream in(argv[1]);
+    unsigned n;
+    while(in>>n){
+        assert(n && n<=64);
+        auto& l=layouts.emplace_back();
+        for(unsigned i=0;i<n;i++){
+            unsigned t;assert(in>>t);
+            if(t/256==1 && t%256>=6)++l.vsbuffers;
+            if(t/256==16 && t%256==2)++l.textures;
+            l.defs.push_back({i,t%256,1,t/256});
+        }
+        l.joins=Gow208::Joins(l.defs);
+    }
+    assert(!layouts.empty());
+    validate();memory_test();
+    if(getenv("R208_CHECK_ONLY"))return 0;
+    std::mt19937_64 g(148);
+    // Use the observed mean size, not a uniform distribution of cache keys.
+    puts("profile draws calls slots omitted grouped cpu207 cpu208 saving wait207 wait208 wall207 wall208 p10 p90");
+    int profile=0;
+    for(auto load:profiles){
+    std::vector<double> weights(layouts.size());
+    double lo=-2,hi=2;
+    for(int it=0;it<40;++it){
+        double sum=0,mass=0;
+        for(unsigned i=0;i<layouts.size();i++){
+            const double n=layouts[i].defs.size();
+            weights[i]=std::exp(n*(lo+hi)/2);
+            mass+=weights[i];sum+=weights[i]*n;
+        }
+        if(sum/mass>load.writes)hi=(lo+hi)/2;else lo=(lo+hi)/2;
+    }
+    std::discrete_distribution<unsigned> pick(weights.begin(),weights.end());
+    unsigned count=load.calls;
+        constexpr int frames=8;
+        std::vector<Event> events;
+        unsigned layout=0;
+        for(unsigned i=0;i<count*frames;++i){
+            auto coin=[&](double p){return g()%100000<p*100000;};
+            if(!i || !coin(load.partial))layout=pick(g);
+            u64 changes=0;
+            for(unsigned j=0;j<layouts[layout].defs.size();++j)
+                if(coin(1-load.omitted/load.partial))changes|=u64{1}<<j;
+            Event e{layout,i,changes};
+            auto& def=layouts[layout];
+            if(def.textures && def.textures<=16 && coin(load.lookups*load.draws/count)){
+                e.miss=coin(load.miss);
+                e.texture=1+g()%(e.miss?64000:500);
+            }
+            for(unsigned j=0;j<std::min(16u,def.vsbuffers);++j)
+                if(coin(load.copies/count/def.vsbuffers))e.ring|=1u<<j;
+            events.push_back(e);
+        }
+        u64 slots=0;
+        for(auto& e:events)slots+=layouts[e.layout].defs.size();
+        printf("%d %d %u %.3f ",++profile,load.draws,count,double(slots)/events.size());
+        std::vector<double> v[7];
+        for(int j=-2;j<17;++j){
+            Sample a,b;
+            auto old=[&]{a=measure<Before::DrawPipe,false>(events,frames);};
+            auto next=[&]{b=measure<After::DrawPipe,true>(events,frames);};
+            if(j&1){old();next();}else{next();old();}
+            assert(a.signature==b.signature && a.items==b.items);
+            if(j<0)continue;
+            double obs[]={a.cpu,b.cpu,a.cpu-b.cpu,a.wait,b.wait,a.wall,b.wall};
+            for(int k=0;k<7;k++)v[k].push_back(obs[k]);
+            if(!j)printf("%.3f %.3f ",1.-double(a.items)/slots,1.-double(b.writes)/a.writes);
+        }
+        for(auto& x:v)std::sort(x.begin(),x.end());
+        for(auto& x:v)printf("%.4f ",x[8]);
+        printf("%.4f %.4f",v[2][1],v[2][15]);
+        puts("");fflush(stdout);
+    }
+}

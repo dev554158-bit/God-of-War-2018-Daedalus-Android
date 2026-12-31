@@ -39,7 +39,7 @@ def tap(label):
                 shell('input','tap',str((x+u)//2),str((y+v)//2))
                 time.sleep(1)
                 return
-        if any(key in label for key in ("720p","540p","1080p","EXPORT","GRAPHICS","Quality","Performance","OFF")):
+        if any(key in label for key in ("720p","480p","540p","1080p","EXPORT","GRAPHICS","Quality","Performance","OFF")):
             area=next((n for n in nodes if n.get("scrollable")=="true" and
                        n.get("package")=="com.daedalus.gow2018"),None)
             if area is not None:
@@ -125,6 +125,8 @@ try:
     tap('OFF|DESATIVADO')
     print('PASS: GSR2 presets by output and native reset')
     tap(r'720p\s*▾')
+    tap('480p')
+    tap(r'480p\s*▾')
     tap('540p')
     capture('selected')
     shell('uiautomator','dump','/sdcard/window.xml')
