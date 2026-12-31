@@ -103,7 +103,14 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
      if (offline165)
          std::fprintf(stderr,"GOW196 mandatory visited=%u reused=%u created=%u failed=%u\n",
              num_total_pipelines,reused201,num_pipelines-reused201,num_total_pipelines-num_pipelines);
-@@ -1197,6 +1247,8 @@
+@@ -1194,9 +1244,15 @@
+         Gow180::Group203(candidates);
+         Gow180::Replay203 memo203;
+         Offline202::Fragment stage202;
++        // Replay203 emits exactly once per compatible fragment group. Its module
++        // stays local to serial replay and is detached after each pipeline.
++        vk::UniqueShaderModule scratch224;
++        u32 created224{}, reused224{};
          u32 attempted{}, accepted{}, reusedOptional{}, skipped202{};
          for (const auto& pair:candidates) {
              if (stopped201()) break;
@@ -112,7 +119,15 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
              auto bytes=pair.build();
              auto advance202=[&] {
                  if (progress) progress(localKeys166+attempted+reusedOptional+skipped202,
-@@ -1220,6 +1272,7 @@
+@@ -1204,6 +1260,7 @@
+             };
+             if (pair.fragment && (warm_stages116[0].contains(pair.fragment->id) ||
+                 !memo203.prepare(pair.fragment->id,bytes,stats202.reused,[&] {
++                    scratch224.reset();
+                     stage202=Offline202::Fragment{};
+                     return stage202.emit(*pair.fragment,bytes,pools,profile,meta201,stats202);
+                 }))) {
+@@ -1220,6 +1277,7 @@
                  continue;
              }
              if (!(attempted%32)) {
@@ -120,7 +135,43 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
                  size_t size181=0;
                  const auto result181=VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPipelineCacheData(
                      instance.GetDevice(),*pipeline_cache,&size181,nullptr);
-@@ -1258,21 +1311,24 @@
+@@ -1236,43 +1294,48 @@
+             rd.Read(version);
+             rd.Read(kind);
+             if (version!=Serialization::PipelineKeyVersion || kind) continue;
+-            vk::ShaderModule temp202{};
+             if (pair.fragment) {
+-                vk::ShaderModuleCreateInfo ci{.codeSize=stage202.spv.size()*sizeof(u32),
+-                                               .pCode=stage202.spv.data()};
+-                auto [result,module]=instance.GetDevice().createShaderModule(ci);
+-                if (result!=vk::Result::eSuccess) {
+-                    std::fprintf(stderr,"GOW181 optional stop PS202 vk=%d\n",int(result));
+-                    break;
++                if (!scratch224) {
++                    vk::ShaderModuleCreateInfo ci{.codeSize=stage202.spv.size()*sizeof(u32),
++                                                   .pCode=stage202.spv.data()};
++                    auto [result,module]=instance.GetDevice().createShaderModuleUnique(ci);
++                    if (result!=vk::Result::eSuccess) {
++                        std::fprintf(stderr,"GOW181 optional stop PS202 vk=%d\n",int(result));
++                        break;
++                    }
++                    scratch224=std::move(module);
++                    ++created224;
++                } else {
++                    ++reused224;
+                 }
+-                temp202=module;
+                 warm_stages116[0].emplace(pair.fragment->id,
+-                    WarmStage116{stage202.info.get(),module,std::nullopt});
++                    WarmStage116{stage202.info.get(),*scratch224,std::nullopt});
+             }
+             SCOPE_EXIT {
+                 Gow180::optional=false;
+-                if (temp202) {
+-                    warm_stages116[0].erase(pair.fragment->id);
+-                    instance.GetDevice().destroyShaderModule(temp202);
+-                }
++                if (pair.fragment) warm_stages116[0].erase(pair.fragment->id);
              };
              Gow180::optional=true;
              Gow180::rejected=false;
@@ -138,6 +189,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
          }
 +        flush223(accepted);
 +        std::fprintf(stderr,"GOW223 total queued=%u failed=%u\n",batch223.queued,batch223.failed);
++        std::fprintf(stderr,"GOW224 scratch created=%u reused=%u\n",created224,reused224);
          const auto ms180=std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::steady_clock::now()-start180).count();
          std::fprintf(stderr,"GOW180 broad sources=%zu planned=%zu attempted=%u built=%u reused=%u skipped=%u ms=%lld\n",
