@@ -61,6 +61,9 @@ case "$selection" in
         export GOW2018_GSR2=1
         resolution="fsr${selection#gsr}" ;;
 esac
+# GSR2 Quality uses the 854x480 input path. Keep the public preset
+# for diagnostics and cache identity, including migrated Android settings.
+if [ "$selection" = gsr720q ]; then resolution=fsr720b; fi
 profile129=$resolution
 export GOW3_UPSCALER=none GOW3_FSR1=0 GOW3_RCAS=0
 case "$resolution" in

@@ -26,7 +26,7 @@ public final class Resolution2018 {
         boolean full="native".equals(out);
         String target=full?"1920×1080":"480p".equals(out)?"854×480":"540p".equals(out)?"960×540":"360p".equals(out)?"640×360":"1280×720";
         if ("off".equals(preset)) return target;
-        String input="q".equals(preset)?(full?"1280×720":"960×540"):(full?"960×540":"640×360");
+        String input="q".equals(preset)?(full?"1280×720":"854×480"):(full?"960×540":"640×360");
         return input+" → "+target;
     }
     public static int[] presets(String output) {

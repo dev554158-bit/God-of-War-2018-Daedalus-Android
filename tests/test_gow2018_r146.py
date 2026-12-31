@@ -8,10 +8,12 @@ B=ROOT/'tools/android/bionic'
 class R146(unittest.TestCase):
     def test_android_profiles(self):
         with patch.dict(os.environ,GOW3_ANDROID_PORT='1'):
-            for mode,src,dst in [('720q','960x540','1280x720'),('720p','640x360','1280x720'),
+            for mode,src,dst in [('720q','854x480','1280x720'),('720p','640x360','1280x720'),
                                  ('1080q','1280x720','1920x1080'),('1080p','960x540','1920x1080')]:
                 self.assertEqual(launch('gsr'+mode)[2:5],[src,dst,'1'])
                 self.assertEqual(launch('gsr'+mode),launch('fsr'+mode))
+            self.assertEqual(launch('gsr720q'),
+                             ['gsr720q','480p','854x480','1280x720','1','854x480','1','1','1'])
             for old in ('fsr720b','fsr720e','gsr720b','gsr720e','424p'):
                 self.assertEqual(launch(old),launch('720p'))
             for mode in ('native','720p','540p','480p','360p'):

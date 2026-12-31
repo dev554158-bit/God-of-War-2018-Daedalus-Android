@@ -30,9 +30,10 @@ class Temporal129(unittest.TestCase):
     def test_presets(self):
         strings = {s.attrib['name']:s.text for s in ET.parse(ANDROID/'res/values/strings.xml').iter('string')}
         common = (ANDROID/'java/ro/cobrabm/fexdroid/Resolution2018.java').read_text()
-        for code,(w,h) in PRESETS.items():
+        for code,size in PRESETS.items():
             for backend in ('fsr','gsr'):
                 name = backend+'720'+code
+                w,h = (854,480) if name == 'gsr720q' else size
                 self.assertEqual(launch(name),[name,f'{h}p',f'{w}x{h}','1280x720',
                     str(int(backend=='gsr')),f'{w}x{h}','1','1','1'])
                 if backend=='fsr' or code in ('b','e'):
