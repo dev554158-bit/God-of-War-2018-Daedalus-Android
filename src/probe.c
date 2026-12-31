@@ -654,8 +654,7 @@ static void setup_affinity79(void) {
     for (int i=0; i<6; ++i) CPU_SET(i, &pool);
     if (sched_setaffinity(0, sizeof(pool), &pool) ||
         sched_getaffinity(0, sizeof(actual), &actual)) {
-        fprintf(stderr,"GOW79 pool setup failed errno=%d, fallback=auto\n", errno);
-        setenv("GOW3_AFFINITY_PROFILE","0",1);
+        fprintf(stderr,"GOW79 pool setup failed errno=%d, keeping worker targets\n", errno);
         return;
     }
     if (have_launch && !getenv("GOW3_COPY_THREADS")) {

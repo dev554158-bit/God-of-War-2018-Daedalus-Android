@@ -13,6 +13,81 @@ def run(source,extra=()):
         subprocess.run([exe,*extra],check=True)
 
 class Pressure(unittest.TestCase):
+    def test_submission_cpu_temporarily_unavailable(self):
+        run(r"""
+#include <sched.h>
+#include <cassert>
+#include <cerrno>
+static cpu_set_t mask;
+static int error=EINVAL, expected;
+static unsigned attempts;
+int read_mask(int,size_t,cpu_set_t* result) { *result=mask; return 0; }
+int set_mask(int,size_t,const cpu_set_t* request) {
+    ++attempts;
+    if(expected>=0) assert(CPU_COUNT(request)==1 && CPU_ISSET(expected,request));
+    else {
+        assert(CPU_COUNT(request)==6);
+        for(int i=0;i<6;++i) assert(CPU_ISSET(i,request));
+    }
+    if(error) {errno=error; return -1;}
+    mask=*request;
+    return 0;
+}
+#define __ANDROID__ 1
+#define sched_getaffinity read_mask
+#define sched_setaffinity set_mask
+#include "gow3_affinity.h"
+int main() {
+    setenv("GOW3_AFFINITY_PROFILE","5",1);
+    using namespace Gow3Affinity;
+    for (Worker worker : {Worker::GpuComm,Worker::DrawRec}) {
+        Registry().workers[42]=worker;
+        const int cpu=worker==Worker::DrawRec?7:6;
+        expected=cpu;
+        auto audit=[&](AuditRetry& retry){Audit(42,WorkerName(worker),1,true,retry);};
+        AuditRetry retry;
+        CPU_ZERO(&mask);
+        CPU_SET(cpu,&mask);
+        attempts=0;
+        audit(retry);
+        assert(!attempts);
+        CPU_ZERO(&mask);
+        CPU_SET(0,&mask);
+        CPU_SET(1,&mask);
+        error=EINVAL;
+        audit(retry);
+        assert(attempts==1 && retry.skip==3 && CPU_COUNT(&mask)==2);
+        error=0;
+        for(int i=0;i<4;++i) audit(retry);
+        assert(attempts==2 && CPU_ISSET(cpu,&mask) && !retry.failures);
+        CPU_ZERO(&mask);
+        CPU_SET(1,&mask);
+        error=EINVAL;
+        attempts=0;
+        for (int i=0;i<40;++i) audit(retry);
+        assert(attempts==4 && CPU_ISSET(1,&mask));
+        CPU_ZERO(&mask);
+        CPU_SET(cpu,&mask);
+        for (int i=0;i<32;++i) audit(retry);
+        assert(attempts==4 && !retry.failures);
+        CPU_SET(1,&mask);
+        error=EPERM;
+        audit(retry);
+        assert(retry.skip==3);
+    }
+    error=0;
+    expected=-1;
+    Registry().workers[43]=Worker::VkRecorder;
+    for(int tid:{43,44}) {
+        CPU_ZERO(&mask);
+        CPU_SET(7,&mask);
+        AuditRetry retry;
+        Audit(tid,"helper",7,true,retry);
+        assert(CPU_COUNT(&mask)==6 && !CPU_ISSET(6,&mask) && !CPU_ISSET(7,&mask));
+    }
+}
+""")
+
     def test_ignored_mask(self):
         run(r'''
 #include <sched.h>

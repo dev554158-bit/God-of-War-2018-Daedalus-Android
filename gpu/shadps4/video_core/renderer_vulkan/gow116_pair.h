@@ -22,10 +22,10 @@ class PairLane {
         auto& self = *static_cast<PairLane*>(ptr);
 #if defined(__ANDROID__)
         pthread_setname_np(pthread_self(), "GowPair");
-        // The caller may be pinned to CPU 6. Keep the helper off GpuComm.
+        // The caller may be pinned to CPU 6. Reserve 6 for GpuComm and 7 for DrawRec.
         cpu_set_t mask;
         CPU_ZERO(&mask);
-        for (int i=0; i<CPU_SETSIZE; ++i) if (i!=6) CPU_SET(i,&mask);
+        for (int i=0; i<CPU_SETSIZE; ++i) if (i!=6 && i!=7) CPU_SET(i,&mask);
         if (sched_setaffinity(0,sizeof(mask),&mask)!=0) {
             std::lock_guard lock(self.mutex);
             self.stop=true;

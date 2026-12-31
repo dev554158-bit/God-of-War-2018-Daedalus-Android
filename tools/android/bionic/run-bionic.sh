@@ -301,10 +301,6 @@ case "${GOW138_RAM_PROFILE:-stock}" in
 esac
 affinity_profile=5
 affinity_name='GpuComm 6 / DrawRec 7 / VkRecorder 0-5'
-if [ "$chip" = 0x43030b00 ]; then
-    affinity_profile=1
-    affinity_name='GpuComm 6 / DrawRec 7 / VkRecorder 5'
-fi
 export GOW3_AFFINITY_PROFILE="$affinity_profile"
 # The game-specific sampler cap is the only user-facing anisotropy setting.
 export GOW3_ANISOTROPY=0 GOW3_FRAMES_AHEAD=2

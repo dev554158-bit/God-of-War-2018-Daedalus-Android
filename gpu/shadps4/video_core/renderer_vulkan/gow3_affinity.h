@@ -164,7 +164,19 @@ inline void Audit(int tid, const char* name, int last, bool active, AuditRetry& 
         for (unsigned i=0; i<request.count; ++i) CPU_SET(request.cpus[i], &target);
     }
     const bool violation=Outside(current,target);
-    if (!violation) retry={};
+    const bool submission=!general && it->second!=Worker::VkRecorder &&
+                          Requested(profile,it->second).count==1;
+    const bool recovering=submission && retry.failures!=0;
+    auto restored=[&](const cpu_set_t& mask) {
+        if (recovering) {
+            char effective[128];
+            FormatCpus(mask,effective,sizeof(effective));
+            std::fprintf(stderr,"GOW79 restored tid=%d name=%s effective=%s source=%s\n",
+                         tid,name,effective,violation?"audit":"system");
+        }
+        retry={};
+    };
+    if (!violation) restored(current);
     int error=0;
     if (violation && sched_setaffinity(tid,sizeof(target),&target)) error=errno;
     if (violation || (active && last==6 && !CPU_ISSET(6,&target))) {
@@ -173,9 +185,11 @@ inline void Audit(int tid, const char* name, int last, bool active, AuditRetry& 
         if (violation && (error || readError || Outside(after,target))) {
             retry.rejected();
             if (retry.failures>1) return;
-        } else retry={};
-        std::fprintf(stderr,"GOW79 audit tid=%d name=%s last=%d before6=%d before7=%d repair=%d errno=%d readError=%d after6=%d after7=%d\n",
-            tid,name,last,!!CPU_ISSET(6,&current),!!CPU_ISSET(7,&current),int(violation),error,readError,!!CPU_ISSET(6,&after),!!CPU_ISSET(7,&after));
+        } else if (violation) restored(after);
+        char effective[128];
+        FormatCpus(after,effective,sizeof(effective));
+        std::fprintf(stderr,"GOW79 audit tid=%d name=%s last=%d before6=%d before7=%d repair=%d errno=%d readError=%d after6=%d after7=%d effective=%s retrySamples=%u\n",
+            tid,name,last,!!CPU_ISSET(6,&current),!!CPU_ISSET(7,&current),int(violation),error,readError,!!CPU_ISSET(6,&after),!!CPU_ISSET(7,&after),effective,retry.failures ? retry.skip+1 : 0);
     }
 }
 
