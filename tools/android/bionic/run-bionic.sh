@@ -551,7 +551,6 @@ if [ -n "$generation" ]; then
     unset GOW109_CACHE MESA_SHADER_CACHE_DISABLE GOW73_DISABLE GOW74_DISABLE
     unset GOW75_DISABLE GOW76_DISABLE GOW77_DISABLE GOW78_DISABLE
     if [ "$action" = precompile ]; then
-        unset GOW60_DISABLE_PORTABLE GOW61_DISABLE_SEARCH GOW62_DISABLE_WORK
         export GOW3_DRIVER_CACHE_LOAD=0
         if [ "$companion135" = 135 ]; then
             if [ -s "$generation/played181" ]; then
@@ -561,10 +560,13 @@ if [ -n "$generation" ]; then
                 export GOW3_DRIVER_CACHE_LOAD=1
                 echo "GOW137 verified primary reused for incremental precompile"
             fi
-            export GOW2018_IR3_83=1
-            echo "GOW135 Turnip IR3_83 offline=1 ubo=${GOW3_UBO:-2}"
+            # Match gameplay on R73-135. The IR3_83 override enables repeated
+            # trial compilation on 8 Elite even for speculative pipelines.
+            echo "GOW219 R73-135 offline search=off serial=1 generation=${generation##*/}"
+        else
+            unset GOW60_DISABLE_PORTABLE GOW61_DISABLE_SEARCH GOW62_DISABLE_WORK
+            echo "GOW123 R73 offline search=enabled serial=1 generation=${generation##*/}"
         fi
-        echo "GOW123 R73 offline search=enabled serial=1 generation=${generation##*/}"
     else
         export GOW123_RESTORE=1 GOW3_DRIVER_CACHE_LOAD=1
         echo "GOW123 R73 restore search=off serial=1 generation=${generation##*/}"

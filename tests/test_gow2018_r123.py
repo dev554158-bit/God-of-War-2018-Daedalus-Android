@@ -91,7 +91,7 @@ class R73(unittest.TestCase):
             self.assertEqual(found,key)
         cfg=dict(driver_key=key,identity=f'custom-{key}-{lib}  path-gow131-ubo2')
         self.assertEqual(self.launch('game',**cfg)['GOW137_ORDERED'],'1')
-        self.assertEqual(self.launch(**cfg)['GOW2018_IR3_83'],'1')
+        self.assertNotIn('GOW2018_IR3_83',self.launch(**cfg))
         for delta in (dict(identity=f'custom-{key}-{LIB}  path'),dict(level='1'),dict(level='2'),dict(selection='540p')):
             self.assertNotIn('GOW137_ORDERED',self.launch('game',**(cfg|delta)))
 
@@ -101,9 +101,9 @@ class R73(unittest.TestCase):
         profile = dict(driver_key=package, identity=f'custom-{package}-{library}  path-gow131-ubo2',
                        GOW2018_IR3_83='stale')
         offline = self.launch(**profile)
-        self.assertEqual(offline['GOW2018_IR3_83'], '1')
+        self.assertNotIn('GOW2018_IR3_83',offline)
         self.assertEqual(offline['GOW3_GPU_COMPILER_WORKERS'], '1')
-        self.assertFalse(any(k in offline for k in FLAGS))
+        self.assertTrue(all(offline[k]=='1' for k in FLAGS))
         self.assertNotIn('GOW2018_IR3_83', self.launch(GOW2018_IR3_83='stale'))
         for change in (dict(level='1'),dict(level='2'),dict(selection='540p'),
                        dict(identity=f'custom-{package}-{LIB}  path'),dict(profile59='0')):
@@ -119,9 +119,10 @@ class R73(unittest.TestCase):
         library = '8253395062fa4af49591a5deaa4a89359ec68cb614dfcc901c7e25136773004f'
         profile = dict(driver_key=package, identity=f'custom-{package}-{library}  path-gow131-ubo2',
                        selection='gsr720q')
-        for preset in ('gsr720q','gsr720b','gsr720e','gsr720p'):
+        for preset in ('gsr720u','gsr720q','gsr720b','gsr720e','gsr720p'):
             env = self.launch(**(profile | dict(selection=preset)))
-            self.assertEqual(env['GOW2018_IR3_83'], '1')
+            self.assertNotIn('GOW2018_IR3_83',env)
+            self.assertTrue(all(env[k]=='1' for k in FLAGS))
             self.assertNotIn('GOW137_ORDERED',env)
         game = self.launch('game',**profile)
         self.assertEqual(game['GOW137_ORDERED'],'1')
