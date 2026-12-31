@@ -83,7 +83,7 @@ void send(Pipe& pipe,const Event& e) {
     }
     pipe.Commit(size);
 }
-u64 receive(const Event& e,const Layout& l,const u8* p,bool ahead,u64* hashes){
+template<bool fast> u64 receive(const Event& e,const Layout& l,const u8* p,bool ahead,u64* hashes){
     const auto nb=l.vsbuffers;
     const auto ni=e.texture?l.textures:0;
     u64 sig=0;
@@ -103,9 +103,9 @@ u64 receive(const Event& e,const Layout& l,const u8* p,bool ahead,u64* hashes){
             if(ahead && ni>=3)memcpy(&t,p+32*j,32);
             else {
                 t=resources[j].GetSharp(st);
-                assert(t && valid(t));hashes[j]=hash(t,resources[j]);
+                assert(t && valid(t));hashes[j]=fast?hash(t,resources[j]):XXH3_64bits(&t,32);
             }
-            if(e.miss)sig+=t.words[0];
+            if(e.miss)sig+=t.words[0]+(fast?hashes[j]:hash(t,resources[j]));
         }
     }
     return sig;

@@ -59,7 +59,7 @@ struct State {
         assert(e.serial==s.calls++);
         if(!s.check){
             u64 hashes[16];
-            if(model209)s.signature+=Model::receive(e,l,data+sizeof(Event),size>sizeof(Event),hashes);
+            if(model209)s.signature+=Model::receive<fast>(e,l,data+sizeof(Event),size>sizeof(Event),hashes);
             if(e.texture)s.signature+=tx[fast].lookup<fast>(e.texture,l.textures,e.miss,model209?hashes:nullptr);
             Shader::Info vs{l.vsbuffers},ps{1};
             RingBinding binds[16];
