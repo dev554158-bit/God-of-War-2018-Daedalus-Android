@@ -36,7 +36,7 @@ int main(int argc,char** argv) {
 }
 """,text=True)
             for mode,src,dst in [('1080q','1280x720','1920x1080'),('1080p','960x540','1920x1080'),
-                                 ('720q','960x540','1280x720'),('720p','640x360','1280x720')]:
+                                 ('720q','854x480','1280x720'),('720p','640x360','1280x720')]:
                 for prefix in ('gsr','fsr'):
                     cmd='setting(){ echo "$mode"; }\n'+logic+'echo "$GOW2018_GSR2 $GOW3_RENDER_RES $GOW3_OUTPUT_RES ${GOW3_SCREEN_W}x${GOW3_SCREEN_H} $selection"'
                     row=subprocess.check_output(['sh','-ec',cmd],text=True,
