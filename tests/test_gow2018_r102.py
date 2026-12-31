@@ -26,10 +26,11 @@ struct Recorder {
     struct Epoch { W id{}; W VertexEpoch102() { return id; } } scheduler;
     State last_vertex102, actual;
     Gow217::Layout<32> layout217;
-    W checked217{}, reused217{};
+    W checked217{}, reused217{}, skipped_empty221{};
     W vertex_epoch102=~0u, skipped_layout102{}, skipped_streams102{}, vertex_calls102{};
     void draw(State& v) {
         const W num_buffers=v.num_buffers;
+        const bool empty_input221=!num_buffers && v.bindings.empty() && v.attributes.empty();
         const bool dynamic_input=true;
         STATE_CODE
         if (sendLayout) { actual.bindings=v.bindings; actual.attributes=v.attributes; }
