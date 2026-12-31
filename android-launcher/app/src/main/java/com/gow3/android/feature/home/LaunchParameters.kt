@@ -137,7 +137,7 @@ internal fun LaunchSettings(ini: Map<String, String>, graphics: Boolean, save: (
                         if (presets.size > 1) {
                             Text(stringResource(R.string.gsr_title), color = LauncherColors.gold,
                                 fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            val modes = listOf("off", "q", "p")
+                            val modes = Resolution2018.modes(output)
                             presets.forEachIndexed { index, label ->
                                 val selected = Resolution2018.quality(raw) == modes[index]
                                 com.gow3.android.ui.NordicChoice(stringResource(label), selected, Modifier.fillMaxWidth()) {

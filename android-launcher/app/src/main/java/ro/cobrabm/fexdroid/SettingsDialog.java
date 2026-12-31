@@ -232,11 +232,14 @@ final class SettingsDialog {
         Options options=new Options();
         String raw=get("render_resolution","720p");
         Entry res=new Entry("Output resolution",RESOLUTION_NAMES,indexOf(RESOLUTION_VALUES,Resolution2018.output(raw),3));
-        String[] modes={"off","q","p"};
-        Entry quality=new Entry("GSR2",new String[]{"Off","",""},indexOf(modes,Resolution2018.quality(raw),0));
+        Entry quality=new Entry("GSR2",new String[]{"Off"},0);
+        String[] selectedMode={Resolution2018.quality(raw)};
+        quality.onSelect=()->selectedMode[0]=Resolution2018.modes(RESOLUTION_VALUES[res.selected])[quality.selected];
         res.onSelect=()->{
-            int[] presets=Resolution2018.presets(RESOLUTION_VALUES[res.selected]);
-            if(quality.selected>=presets.length)quality.selected=0;
+            String output=RESOLUTION_VALUES[res.selected];
+            int[] presets=Resolution2018.presets(output);
+            quality.selected=Resolution2018.presetIndex(Resolution2018.encode(output,selectedMode[0]));
+            quality.onSelect.run();
             quality.labels=new String[presets.length];
             for(int i=0;i<presets.length;i++)quality.labels[i]=activity.getString(presets[i]);
             quality.update();
@@ -255,7 +258,7 @@ final class SettingsDialog {
         commit.setTextColor(0xffa6e3f2);commit.setBackgroundColor(0xff214454);
         commit.setOnClickListener(v->{
             changed.put("render_resolution",Resolution2018.encode(
-                RESOLUTION_VALUES[res.selected], modes[quality.selected]));
+                RESOLUTION_VALUES[res.selected], selectedMode[0]));
             apply(changed);
         });
         box.addView(commit,new LinearLayout.LayoutParams(-1,dp(48)));

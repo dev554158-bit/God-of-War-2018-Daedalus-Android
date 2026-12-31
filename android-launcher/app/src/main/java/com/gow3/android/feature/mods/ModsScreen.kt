@@ -50,7 +50,7 @@ internal fun GraphicsEffects(ini: Map<String, String>, save: (Map<String, String
         "fsr720e" -> 424
         "native", "1080p", "1920x1080" -> 1080
         "720p", "1280x720", "gsr1080q", "fsr1080q" -> 720
-        "540p", "960x540", "gsr1080p", "fsr1080p" -> 540
+        "540p", "960x540", "gsr720u", "gsr1080p", "fsr1080p" -> 540
         "360p", "640x360", "gsr720p", "fsr720p" -> 360
         else -> 0
     }

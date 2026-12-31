@@ -65,13 +65,16 @@ case "$resolution" in
 esac
 selection=$resolution
 case "$selection" in
-    gsr720q|gsr720b|gsr720e|gsr720p|gsr1080q|gsr1080p)
+    gsr720u|gsr720q|gsr720b|gsr720e|gsr720p|gsr1080q|gsr1080p)
         export GOW2018_GSR2=1
         resolution="fsr${selection#gsr}" ;;
 esac
 # GSR2 Quality uses the 854x480 input path. Keep the public preset
 # for diagnostics and cache identity, including migrated Android settings.
-if [ "$selection" = gsr720q ]; then resolution=fsr720b; fi
+case "$selection" in
+    gsr720u) resolution=fsr720q ;;
+    gsr720q) resolution=fsr720b ;;
+esac
 profile129=$resolution
 export GOW3_UPSCALER=none GOW3_FSR1=0 GOW3_RCAS=0
 case "$resolution" in
@@ -528,7 +531,7 @@ if { [ "$turnip" = custom ] || [ "$turnip" = gen8 ]; } && [ "${level:-0}" = 0 ] 
     esac
     case "${selection:-720p}" in
         720p) ;;
-        gsr720q|gsr720b|gsr720e|gsr720p|gsr1080q|gsr1080p) [ "$companion135" = 135 ] || companion135=0 ;;
+        gsr720u|gsr720q|gsr720b|gsr720e|gsr720p|gsr1080q|gsr1080p) [ "$companion135" = 135 ] || companion135=0 ;;
         *) companion135=0 ;;
     esac
     if [ "$companion135" = 135 ]; then

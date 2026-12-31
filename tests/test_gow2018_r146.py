@@ -12,6 +12,8 @@ class R146(unittest.TestCase):
                                  ('1080q','1280x720','1920x1080'),('1080p','960x540','1920x1080')]:
                 self.assertEqual(launch('gsr'+mode)[2:5],[src,dst,'1'])
                 self.assertEqual(launch('gsr'+mode),launch('fsr'+mode))
+            self.assertEqual(launch('gsr720u'),
+                             ['gsr720u','540p','960x540','1280x720','1','960x540','1','1','1'])
             self.assertEqual(launch('gsr720q'),
                              ['gsr720q','480p','854x480','1280x720','1','854x480','1','1','1'])
             for old in ('fsr720b','fsr720e','gsr720b','gsr720e','424p'):

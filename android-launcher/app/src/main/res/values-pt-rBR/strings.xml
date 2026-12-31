@@ -224,8 +224,9 @@
     <string name="pipeline_precompile_failed_detail">Falha na compilação offline: %1$s</string>
     <string name="param_render_resolution">Resolução de saída</string>
     <string name="gsr_title">GSR2</string>
-    <string name="gow_gsr720q">Ultra qualidade</string>
-    <string name="gow_gsr720p">Desempenho</string>
+    <string name="gow_gsr720u">Ultra qualidade (540p)</string>
+    <string name="gow_gsr720q">Qualidade (480p)</string>
+    <string name="gow_gsr720p">Desempenho (360p)</string>
     <string name="gow_gsr1080q">Qualidade</string>
     <string name="gow_gsr1080p">Desempenho</string>
     <string name="nav_files">ARQUIVOS</string>

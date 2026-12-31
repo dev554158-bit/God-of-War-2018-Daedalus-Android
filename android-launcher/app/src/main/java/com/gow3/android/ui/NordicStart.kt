@@ -75,7 +75,7 @@ internal fun NordicStart(busy:Boolean, play:()->Unit, graphics:()->Unit, driver:
                     }
                 }
             }
-            NordicLink(R.drawable.ic_tune,stringResource(R.string.graphics_title),if (quality=="off") output else stringResource(Resolution2018.presets(Resolution2018.output(raw))[if (quality=="q") 1 else 2]),true,graphics)
+            NordicLink(R.drawable.ic_tune,stringResource(R.string.graphics_title),if (quality=="off") output else stringResource(Resolution2018.presets(Resolution2018.output(raw))[Resolution2018.presetIndex(raw)]),true,graphics)
             val selection=GpuDriverManager.selected(context)
             NordicLink(R.drawable.ic_settings,stringResource(R.string.gpu_driver_title),when {
                 selection.startsWith("custom:")->stringResource(R.string.custom_vulkan)
