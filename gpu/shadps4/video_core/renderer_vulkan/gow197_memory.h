@@ -69,6 +69,8 @@ struct Pressure {
 
     void update(Memory m, Bytes now, Bytes frame) {
         memory=m;
+        consecutiveLow=m.known && m.available<1024*MiB
+            ? std::min(3u,consecutiveLow+1) : 0;
         if (m.known) {
             if (!samples || m.available<minimum) minimum=m.available;
             ++samples;
@@ -80,6 +82,10 @@ struct Pressure {
         cursor=(cursor+1)%12;
         next=now+250;
     }
+    // Do not react to one transient sample. Only reduce cold retention
+    // after three consecutive readings below 1 GiB, on any GPU.
+    unsigned consecutiveLow{};
+    bool sustained() const { return consecutiveLow>=3; }
     bool urgent() const { return active && memory.available < memory.reserve()/2; }
     // Only retry a small release if bookkeeping and destruction were cheap.
     // The time check limits starting more work, not the driver's free latency.
@@ -130,7 +136,7 @@ struct Pressure {
         }
         // These are targets for idle retention, never limits on transfers.
         const bool compactPressure=Compact() && memory.available<memory.reserve();
-        const Bytes target = compactPressure ? (urgent() ? 128 : 192)
+        const Bytes target = sustained() ? (urgent() ? 96 : 128) : compactPressure ? (urgent() ? 128 : 192)
                            : urgent() ? 384 : memory.available < memory.reserve() ? 512 : 640;
         if (total <= target*MiB) return 0;
         if (largest>=blockSize) {
@@ -141,7 +147,7 @@ struct Pressure {
         for (std::size_t c=0;c<rings.size();++c) {
             auto& ring=rings[c];
             const Bytes floor=Gow118::floor_blocks(c==upload,keep);
-            const Bytes idle=compactPressure ? (c==upload ? (urgent()?4:8) : 1) : floor;
+            const Bytes idle=sustained() ? (c==upload ? (urgent()?3:4) : 1) : compactPressure ? (c==upload ? (urgent()?4:8) : 1) : floor;
             if (ring.blocks.size()<=std::min(idle,floor)) continue;
             for (std::size_t i=ring.blocks.size();i-- > 0;) {
                 const auto& b=ring.blocks[i];

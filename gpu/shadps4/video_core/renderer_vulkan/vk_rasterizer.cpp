@@ -21,6 +21,7 @@
 #include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "shader_recompiler/runtime_info.h"
+#include "shader_recompiler/gow203_atlas.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -1695,8 +1696,17 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         u32(blend0.color_dst_factor)==5 && u32(blend0.color_func)==0;
     if ((opaque101 || alpha101) && Regs().depth_control.depth_enable && !vs.images.empty()) {
         GowGraphicsLog::geometryCandidates.fetch_add(1,std::memory_order_relaxed);
-        const auto* prepared=FindPreparedStage(vs);
-        const auto tex=prepared ? prepared->image_sharps[0] : vs.images[0].GetSharp(vs);
+        // R101 checks the guest array before R203 changes its shape. A prepared
+        // view may already be mapped. Re-read only the two alpha variants from
+        // the packet snapshot. Keep the usable atlas for opaque geometry.
+        const auto tex=[&] {
+            if (alpha101 && filterGeometry) {
+                const Gow203::Original original{};
+                return vs.images[0].GetSharp(vs);
+            }
+            const auto* prepared=FindPreparedStage(vs);
+            return prepared ? prepared->image_sharps[0] : vs.images[0].GetSharp(vs);
+        }();
         badGeometry=tex && tex.width==255 && tex.height==0 && tex.NumLevels()==1 &&
                     tex.NumLayers()==4096 && tex.NumLayers()>instance.MaxImageArrayLayers();
     }

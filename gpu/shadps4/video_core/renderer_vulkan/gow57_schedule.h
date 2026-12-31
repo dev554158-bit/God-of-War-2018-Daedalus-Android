@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <cstring>
 #include "gow161_gpu.h"
+#include "gow_hdr_overlay.h"
 #include "gow162_gpu.h"
 #include "gow163_gpu.h"
 namespace Gow57 {
@@ -704,7 +705,7 @@ inline bool candidate(uint64_t id) {
     if (::Vulkan::Gow162::profile(id) || ::Vulkan::Gow162::lookup(id)) return true;
     if (enabled() && experimental115()) for (const auto& row:schedules111) if (row.shader==id) return true;
     if(enabled() && (fixed110(id) || material102(id))) return true;
-    if(useSky95(id)) return true;
+    if(id==0xa78f6982ULL) return true;
     if (tiles58(id)) return true;
     if(!enabled())return false;
     if (id==0x36a43e99 || id==0x4939957c) return true;
@@ -745,7 +746,11 @@ inline void prepareOriginal(std::vector<W>& code,uint64_t id) {
 
 inline void prepare(std::vector<W>& code,uint64_t id) {
     if (id==0x2b5ba6df && std::getenv("GOW111_NO_TAA")) return;
+    const bool overlay=id==0xa78f6982ULL && GowHdrOverlay::matches(code);
     prepareOriginal(code,id);
+    // Run after the original fingerprint-dependent sky repair / scheduling.
+    if (overlay && GowHdrOverlay::insert(code))
+        std::fprintf(stderr,"GOW HDR overlay guard active layers=2\n");
     if (enabled() && work110(code,id))
         std::fprintf(stderr,"GOW110 fixed compute=%08x words=%zu\n",W(id),code.size());
     if (enabled() && (id==0x36a43e99 || id==0x4939957c)) {
