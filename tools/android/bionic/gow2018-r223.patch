@@ -39,13 +39,25 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
          warmup_pool->Push([this, key = sel.graphics_key, infos = sel.infos,
                             runtime_infos = sel.runtime_infos, fetch = sel.fetch_shader,
                             modules = sel.modules, sdata]() mutable {
-@@ -1112,6 +1127,35 @@
+@@ -1097,10 +1112,11 @@
+         pool = std::make_unique<WarmupPool>(warmup_threads);
+         warmup_pool = pool.get();
+     }
++    Gow223::Batch batch223;
+     // In parallel mode the screen follows the pipelines built, not the ones read.
+     const auto report = [&] {
+         if (progress) {
+-            const u32 done = pool ? pool->built + pool->failed : num_total_pipelines;
++            const u32 done = pool ? pool->built + pool->failed : num_total_pipelines - batch223.count;
+             progress(done, std::max(expected, num_total_pipelines));
+         }
+     };
+@@ -1112,6 +1128,34 @@
          sizeof(GraphicsPipelineKey)==352 ? std::getenv("GOW180_PLAN") : nullptr;
      const auto hash180=[](const Gow180::Bytes& b){return XXH3_64bits(b.data()+8,352);};
      Gow180::Sources sources180;
 +    // Only the verified cold R73-135 path uses two driver workers. Keep
 +    // restores, replay, low-memory devices and PS202 scratch modules serial.
-+    Gow223::Batch batch223;
 +    std::unique_ptr<WarmupPool> workers223;
 +    if (path180 && !pool && !plan166.keys && !Gow196::snapshot && Gow123::Root() &&
 +        std::getenv("GOW223_COLD") && !std::getenv("GOW223_SERIAL") &&
@@ -75,7 +87,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
      u32 reused201{};
      const auto load166 = [&](std::vector<u8>&& data) {
              ++num_total_pipelines;
-@@ -1140,19 +1184,25 @@
+@@ -1140,19 +1184,27 @@
  
              bool result{};
              if (is_compute) {
@@ -88,7 +100,9 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
  
              if (result) {
 -                if (offline165 && Gow196::progress.enabled) Gow196::progress.done.insert(tag196);
-+                if (offline165 && !workers223 && Gow196::progress.enabled) Gow196::progress.done.insert(tag196);
++                // Compute builds stay synchronous even when a graphics pool exists.
++                if (offline165 && (is_compute || !workers223) && Gow196::progress.enabled)
++                    Gow196::progress.done.insert(tag196);
                  if (!original180.empty()) sources180.Add(hash180(original180),original180);
                  ++num_pipelines;
 +                if (batch223.count==Gow223::Batch::Capacity) flush223(num_pipelines);
@@ -103,7 +117,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
      if (offline165)
          std::fprintf(stderr,"GOW196 mandatory visited=%u reused=%u created=%u failed=%u\n",
              num_total_pipelines,reused201,num_pipelines-reused201,num_total_pipelines-num_pipelines);
-@@ -1194,9 +1244,15 @@
+@@ -1194,16 +1246,23 @@
          Gow180::Group203(candidates);
          Gow180::Replay203 memo203;
          Offline202::Fragment stage202;
@@ -118,8 +132,9 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
 +                flush223(accepted);
              auto bytes=pair.build();
              auto advance202=[&] {
-                 if (progress) progress(localKeys166+attempted+reusedOptional+skipped202,
-@@ -1204,6 +1260,7 @@
+-                if (progress) progress(localKeys166+attempted+reusedOptional+skipped202,
++                if (progress) progress(localKeys166+attempted+reusedOptional+skipped202-batch223.count,
+                                        expected+u32(candidates.size()));
              };
              if (pair.fragment && (warm_stages116[0].contains(pair.fragment->id) ||
                  !memo203.prepare(pair.fragment->id,bytes,stats202.reused,[&] {
@@ -127,7 +142,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
                      stage202=Offline202::Fragment{};
                      return stage202.emit(*pair.fragment,bytes,pools,profile,meta201,stats202);
                  }))) {
-@@ -1220,6 +1277,7 @@
+@@ -1220,6 +1279,7 @@
                  continue;
              }
              if (!(attempted%32)) {
@@ -135,7 +150,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
                  size_t size181=0;
                  const auto result181=VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPipelineCacheData(
                      instance.GetDevice(),*pipeline_cache,&size181,nullptr);
-@@ -1236,43 +1294,48 @@
+@@ -1236,43 +1296,48 @@
              rd.Read(version);
              rd.Read(kind);
              if (version!=Serialization::PipelineKeyVersion || kind) continue;
