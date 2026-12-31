@@ -453,7 +453,8 @@ private:
     boost::container::static_vector<ImageBindingInfo, Shader::NUM_IMAGES * 6> image_bindings;
     Gow217::Layout<MaxVertexBufferCount> layout217;
     Gow217::StreamMap<MaxVertexBufferCount> streams217;
-    u32 checked217{}, reused217{};
+    u32 checked217{}, reused217{}, skipped_empty221{};
+    bool empty_input221{};
     struct VertexBinds {
         VertexInputs<vk::VertexInputAttributeDescription2EXT> attributes;
         VertexInputs<vk::VertexInputBindingDescription2EXT> bindings;

@@ -2284,22 +2284,32 @@ void Rasterizer::EmitVertexBuffers() {
         const auto epoch=scheduler.VertexEpoch102();
         const bool valid=epoch==vertex_epoch102;
         auto& prev=last_vertex102;
-        sendLayout=!valid || (!layout217.emitted &&
-                    (prev.bindings!=v.bindings || prev.attributes!=v.attributes));
-        changed=Gow109::UpdateStreams(prev,v,valid);
-        sendStreams=changed.count!=0;
-        if (sendLayout) {
-            prev.bindings=v.bindings;
-            prev.attributes=v.attributes;
+        // Shader-pulled vertices have no Vulkan streams. An epoch change
+        // or a transition from a populated layout must still emit empty state.
+        if (empty_input221 && valid && !prev.num_buffers &&
+            prev.bindings.empty() && prev.attributes.empty()) {
+            ++skipped_empty221;
+            sendLayout = false;
+        } else {
+            sendLayout=!valid || (!layout217.emitted &&
+                        (prev.bindings!=v.bindings || prev.attributes!=v.attributes));
+            changed=Gow109::UpdateStreams(prev,v,valid);
+            sendStreams=changed.count!=0;
+            if (sendLayout) {
+                prev.bindings=v.bindings;
+                prev.attributes=v.attributes;
+            }
+            layout217.emitted=layout217.count!=0;
+            vertex_epoch102=epoch;
         }
-        layout217.emitted=layout217.count!=0;
-        vertex_epoch102=epoch;
         skipped_layout102+=!sendLayout;
         skipped_streams102+=num_buffers && !sendStreams;
         if (++vertex_calls102==65536) {
             std::fprintf(stderr,"GOW102 vertex calls=65536 layoutsSaved=%u streamsSaved=%u\n",
                          skipped_layout102,skipped_streams102);
             std::fprintf(stderr,"GOW217 dynamic=%u layoutsReused=%u\n",checked217,reused217);
+            std::fprintf(stderr,"GOW221 emptyInputReused=%u\n",skipped_empty221);
+            skipped_empty221=0;
             checked217=reused217=0;
             vertex_calls102=skipped_layout102=skipped_streams102=0;
         }
@@ -2363,6 +2373,10 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
                                       const PreparedDraw* prepared) {
     const auto& regs = Regs();
     auto& v = vertex_binds;
+    const auto& fetch = pipeline->GetFetchShader();
+    const bool empty = !fetch || fetch->attributes.empty();
+    if (empty && empty_input221) return;
+    empty_input221 = empty;
     v.num_buffers = 0;
     v.host_buffers.clear();
     v.host_offsets.clear();
@@ -2373,8 +2387,7 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> divisors;
     VertexInputs<AmdGpu::Buffer> guest_buffers;
     // Inputs a draw-preparation worker read from the same registers and (verified) user data.
-    const auto& fetch = pipeline->GetFetchShader();
-    if (!fetch || fetch->attributes.empty()) {
+    if (empty) {
         layout217.invalidate();
         attributes.clear();
         bindings.clear();
@@ -2965,7 +2978,13 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     // To emulate storing to explicit mip levels, build a descriptor array with each mip level.
     boost::container::small_vector<u32, 8> image_descriptor_array_sizes;
     // TextureSetMemo: what this call resolves, to remember when the set qualifies.
-    std::array<TextureSetEntry, TextureSet::MaxImages> resolved{};
+    // A missed slot is private to this recorder. Keep its count invalid
+    // until every binding resolves and the registry generation still matches.
+    std::span<TextureSetEntry> resolved;
+    if (set_slot) {
+        set_slot->count = 0;
+        resolved = std::span{set_slot->entries};
+    }
     const auto set_generation = texture_cache.RegistryGeneration();
     bool set_ok = set_slot != nullptr;
     // SampleSceneProxies: bindings that may read a reduced scene proxy instead of the native
@@ -3153,6 +3172,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     for (u32 binding_index = 0; binding_index < image_bindings.size(); ++binding_index) {
         auto& [image_id, desc_ptr] = image_bindings[binding_index];
         auto* memo_entry = image_binding_entries[binding_index];
+        // A null descriptor must overwrite a previously populated entry.
+        if (!image_id && set_ok && binding_index < resolved.size()) resolved[binding_index] = {};
         const auto& desc = *desc_ptr;
         bool is_storage = desc.type == VideoCore::TextureCache::BindingType::Storage;
         if (!image_id) {
@@ -3245,7 +3266,6 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         set_slot->generation = texture_cache.RegistryGeneration();
         set_slot->scene_generation = scene_targets->Generation();
         set_slot->count = static_cast<u32>(stage.images.size());
-        std::copy_n(resolved.begin(), set_slot->count, set_slot->entries.begin());
     } else if (set_slot) {
         set_slot->key = 0;
     }
