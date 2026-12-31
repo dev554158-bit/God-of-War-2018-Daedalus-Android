@@ -12,9 +12,9 @@ class R146(unittest.TestCase):
                                  ('1080q','1280x720','1920x1080'),('1080p','960x540','1920x1080')]:
                 self.assertEqual(launch('gsr'+mode)[2:5],[src,dst,'1'])
                 self.assertEqual(launch('gsr'+mode),launch('fsr'+mode))
-            for old in ('fsr720b','fsr720e','gsr720b','gsr720e','424p','480p'):
+            for old in ('fsr720b','fsr720e','gsr720b','gsr720e','424p'):
                 self.assertEqual(launch(old),launch('720p'))
-            for mode in ('native','720p','540p','360p'):
+            for mode in ('native','720p','540p','480p','360p'):
                 self.assertEqual(launch(mode)[2:5],['off','off','0'])
     def test_live_display(self):
         src=r"""

@@ -77,9 +77,9 @@ def run(ops,w,h,x,y,donors,tag=True,initial=(0.,0.,0.,7.)):
 programs={}
 with tempfile.TemporaryDirectory() as folder:
     exe=Path(folder)/'emitter'
-    sp.run(['c++','-std=c++20','-x','c++','-','-o',exe],input=fixture,text=True,check=True)
+    sp.run(['c++','-std=c++20','-I',root/'gpu/shadps4/video_core/renderer_vulkan','-x','c++','-','-o',exe],input=fixture,text=True,check=True)
     for w,h in [(640,360),(754,424),(854,480),(960,540),(1280,720),(1920,1080)]:
-        ops=parse(sp.check_output([exe],env={'GOW148_SKY_NATIVE':f'{w}x{h}'}))
+        ops=parse(sp.check_output([exe],env={('GOW148_SKY_NATIVE' if h==1080 else 'GOW129_VIEWPORT'):f'{w}x{h}'}))
         programs[w,h]=ops
         step=(13*h+360)//720
         a,b=(.1,.2,.3,10000.),(.3,.4,.5,-10000.)
@@ -111,4 +111,10 @@ with tempfile.TemporaryDirectory() as folder:
                 assert run(ops,w,h,x,y,valid,False,dim)==(dim,0)
                 assert run(ops,w,h,x,y,{(x+d,y):a},initial=dim)==(dim,0)
                 assert run(ops,w,h,x,y,{(x+d,y):a,(x,y+d):stale},initial=dim)==(dim,0)
+        # Interior black sky patch. Recover from the outer ring but never
+        # cross a foreground silhouette with the same dark colour.
+        x,y=w//2,h//2
+        distant={(x+8*step,y):a}
+        assert run(ops,w,h,x,y,distant)==(a,28)
+        assert run(ops,w,h,x,y,distant,False)==((0.,0.,0.,7.),0)
         print(w,h,'OK')

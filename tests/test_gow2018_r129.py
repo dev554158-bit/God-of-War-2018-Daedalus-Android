@@ -50,8 +50,8 @@ class Temporal129(unittest.TestCase):
             self.assertEqual(strings['gow_'+key], 'Quality' if key.endswith('q') else 'Performance')
         for key in ('752x424','754x424','424p'):
             self.assertEqual(launch(key),launch('fsr720e'))
-        self.assertEqual(launch('854x480'),launch('fsr720b'))
-        for mode,size in [('540p','960x540'),('360p','640x360')]:
+        self.assertEqual(launch('854x480'),launch('480p'))
+        for mode,size in [('540p','960x540'),('480p','854x480'),('360p','640x360')]:
             self.assertEqual(launch(mode),[mode,mode,'off','off','0',size,'1','1','1'])
 
     def test_layout(self):

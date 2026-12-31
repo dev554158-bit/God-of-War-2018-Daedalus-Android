@@ -60,8 +60,8 @@ final class SettingsDialog {
     };
     // One selector for all original and newly verified in-game resolutions.
     // The PS4 original uses the "native" storage key but appears as 1080p.
-    private static final String[] RESOLUTION_VALUES={"360p","540p","720p","native"};
-    private static final String[] RESOLUTION_NAMES={"360p","540p","720p","1080p"};
+    private static final String[] RESOLUTION_VALUES={"360p","480p","540p","720p","native"};
+    private static final String[] RESOLUTION_NAMES={"360p","480p","540p","720p","1080p"};
     static String resolutionLabel(String raw) {
         String out=Resolution2018.output(raw);
         return ("native".equals(out) ? "1080p" : out) +
@@ -174,7 +174,7 @@ final class SettingsDialog {
             case "426x240": return "240p";
             case "640x360": return "360p";
             case "752x424": case "754x424": case "424p": return "720p";
-            case "854x480": case "480p": return "720p";
+            case "854x480": case "480p": return "480p";
             case "960x540": return "540p";
             case "1280x720": return "720p";
             case "800p": case "1600x900": return "900p";
@@ -231,7 +231,7 @@ final class SettingsDialog {
         }
         Options options=new Options();
         String raw=get("render_resolution","720p");
-        Entry res=new Entry("Output resolution",RESOLUTION_NAMES,indexOf(RESOLUTION_VALUES,Resolution2018.output(raw),2));
+        Entry res=new Entry("Output resolution",RESOLUTION_NAMES,indexOf(RESOLUTION_VALUES,Resolution2018.output(raw),3));
         String[] modes={"off","q","p"};
         Entry quality=new Entry("GSR2",new String[]{"Off","",""},indexOf(modes,Resolution2018.quality(raw),0));
         res.onSelect=()->{
@@ -271,7 +271,7 @@ final class SettingsDialog {
 
         heading(box,"Render resolution");
         final RadioGroup resolutions=choices(box,RESOLUTION_NAMES,
-            indexOf(RESOLUTION_VALUES,canonicalResolution(get("render_resolution","720p")),2));
+            indexOf(RESOLUTION_VALUES,canonicalResolution(get("render_resolution","720p")),3));
         final TextView nativeNote=new TextView(activity);
         nativeNote.setText(UiText.get(activity, "Choose the game rendering resolution. Changes apply after restart."));
         nativeNote.setTextSize(13); nativeNote.setAlpha(0.7f); box.addView(nativeNote);

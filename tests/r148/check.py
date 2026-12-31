@@ -19,7 +19,7 @@ sp.run(['bash','-n','tools/android/bionic/run-bionic.sh'],check=True)
 setup=shell[shell.index('# Migrate obsolete UI'):shell.index('unset GOW2018_UBWC54')]
 setup+=shell[shell.index('    render57=$resolution'):shell.index('    echo "GOW57 schedule=')]
 setup+='\nprintf "%s %s %s" "$resolution" "$GOW95_SKY_720" "${GOW148_SKY_NATIVE:-${GOW129_VIEWPORT:-1280x720}}"'
-cases={'native':'native','720p':'720p','540p':'540p','360p':'360p','gsr720q':'540p','gsr720p':'360p',
+cases={'480p':'480p','854x480':'480p','native':'native','720p':'720p','540p':'540p','360p':'360p','gsr720q':'540p','gsr720p':'360p',
        'gsr1080q':'720p','gsr1080p':'540p','1920x1080':'native','1280x720':'720p','960x540':'540p','640x360':'360p'}
 for selection,internal in cases.items():
     w,h=game.MODES.get(internal,(1920,1080))
@@ -33,7 +33,7 @@ with patch.dict(os.environ,{'GOW109_SURFACES':'1'}):
             target=game.SURFACES.get(choice,(w,h))
             if target[1]>=h: target=w,h
             assert got==([] if target==(1920,1080) else [target]*4),(mode,choice,got)
-print('12 modes/aliases, 36 surface selections OK')
+print('14 modes/aliases, 36 surface selections OK')
 with TemporaryDirectory() as tmp:
     d=Path(tmp)
     sp.run(['cc','-O2','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','tests/r147/prt.c','-o',d/'prt'],check=True)

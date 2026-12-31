@@ -46,13 +46,13 @@ if [ "${GOW3_ANDROID_PORT:-0}" = 1 ]; then
         960x540) resolution=540p ;;
         640x360) resolution=360p ;;
         fsr720q|fsr720p|fsr1080q|fsr1080p) resolution="gsr${resolution#fsr}" ;;
-        fsr720b|fsr720e|gsr720b|gsr720e|854x480|480p|752x424|754x424|424p) resolution=720p ;;
+        fsr720b|fsr720e|gsr720b|gsr720e|752x424|754x424|424p) resolution=720p ;;
     esac
 fi
 unset GOW129_VIEWPORT GOW2018_GSR2 GOW2018_FSR GOW3_RENDER_RES GOW3_OUTPUT_RES GOW2018_FSR_PRESET
 # Settings predating named presets may still contain pixel dimensions.
 case "$resolution" in
-    854x480|480p) resolution=fsr720b ;;
+    854x480|480p) resolution=480p ;;
     752x424|754x424|424p) resolution=fsr720e ;;
 esac
 selection=$resolution
@@ -219,7 +219,7 @@ if [ "$action" = game ] || [ "$action" = precompile ]; then
         fi
     fi
     # Old native pipelines were compiled without the resolution-specific fixes.
-    case "$selection" in 360p|540p) identity="$identity-viewport129" ;; esac
+    case "$selection" in 360p|480p|540p) identity="$identity-viewport129" ;; esac
     identity="$identity-gow131-ubo${GOW3_UBO:-2}"
     key=$(printf '%s\n' "$identity" "${selection:-720p}" "${resolution:-720p}" "${GOW3_OUTPUT_RES:-native}" "${level:-0}" | sha256sum)
     key=${key%% *}

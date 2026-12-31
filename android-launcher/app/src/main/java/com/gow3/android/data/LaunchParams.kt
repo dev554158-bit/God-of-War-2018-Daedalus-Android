@@ -74,6 +74,7 @@ internal object LaunchParams {
             groupRes = R.string.param_group_display,
             options = listOf(
                 LaunchOption("360p", R.string.param_resolution_360),
+                LaunchOption("480p", R.string.param_resolution_480),
                 LaunchOption("540p", R.string.param_resolution_540),
                 LaunchOption("720p", R.string.param_resolution_720),
                 LaunchOption("native", R.string.param_resolution_original),

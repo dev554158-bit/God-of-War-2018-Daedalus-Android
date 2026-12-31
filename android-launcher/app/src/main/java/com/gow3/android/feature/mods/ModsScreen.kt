@@ -39,7 +39,7 @@ internal fun GraphicsEffects(ini: Map<String, String>, save: (Map<String, String
     if (noMirrors) Text(tr("Sem espelhos, o SSR também fica desligado.",
         "Turning off mirrors also disables SSR."), color = colors.textMuted)
     val internalHeight = when (res) {
-        "fsr720b" -> 480
+        "480p", "854x480", "fsr720b" -> 480
         "fsr720e" -> 424
         "native", "1080p", "1920x1080" -> 1080
         "720p", "1280x720", "gsr1080q", "fsr1080q" -> 720

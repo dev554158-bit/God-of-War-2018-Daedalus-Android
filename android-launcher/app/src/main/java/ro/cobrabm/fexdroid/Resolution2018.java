@@ -7,6 +7,7 @@ public final class Resolution2018 {
         if (raw == null) return "720p";
         switch (raw) {
             case "640x360": case "360p": return "360p";
+            case "854x480": case "480p": return "480p";
             case "960x540": case "540p": return "540p";
             case "native": case "1080p": case "1920x1080":
             case "fsr1080p": case "fsr1080q": case "gsr1080q": case "gsr1080p": return "native";
@@ -23,7 +24,7 @@ public final class Resolution2018 {
     public static String dimensions(String raw) {
         String out=output(raw),preset=quality(raw);
         boolean full="native".equals(out);
-        String target=full?"1920×1080":"540p".equals(out)?"960×540":"360p".equals(out)?"640×360":"1280×720";
+        String target=full?"1920×1080":"480p".equals(out)?"854×480":"540p".equals(out)?"960×540":"360p".equals(out)?"640×360":"1280×720";
         if ("off".equals(preset)) return target;
         String input="q".equals(preset)?(full?"1280×720":"960×540"):(full?"960×540":"640×360");
         return input+" → "+target;
