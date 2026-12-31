@@ -143,6 +143,12 @@ class Offline175(unittest.TestCase):
         (folder/name).touch()
         self.assertFalse(eligible())
         (folder/name).unlink()
+        active=bytearray(profile)
+        struct.pack_into('<I',active,16,128)
+        active[24:38]=bytes(14)
+        active[102]=int(not active[102])
+        (folder/'profile.bin').write_bytes(active)
+        self.assertTrue(eligible())
         (folder/'profile.bin').write_bytes(bytes(144))
         self.assertFalse(eligible())
 

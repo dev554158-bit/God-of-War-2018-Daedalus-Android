@@ -67,7 +67,7 @@ bool Merge195(const std::filesystem::path& scratch,const std::filesystem::path& 
     }
     return false;
 }
-inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool turnip830,
+inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,
                     const std::function<void(u32,u32)>& progress) {
     const auto title=std::string(Common::ElfInfo::Instance().GameSerial());
     if(title!="CUSA07408" && title!="CUSA07410" && title!="CUSA07411" && title!="CUSA07412")return false;
@@ -109,23 +109,11 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
         stages>183500||keys>183500||!Read(in,src)||sizeof(src)!=144||
         sizeof(Shader::RuntimeInfo)!=280||sizeof(Shader::Backend::Bindings)!=12) return false;
     src.gow_cache_identity=profile.gow_cache_identity;
-    // The reference compiler used the 840-only UBO allowlist. Rebuild
-    // affected stages and their descriptor masks for the actual 830.
-    const bool adapt=turnip830 && src.uniform_adreno840 && !profile.uniform_adreno840 &&
-                     profile.uniform_buffer_level==2 && profile.uniform_buffer_slots<=16;
-    auto compatible=src;
-    if(adapt) {
-        compatible.uniform_adreno840=false;
-        compatible.uniform_buffer_slots=profile.uniform_buffer_slots;
-        compatible.uniform_buffer_alignment=profile.uniform_buffer_alignment;
-        compatible.uniform_buffer_max_range=profile.uniform_buffer_max_range;
-    }
-    std::fprintf(stderr,"GOW179 title=%s adapt830=%d slots=%u align=%u\n",title.c_str(),
+    // A different compiler profile requires independent fingerprint verification
+    // and new descriptor masks. Only the active profile produces cached modules.
+    const bool adapt=src!=profile;
+    std::fprintf(stderr,"GOW179 title=%s adapt=%d slots=%u align=%u\n",title.c_str(),
                  int(adapt),profile.uniform_buffer_slots,profile.uniform_buffer_alignment);
-    if (compatible!=profile) {
-        std::fprintf(stderr,"GOW175 incompatible device profile\n");
-        return false;
-    }
     auto scratch=dest;
     scratch+=".rebuild175";
     std::filesystem::remove_all(scratch,ec);
@@ -186,7 +174,7 @@ inline bool Rebuild(const Shader::Profile& profile,Shader::Pools& pools,bool tur
         auto verifyOriginal203=[&] {
             Gow203::Original original;
             // Check the original fingerprint without submitting the reference
-            // module. Do not use 840 bytecode or its descriptor set on the 830.
+            // module or copying its descriptor set.
             auto referenceRuntime=rt;
             Shader::Info reference(rt.hw_stage,rt.sw_stage,params);
             reference.replay175=flat;

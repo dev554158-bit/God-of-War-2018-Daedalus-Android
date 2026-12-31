@@ -374,8 +374,9 @@ def prepare175(root,title,version,wad,target=None,output=None):
             return
         saved=(target/'profile.bin').read_bytes()
         # This only selects candidates. Native replay compares the saved
-        # profile to the active GPU before reading local modules.
-        if len(saved)!=144 or saved[:24]!=profile[:24] or saved[36]!=profile[36] or saved[102:]!=profile[102:]:
+        # profile to the active GPU before reading local modules. Check
+        # the ABI and nonzero SPIR-V version, independent of the reference.
+        if len(saved)!=144 or not struct.unpack_from("<I",saved,12)[0]:
             return
         names={p.name for p in target.iterdir() if not p.is_symlink() and p.is_file()}
         for k,(seed,row) in stages.items():

@@ -84,9 +84,9 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
          return {hostCount137, hostCount137, true, true};
      };
 +    if (std::getenv("GOW175_MODEL") && !Storage::DataBase::Instance().IsOpened())
-+        Learned175::Rebuild(profile,pools,
-+            instance.GetDriverID()==vk::DriverId::eMesaTurnip &&
-+            instance.GetModelName().find("830")!=std::string_view::npos,progress);
++        // Recipes contain guest shader inputs. Rebuild for the active
++        // profile on every driver, even when the reference differs.
++        Learned175::Rebuild(profile,pools,progress);
      const bool local166 = CheckCacheProfile();
      if (!local166 && !missingProfile137) return {};
      auto& store166 = Storage::DataBase::Instance();

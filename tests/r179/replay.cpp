@@ -1,6 +1,7 @@
 // Host control of the production replay and profile gates. Compiler output is simulated.
 #include <bits/stdc++.h>
 #include "common/hash.h"
+#include "shader_recompiler/gow203_atlas.h"
 #include "common/scope_exit.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/profile.h"
@@ -33,9 +34,9 @@ struct Pools{};
 enum class HwStage:u32 {Fragment,Vertex,Compute=6};
 struct HwFragmentRuntimeInfo{u32 num_inputs;};
 struct RuntimeInfo{u32 sw_stage;HwStage hw_stage;char pad[268];union {struct{bool motion_vectors;}vs;HwFragmentRuntimeInfo fs;}hw;};
-struct Desc{int GetSharp(const auto&)const{return 1;}};
-struct Info{void Serialize(auto&){} Info(HwStage,u32,ShaderParams){} std::span<u32> replay175;bool translation_failed{},has_fetch_shader{},invalid175{};std::array<Desc,2> buffers;};
-int UniformBufferSizeLog2(const Profile& p,auto&,auto&,int,u32 i){return i==unsigned(!p.uniform_adreno840)?12:0;}
+struct Desc{bool Atlas203(const auto&,int)const{return false;}int GetSharp(const auto&)const{return 1;}};
+struct Info{std::array<Desc,0> images{};void Serialize(auto&){} Info(HwStage,u32,ShaderParams){} std::span<u32> replay175;bool translation_failed{},has_fetch_shader{},invalid175{};std::array<Desc,2> buffers;};
+int UniformBufferSizeLog2(const Profile& p,auto&,auto&,int,u32 i){return p.uniform_buffer_level && i==unsigned(!p.uniform_adreno840)?12:0;}
 namespace Gcn {struct FetchShaderSnapshot{Info*info;};struct ScopedFetchShaderSnapshot{FetchShaderSnapshot&x;};}
 struct StageSpecialization{Backend::Bindings b;RuntimeInfo rt;StageSpecialization(Info&,RuntimeInfo r,auto&,Backend::Bindings a):b(a),rt(r){}void Serialize(Serialization::Archive&a){Serialization::Writer w{a};w.Write(b);w.Write(rt);}};
 namespace Wad137 {std::span<const u32> Code175(u64){static u32 data[]={123};return data;}}
@@ -45,7 +46,7 @@ enum class AuxShaderType {RectListTCS,QuadListTCS,PassthroughTES};
 std::vector<u32> EmitAuxilaryTessShader(AuxShaderType,const HwFragmentRuntimeInfo&){return {};}
 std::vector<u32> EmitSPIRV(const Profile& p,auto&,bool reference,auto&){
  assert(reference==p.uniform_adreno840);
- return {0x07230203u,reference?840u:830u};
+ return {0x07230203u,reference?840u:p.subgroup_size};
 }
 }}
 namespace Vulkan {
@@ -73,15 +74,29 @@ int main(int argc,char**argv){
    put(u64{5});put(1612u);
    std::array<u8,1612> data{};data[0]=13;data[1600]=1;memcpy(data.data()+8,&key,8);put(data);
  };
- auto replay=[&](bool turnip830){return Vulkan::Learned175::Rebuild(active,pools,turnip830,{});};
- save(false);assert(!replay(true));
- save(true);assert(!replay(false));
- active.subgroup_size=128;assert(!replay(true));active.subgroup_size=src.subgroup_size;
- assert(replay(true));
+ auto replay=[&]{return Vulkan::Learned175::Rebuild(active,pools,{});};
+ save(false);assert(!replay());
+ save(true);
  auto folder=dir/"cache/CUSA07410";
- assert(!fs::exists(dir/"cache/CUSA07408"));
- std::ifstream key(folder/"g_0x0000000000000005.key");key.seekg(1600);assert(key.get()==2);
- std::ifstream bin(folder/"0x000000000000007b_0.spv");u32 result[2]{};
- bin.read((char*)result,8);assert(result[1]==830);
- assert(!replay(true));
+ for(u32 level : {2u,1u,0u}) {
+   active.uniform_buffer_level=level;
+   active.uniform_buffer_slots=level?12:0;
+   active.uniform_buffer_alignment=64;
+   active.subgroup_size=32u<<level;
+   active.support_int8=level!=2;
+   assert(replay());
+   assert(!fs::exists(dir/"cache/CUSA07408"));
+   std::ifstream key(folder/"g_0x0000000000000005.key");key.seekg(1600);
+   assert(key.get()==(level?2:0));
+   std::ifstream bin(folder/"0x000000000000007b_0.spv");u32 result[2]{};
+   bin.read((char*)result,8);assert(result[1]==active.subgroup_size);
+   Shader::Profile saved{};
+   std::ifstream prior(folder/"profile.bin");
+   prior.read((char*)&saved,sizeof saved);assert(saved==active);
+   active.subgroup_size++;
+   assert(!replay());
+   fs::remove_all(folder);
+ }
+ active=src;
+ assert(replay());
 }
