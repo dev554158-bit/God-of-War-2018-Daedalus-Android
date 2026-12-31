@@ -107,10 +107,10 @@ struct Tx{
  std::vector<Set> bank=std::vector<Set>(16384);
  std::vector<AmdGpu::Image> input=std::vector<AmdGpu::Image>(65536);
  Tx(){std::mt19937_64 rng(27);for(auto& x:input)for(auto& y:x)y=rng();}
- template<bool fast> __attribute__((noinline)) u64 lookup(unsigned id,unsigned n,bool miss){
+ template<bool fast> __attribute__((noinline)) u64 lookup(unsigned id,unsigned n,bool miss,const u64* pre=nullptr){
    u64 hashes[16];Shader::ImageResource res{};
    auto* in=&input[id%65520];
-   for(unsigned i=0;i<n;i++)hashes[i]=fast?ImageDescHash(in[i],res):XXH3_64bits(&in[i],32);
+   for(unsigned i=0;i<n;i++)hashes[i]=fast && pre?pre[i]:fast?ImageDescHash(in[i],res):XXH3_64bits(&in[i],32);
    u64 key=XXH3_64bits_withSeed(hashes,8*n,93);
    auto* s=&bank[(key>>1)%bank.size()];
    if constexpr(fast) if(s->key!=key){auto& alt=bank[(key>>33)%bank.size()];if(alt.key==key || (s->key&&!alt.key))s=&alt;}
@@ -118,7 +118,7 @@ struct Tx{
    if(!hit){s->key=key;memcpy(s->hashes,hashes,n*8);}
    // Equal miss schedule on both sides. Do not credit unobserved cache hits.
    u64 v=0;
-   if(miss)for(unsigned i=0;i<n;i++)v+=fast?s->hashes[i]:ImageDescHash(in[i],res);
+   if(miss)for(unsigned i=0;i<n;i++)v+=pre?pre[i]:fast?s->hashes[i]:ImageDescHash(in[i],res);
    return v;
  }
 };
@@ -184,6 +184,9 @@ if len(sys.argv)>1:
   end=h.index('\n    }',start)
   mem=mem.replace('@'+label+'@',h[start:end])
  (tmp/'memory.inc').write_text(mem)
+ resource=(root/'gpu/shadps4/shader_recompiler/resource.h').read_text()
+ (tmp/'sharp209.inc').write_text('using u16=uint16_t;\n'+resource[resource.index('using SharpLocation'):resource.index('enum class SharpFetchPostOp')])
+ shutil.copy2(test/'stages209.inc',tmp/'stages209.inc')
  (tmp/'pipe.cpp').write_text(s[:s.index('int main()')]+(test/'pipe.cpp.in').read_text())
  sp.run(['g++','-std=c++20','-O3','-pthread','-I',tmp,'-I',d,'-I',src,tmp/'pipe.cpp','-l:libxxhash.so.0','-o',tmp/'pipe'],check=True)
  sp.run([tmp/'pipe',*sys.argv[1:]],check=True,timeout=120)

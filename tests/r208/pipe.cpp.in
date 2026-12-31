@@ -35,7 +35,9 @@ struct Layout {
 };
 std::vector<Layout> layouts;
 struct Event {unsigned layout,serial;u64 change;unsigned texture{},ring{};bool miss{};};
+#include "stages209.inc"
 Tx tx[2];
+bool model209=false,incremental=false;
 struct State {
     bool check{};
     u64 expanded{};
@@ -56,7 +58,9 @@ struct State {
         auto n=l.defs.size();
         assert(e.serial==s.calls++);
         if(!s.check){
-            if(e.texture)s.signature+=tx[fast].lookup<fast>(e.texture,l.textures,e.miss);
+            u64 hashes[16];
+            if(model209)s.signature+=Model::receive(e,l,data+sizeof(Event),size>sizeof(Event),hashes);
+            if(e.texture)s.signature+=tx[fast].lookup<fast>(e.texture,l.textures,e.miss,model209?hashes:nullptr);
             Shader::Info vs{l.vsbuffers},ps{1};
             RingBinding binds[16];
             unsigned nr=0;
@@ -125,8 +129,8 @@ void validate() {
         assert(a.expanded==b.expanded);
     }
 }
-struct Sample {double cpu,wait,wall;u64 writes,items,signature;};
-template<class Pipe,bool fast>
+struct Sample {double cpu,wait,wall,producer;u64 writes,items,signature;};
+template<class Pipe,bool fast,bool split=fast>
 Sample measure(const std::vector<Event>& events,int frames) {
     State state{};
     Pipe p(&State::handle<fast>,&state);
@@ -134,9 +138,11 @@ Sample measure(const std::vector<Event>& events,int frames) {
     stamp(1);
     auto clock=[](){return std::chrono::steady_clock::now();};
     auto start=clock();
+    auto cpuStart=now();
     double wait=0;
     for(auto& e:events){
-        memcpy(p.Begin(sizeof(e)),&e,sizeof(e));p.Commit(sizeof(e));
+        if(model209)Model::send<split>(p,e);
+        else {memcpy(p.Begin(sizeof(e)),&e,sizeof(e));p.Commit(sizeof(e));}
         if((e.serial+1)%28==0){
             auto t=clock();p.Drain(73,false,18);
             wait+=std::chrono::duration<double,std::milli>(clock()-t).count();
@@ -144,17 +150,22 @@ Sample measure(const std::vector<Event>& events,int frames) {
     }
     p.Drain();
     double ms=std::chrono::duration<double,std::milli>(clock()-start).count();
+    double producer=double(now()-cpuStart)*1e-6/frames;
     stamp(2);
     assert(state.calls==events.size());
-    return {double(state.end-state.begin)*1e-6/frames,wait/frames,ms/frames,state.writes,state.items,state.signature};
+    return {double(state.end-state.begin)*1e-6/frames,wait/frames,ms/frames,producer,state.writes,state.items,state.signature};
 }
 int main(int argc,char** argv){
-    assert(argc==4);
+    assert(argc==4 || argc==5);
+    model209=argc==5;
+    incremental=model209 && getenv("R209_INCREMENTAL");
+    if(model209)Model::setup(argv[4]);
     pin(atoi(argv[2]));consumer=atoi(argv[3]);
     setenv("GOW3_PIPE_SPIN_US","5",1);
     std::ifstream in(argv[1]);
     unsigned n;
-    while(in>>n){
+    unsigned loc;
+    while((!model209 || (in>>loc)) && in>>n){
         assert(n && n<=64);
         auto& l=layouts.emplace_back();
         for(unsigned i=0;i<n;i++){
@@ -170,7 +181,7 @@ int main(int argc,char** argv){
     if(getenv("R208_CHECK_ONLY"))return 0;
     std::mt19937_64 g(148);
     // Use the observed mean size, not a uniform distribution of cache keys.
-    puts("profile draws calls slots omitted grouped cpu207 cpu208 saving wait207 wait208 wall207 wall208 p10 p90");
+    puts("profile draws calls slots omitted grouped cpuBase cpuNext saving waitBase waitNext wallBase wallNext producerBase producerNext p10 p90");
     int profile=0;
     for(auto load:profiles){
     std::vector<double> weights(layouts.size());
@@ -208,16 +219,16 @@ int main(int argc,char** argv){
         u64 slots=0;
         for(auto& e:events)slots+=layouts[e.layout].defs.size();
         printf("%d %d %u %.3f ",++profile,load.draws,count,double(slots)/events.size());
-        std::vector<double> v[7];
+        std::vector<double> v[9];
         for(int j=-2;j<17;++j){
             Sample a,b;
-            auto old=[&]{a=measure<Before::DrawPipe,false>(events,frames);};
+            auto old=[&]{a=incremental?measure<After::DrawPipe,true,false>(events,frames):measure<Before::DrawPipe,false>(events,frames);};
             auto next=[&]{b=measure<After::DrawPipe,true>(events,frames);};
             if(j&1){old();next();}else{next();old();}
             assert(a.signature==b.signature && a.items==b.items);
             if(j<0)continue;
-            double obs[]={a.cpu,b.cpu,a.cpu-b.cpu,a.wait,b.wait,a.wall,b.wall};
-            for(int k=0;k<7;k++)v[k].push_back(obs[k]);
+            double obs[]={a.cpu,b.cpu,a.cpu-b.cpu,a.wait,b.wait,a.wall,b.wall,a.producer,b.producer};
+            for(int k=0;k<9;k++)v[k].push_back(obs[k]);
             if(!j)printf("%.3f %.3f ",1.-double(a.items)/slots,1.-double(b.writes)/a.writes);
         }
         for(auto& x:v)std::sort(x.begin(),x.end());

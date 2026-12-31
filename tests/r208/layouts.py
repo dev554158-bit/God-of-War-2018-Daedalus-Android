@@ -14,13 +14,15 @@ for line in open(sys.argv[1]):
 valid={h:next(iter(v))[0] for h,v in seen.items() if len(v)==1}
 z=zipfile.ZipFile(sys.argv[2])
 st={}
+locations={}
+if len(sys.argv)>3:inventory=open(sys.argv[3],"w")
 counts=collections.Counter()
 for k in z.namelist():
     if not k.endswith('.spv'):continue
     h,perm=Path(k).stem.split('_')
     h=int(h,16)
     mid=h^(int(perm)+0x9e3779b9+(h<<12)+(h>>4))
-    if h not in valid:continue
+    inputs=set()
     w=memoryview(z.read(k)).cast('I')
     assert w[0]==0x07230203
     i=5
@@ -32,10 +34,18 @@ for k in z.namelist():
         if op==15:stage=w[i+1]
         if op==71 and w[i+2]==33:bd[w[i+1]]=w[i+3]
         if op==71 and w[i+2]==34:sets[w[i+1]]=w[i+3]
+        if op==71 and w[i+2]==30:inputs.add(w[i+1])
         if op==59:cl[w[i+2]]=w[i+3];dt[w[i+2]]=w[i+1]
         if op in (25,26,27,28,30,32):tys[w[i+1]]=tuple(w[i:i+n])
         i+=n
-    if {0:69,4:65,5:81}.get(stage)!=valid[h]:continue
+    nloc=sum(cl.get(x)==1 for x in inputs)
+    locations[mid]=nloc if stage==0 else 0
+    matched={0:69,4:65,5:81}.get(stage)==valid.get(h) and h in valid
+    counts['parsed']+=1
+    if len(sys.argv)>3:
+        print(stage,int(matched),nloc,len(set(bd.values())),len(set(v for a,v in bd.items()
+              if cl.get(a)==0 and (tys[tys[dt[a]][3]][0]&65535)==25)),file=inventory)
+    if not matched:continue
     counts['modules']+=1
     if stage not in (0,4):continue
     types={}
@@ -62,5 +72,6 @@ for k in z.namelist():
     if any(t==99 for t,s in types.values()) or not 0<len(types)<=64:continue
     key=tuple(types[i] for i in range(len(types)))
     layouts[key]+=1
+    if len(sys.argv)>3:print(sum(locations[x] for x in ids),end=" ")
     print(len(key),*(t+256*s for t,s in key))
 print(wads,len(seen),len(valid),counts,'scalar keys',sum(layouts.values()),'unique layouts',len(layouts),file=sys.stderr)
