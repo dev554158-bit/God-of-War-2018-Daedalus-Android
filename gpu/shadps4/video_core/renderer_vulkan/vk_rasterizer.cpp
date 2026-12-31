@@ -2133,15 +2133,20 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     // gow3: G-buffer passes sample material textures for a scene rendered below the output
     // size; the temporal upscaler restores the detail of the output's mip level (FSR guide:
     // log2(render / output)). Shadows, post-processing and UI keep the guest's bias.
+    static const bool filter204 = std::getenv("GOW2018_REQUIRE_PIPELINES") &&
+                                  !std::getenv("GOW204_LEGACY_MIPS");
+    material204 = false;
     sampler_lod_bias = 0.0f;
-    if (!pipeline->IsCompute() && !Gow3Toggle::Disabled(Gow3Toggle::SceneMipBias) &&
-        std::popcount(static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().mrt_mask &
-                      0xff) >= 5) {
-        if (!upscaler->GowFsr() || (db_desc.first && cb_descs[4].first &&
-            (static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().mrt_mask & 31) == 31))
+    if (!pipeline->IsCompute()) {
+        const auto mask = static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().mrt_mask;
+        const bool gbuffer = (mask & 31) == 31 && db_desc.first && cb_descs[4].first;
+        // A native frame needs stable material filtering even without an upscaler.
+        material204 = filter204 && gbuffer;
+        if (!Gow3Toggle::Disabled(Gow3Toggle::SceneMipBias) &&
+            std::popcount(mask & 0xff) >= 5 && (!upscaler->GowFsr() || gbuffer))
             sampler_lod_bias = upscaler->SceneMipBias();
         static float reported = 0.0f;
-        if (sampler_lod_bias != reported) {
+        if (std::popcount(mask & 0xff) >= 5 && sampler_lod_bias != reported) {
             reported = sampler_lod_bias;
             std::printf("Upscaler: scene texture LOD bias %.2f\n", sampler_lod_bias);
         }
@@ -3258,7 +3263,8 @@ void Rasterizer::BindSamplers(const Shader::Info& stage, const PreparedStage* pr
         auto ssharp =
             prepared ? prepared->sampler_sharps[sampler_index] : sampler.GetSharp(stage);
         const auto vk_sampler = texture_cache.GetSampler(
-            ssharp, Regs().ta_bc_base, sampler.is_depth, sampler.is_depth ? 0.0f : sampler_lod_bias);
+            ssharp, Regs().ta_bc_base, sampler.is_depth, sampler.is_depth ? 0.0f : sampler_lod_bias,
+            material204 && stage.sw_stage == Shader::SwStage::Fragment && !sampler.is_depth);
         image_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
         auto& set_write = set_writes[write_index++];
         set_write.dstSet = VK_NULL_HANDLE;

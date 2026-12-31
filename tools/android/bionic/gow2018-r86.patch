@@ -212,7 +212,7 @@
 +    if (hot.handle && hot.key == hash && hot.tick == gc_tick)
 +        return hot.handle;
      const auto [it, new_sampler] = samplers.try_emplace(hash, instance, sampler, border_color_base,
-                                                         is_depth, extra_lod_bias);
+                                                         is_depth, extra_lod_bias, material204);
      if (new_sampler) {
 @@ -1495,7 +1501,8 @@
          sampler_lru_cache.Touch(it->second.lru_id, gc_tick);

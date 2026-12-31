@@ -13,7 +13,7 @@
 namespace VideoCore {
 
 Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
-                 const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth, float extra_lod_bias) {
+                 const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth, float extra_lod_bias, bool material204) {
     using namespace Vulkan;
     const bool game_anisotropy = AmdGpu::IsAnisoFilter(sampler.xy_mag_filter) ||
                                  AmdGpu::IsAnisoFilter(sampler.xy_min_filter);
@@ -39,18 +39,28 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
         sampler.MinLod() < sampler.MaxLod() && !sampler.force_unnormalized.Value() &&
         sampler.filter_mode.Value() == AmdGpu::FilterMode::Blend;
     if (fsr2018 && !material) extra_lod_bias = 0.0f;
-    const bool single = !material && Gow62::single_mip(mode && std::strcmp(mode, "1") == 0,
+    const bool linear204 = Gow62::single_mip(true,
         is_depth, anisotropy_enable, !sampler.force_unnormalized.Value(),
         sampler.filter_mode.Value() == AmdGpu::FilterMode::Blend,
         sampler.xy_min_filter.Value() == AmdGpu::Filter::Bilinear ||
         sampler.xy_min_filter.Value() == AmdGpu::Filter::AnisoLinear,
         sampler.mip_filter.Value() == AmdGpu::MipFilter::Linear, sampler.MinLod(), sampler.MaxLod());
+    const float lod62 = eligible62 && !material ? bias62 : 0.0f;
+    const auto filter = Gow62::filter204(material204, linear204, game_anisotropy,
+        anisotropy_enable, sampler.LodBias(), extra_lod_bias, lod62);
+    const bool requestSingle = !material && mode && std::strcmp(mode, "1") == 0;
+    const bool single = requestSingle && linear204 && !filter.keep_linear;
+    if (filter.keep_linear && (requestSingle || filter.bias != sampler.LodBias()+extra_lod_bias+lod62)) {
+        static thread_local unsigned logged{};
+        if (++logged <= 3)
+            std::fprintf(stderr, "GOW204 MRT5 linear=1 aniso=%.1f bias=%.2f effective=%.2f\n",
+                         max_anisotropy, sampler.LodBias()+extra_lod_bias+lod62, filter.bias);
+    }
     if (single) {
         static thread_local unsigned count = 0;
         if (++count == 1 || count % 128 == 0)
             std::fprintf(stderr, "GOW single mip samplers=%u\n", count);
     }
-    const float lod62 = eligible62 && !material ? bias62 : 0.0f;
     if (eligible62 && ((max_anisotropy < requested && cap62 > 0) || lod62 > 0)) {
         static thread_local unsigned affected=0;
         if (++affected==1 || affected%128==0)
@@ -91,7 +101,7 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
         .addressModeU = LiverpoolToVK::ClampMode(sampler.clamp_x),
         .addressModeV = LiverpoolToVK::ClampMode(sampler.clamp_y),
         .addressModeW = LiverpoolToVK::ClampMode(sampler.clamp_z),
-        .mipLodBias = std::clamp(sampler.LodBias() + extra_lod_bias + lod62, -instance.MaxSamplerLodBias(),
+        .mipLodBias = std::clamp(filter.bias, -instance.MaxSamplerLodBias(),
                                  instance.MaxSamplerLodBias()),
         .anisotropyEnable = anisotropy_enable,
         .maxAnisotropy = max_anisotropy,
