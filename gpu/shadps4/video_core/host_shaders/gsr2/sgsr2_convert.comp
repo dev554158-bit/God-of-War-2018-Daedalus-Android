@@ -78,6 +78,8 @@ void main()
     if (any(isnan(motion)) || any(isinf(motion))) motion = vec2(2.0);
     // Input is already display-encoded SDR. Do not tonemap a second time.
     vec3 Colorrgb = texelFetch(InputColor, ivec2(InputPos), 0).xyz;
+    // Keep finite SDR overshoot from wrapping the packed 11-bit luma.
+    Colorrgb = clamp(Colorrgb, 0.0, 1.0);
     vec3 Colorycocg;
     Colorycocg.x = 0.25 * (Colorrgb.x + 2.0 * Colorrgb.y + Colorrgb.z);
     Colorycocg.y = clamp(0.5 * Colorrgb.x + 0.5 - 0.5 * Colorrgb.z, 0.0, 1.0);

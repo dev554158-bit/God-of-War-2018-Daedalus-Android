@@ -157,6 +157,16 @@ for w, h in [(854, 480), (754, 424), (640, 360), (960, 540)]:
     img = run(0, 0.499, -0.499, (1, 1), 1)
     err = np.max(abs(img[:, :, :3] - [0.3, 0.5, 0.8]))
     assert err < 0.004, err
+    # A damaged history between two ordinary frames must heal without a reset.
+    store(6, poison)
+    img = run(1, 0, 0, (1, 1), 0)
+    assert np.isfinite(read(5)).all()
+    assert np.max(abs(img[:, :, :3] - [0.3, 0.5, 0.8])) < 0.004
+    # SDR overshoot must saturate before 11-bit packing, never wrap.
+    a[:] = [1.125, 1.125, 1.125, 1]
+    store(0, a)
+    img = run(0, 0, 0, (1, 1), 1)
+    assert img[:, :, :3].min() > 0.995
     centers = []
     for i, (jx, jy) in enumerate([(-0.499, 0.499), (0.25, -0.125), (-0.25, 0.375), (0.375, 0.125)], 1):
         a[:] = 0

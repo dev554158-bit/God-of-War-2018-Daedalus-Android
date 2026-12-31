@@ -74,7 +74,14 @@ void main()
                           any(greaterThanEqual(PrevUV, vec2(1)));
     float depthfactor = mda.z;
     vec4 History = vec4(0.0);
-    if (!discardHistory) History = textureLod(PrevHistoryOutput, PrevUV, 0.0);
+    if (!discardHistory) {
+        History = textureLod(PrevHistoryOutput, PrevUV, 0.0);
+        // NaN can survive even a mix with alpha=1. Drop only the damaged tap.
+        if (any(isnan(History)) || any(isinf(History))) {
+            History = vec4(0.0);
+            discardHistory = true;
+        }
+    }
     vec3 HistoryColor = History.xyz;
     float Historyw = History.w;
     float Wfactor = clamp(abs(Historyw), 0.0, 1.0);
