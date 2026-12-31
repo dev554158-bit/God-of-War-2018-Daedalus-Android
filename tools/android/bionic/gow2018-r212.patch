@@ -1,0 +1,34 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow61_desc.h b/gpu/shadps4/video_core/renderer_vulkan/gow61_desc.h
+index c7b8b25..3924977 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow61_desc.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow61_desc.h
+@@ -21,7 +21,11 @@ struct Desc61 {
+     bool begin(std::span<const Binding61> defs,bool eligible) {
+         words=count=0;end[0]=0;
+         valid=eligible&&!defs.empty()&&defs.size()<=MaxWrites;
+-        compatible=valid&&old_count==defs.size()&&std::equal(defs.begin(),defs.end(),old_layout.begin());
++        // No padding: compare the complete sequence of binding, type, count
++        // and stage mask in one pass, including the final binding.
++        static_assert(sizeof(Binding61)==4*sizeof(uint32_t));
++        compatible=valid && old_count==defs.size() &&
++            std::memcmp(defs.data(),old_layout.data(),defs.size_bytes())==0;
+         return valid;
+     }
+     template<class T> void add(T x) {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.cpp
+index 1c1d6bb..513ab4e 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_common.cpp
+@@ -149,7 +149,11 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
+             omitted61=delta61.omitted;
+         }
+     }
+-    if(!packed208 && apply61 && delta61.comparable && delta61.omitted) {
++    if (apply61 && delta61.comparable && !delta61.mask) {
++        // The entire set is still bound. Keep accounting, skip compaction.
++        omitted61=delta61.omitted;
++        active_writes={};
++    } else if(!packed208 && apply61 && delta61.comparable && delta61.omitted) {
+         unsigned kept=0;
+         for(unsigned i=0;i<set_writes.size();++i)
+             if(delta61.mask & (uint64_t{1}<<i)){ if(kept!=i)set_writes[kept]=set_writes[i]; ++kept; }

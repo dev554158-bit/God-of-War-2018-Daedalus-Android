@@ -68,7 +68,21 @@ void correctness(){
  assert(digest(r,scalar)==digest(t,scalar));
  assert(a.old_count==b.old_count);
  }
- puts("100000 comparisons OK");
+ // Force equality, the highest changed bit, and a stage-only layout
+ // change at the last binding. Reusing the same vector must not hide it.
+ x.init(64,1);
+ for (unsigned step=0;step<5;++step) {
+    if(step==2)x.img[63][0].sampler++;
+    if(step==3)x.defs[63][3]=16;
+    memcpy(u,x.orig,sizeof u);memcpy(v,x.orig,sizeof v);
+    auto r=base(a,x.defs,u,sa);
+    auto t=candidate(b,x.defs,v,sb,true,Gow208::Joins(x.defs));
+    assert(r.delta.mask==t.delta.mask && digest(r,true)==digest(t,true));
+    if(step==1 || step==4)assert(t.active.empty() && t.delta.omitted==64);
+    if(step==2)assert(t.delta.mask==(uint64_t(1)<<63));
+    if(step==3)assert(!t.delta.comparable && t.delta.mask==~uint64_t(0));
+ }
+ puts("100000 comparisons and 64-binding transitions OK");
 }
 uint64_t now(){timespec t;clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);return t.tv_sec*1000000000ull+t.tv_nsec;}
 struct Work{unsigned changes,layout;};

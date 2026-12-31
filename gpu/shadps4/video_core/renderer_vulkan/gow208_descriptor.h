@@ -42,13 +42,15 @@ bool Scalars(Cache& cache, const Definitions& defs, const Writes& writes,
             constexpr unsigned n=sizeof...(values);
             const uint64_t payload[n]={bits(values)...};
             auto* dst=cache.key.data()+offset;
-            if (delta.comparable && std::memcmp(dst,payload,sizeof(payload))==0) {
-                ++delta.omitted;
-                delta.saved_words+=n;
-            } else {
-                delta.mask|=uint64_t(1)<<i;
-                std::memcpy(dst,payload,sizeof(payload));
-            }
+            // A scalar payload is only one to three words. Compare all
+            // words together, avoiding a data-dependent branch per binding.
+            uint64_t diff=0;
+            for (unsigned j=0;j<n;++j) diff |= dst[j]^payload[j];
+            const bool same=delta.comparable && !diff;
+            delta.omitted+=same;
+            delta.saved_words+=unsigned(same)*n;
+            delta.mask|=uint64_t(!same)<<i;
+            std::memcpy(dst,payload,sizeof(payload));
             offset+=n;
         };
         switch(w.descriptorType) {

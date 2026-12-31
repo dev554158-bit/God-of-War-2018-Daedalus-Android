@@ -25,7 +25,7 @@ for name in names:
   if (root/prefix/name).exists():
    (tmp/prefix).mkdir(parents=True,exist_ok=True)
    shutil.copy2(root/prefix/name,tmp/prefix/name)
-for rev in "parallel r54 r55 r56 r57 r59 r60 r61 r68 r82 r83 r84 r86 r92 r93 r122 r130 r137 r138 r140 r141 r142 r143 r144 r145 r146 r147 r150 r151 r152 r153 r154 r156 r157 r158 r159 r160 r165 r167 r168 r169 r170 r171 r173 r175 r180 r181 r188 r208".split():
+for rev in "parallel r54 r55 r56 r57 r59 r60 r61 r68 r82 r83 r84 r86 r92 r93 r122 r130 r137 r138 r140 r141 r142 r143 r144 r145 r146 r147 r150 r151 r152 r153 r154 r156 r157 r158 r159 r160 r165 r167 r168 r169 r170 r171 r173 r175 r180 r181 r188 r208 r211 r212".split():
  if rev=='r208':
   for n in ['vk_pipeline_common.cpp','vk_draw_pipe.h','region_manager.h']:
    shutil.copy2(next(tmp.glob('gpu/**/'+n)),old/n)
