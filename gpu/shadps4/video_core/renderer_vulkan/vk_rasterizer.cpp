@@ -1250,6 +1250,12 @@ void Rasterizer::PrintPipeStats() {
     const u64 tsc = Common::FencedRDTSC();
     const double cycles = double(tsc - last_tsc);
     const u64 busy = draw_pipe->busy_cycles.load(std::memory_order_relaxed);
+    const auto packets217=draw_pipe->packets-last_packets;
+    if (packets217 && cycles>0) {
+        std::printf("GOW217 stageB_us_per_packet=%.4f packets=%llu\n",
+                    seconds*1e6*(busy-last_busy)/cycles/packets217,
+                    static_cast<unsigned long long>(packets217));
+    }
     std::printf("Draw pipe: %.0f draws/s pipelined, %.0f drains/s that waited, stage A waited "
                 "%.1f%%, stage B busy %.1f%%\n",
                 (draw_pipe->packets - last_packets) / seconds,
@@ -2278,19 +2284,23 @@ void Rasterizer::EmitVertexBuffers() {
         const auto epoch=scheduler.VertexEpoch102();
         const bool valid=epoch==vertex_epoch102;
         auto& prev=last_vertex102;
-        sendLayout=!valid || prev.bindings!=v.bindings || prev.attributes!=v.attributes;
+        sendLayout=!valid || (!layout217.emitted &&
+                    (prev.bindings!=v.bindings || prev.attributes!=v.attributes));
         changed=Gow109::UpdateStreams(prev,v,valid);
         sendStreams=changed.count!=0;
         if (sendLayout) {
             prev.bindings=v.bindings;
             prev.attributes=v.attributes;
         }
+        layout217.emitted=layout217.count!=0;
         vertex_epoch102=epoch;
         skipped_layout102+=!sendLayout;
         skipped_streams102+=num_buffers && !sendStreams;
         if (++vertex_calls102==65536) {
             std::fprintf(stderr,"GOW102 vertex calls=65536 layoutsSaved=%u streamsSaved=%u\n",
                          skipped_layout102,skipped_streams102);
+            std::fprintf(stderr,"GOW217 dynamic=%u layoutsReused=%u\n",checked217,reused217);
+            checked217=reused217=0;
             vertex_calls102=skipped_layout102=skipped_streams102=0;
         }
         if (!sendLayout && !sendStreams) return;
@@ -2360,23 +2370,53 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     v.host_strides.clear();
     auto& attributes = v.attributes;
     auto& bindings = v.bindings;
-    attributes.clear();
-    bindings.clear();
     VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> divisors;
     VertexInputs<AmdGpu::Buffer> guest_buffers;
     // Inputs a draw-preparation worker read from the same registers and (verified) user data.
     const auto& fetch = pipeline->GetFetchShader();
+    if (!fetch || fetch->attributes.empty()) {
+        layout217.invalidate();
+        attributes.clear();
+        bindings.clear();
+        return;
+    }
     const PreparedVertexInputs* ready =
-        prepared && prepared->vertex.valid && instance.IsVertexInputDynamicState() && fetch &&
+        prepared && prepared->vertex.valid && instance.IsVertexInputDynamicState() &&
                 fetch->attributes.size() == prepared->vertex.count && !FrameCapture::Active() &&
                 !Gow3Toggle::Disabled(Gow3Toggle::PreparedResources)
             ? &prepared->vertex
             : nullptr;
     if (ready) {
+        layout217.invalidate();
         attributes.assign(ready->attributes, ready->attributes + ready->count);
         bindings.assign(ready->bindings, ready->bindings + ready->count);
         guest_buffers.assign(ready->buffers, ready->buffers + ready->count);
+    } else if (instance.IsVertexInputDynamicState() &&
+               fetch->attributes.size() <= MaxVertexBufferCount) {
+        ++checked217;
+        reused217+=layout217.resolve(fetch->attributes,pipeline->GetStage(Shader::SwStage::Vertex),
+            guest_buffers,regs.vgt_instance_step_rate_0,regs.vgt_instance_step_rate_1,
+            [&](const auto& keys) {
+                attributes.clear();
+                bindings.clear();
+                for (u32 i=0;i<guest_buffers.size();++i) {
+                    const auto& buffer=guest_buffers[i];
+                    const auto semantic=fetch->attributes[i].semantic;
+                    attributes.push_back(vk::VertexInputAttributeDescription2EXT{
+                        .location=semantic, .binding=semantic,
+                        .format=LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(),buffer.GetNumberFmt()),
+                        .offset=0});
+                    bindings.push_back(vk::VertexInputBindingDescription2EXT{
+                        .binding=semantic, .stride=buffer.GetStride(),
+                        .inputRate=layout217.instanced(keys[i]) ? vk::VertexInputRate::eInstance
+                                                               : vk::VertexInputRate::eVertex,
+                        .divisor=layout217.divisor(keys[i])});
+                }
+            });
     } else {
+        layout217.invalidate();
+        attributes.clear();
+        bindings.clear();
         pipeline->GetVertexInputs(attributes, bindings, divisors, guest_buffers,
                                   regs.vgt_instance_step_rate_0, regs.vgt_instance_step_rate_1);
     }
@@ -2416,34 +2456,13 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     };
 
     // Build list of ranges covering the requested buffers
-    VertexInputs<BufferRange> ranges{};
     VertexInputs<BufferRange> ranges_merged{};
     if (ready) {
         for (u32 i = 0; i < ready->num_ranges; ++i) {
             ranges_merged.emplace_back(ready->ranges[i].base, ready->ranges[i].end);
         }
     } else {
-        for (const auto& buffer : guest_buffers) {
-            if (buffer.base_address != 0 && buffer.GetSize() > 0) {
-                ranges.emplace_back(buffer.base_address, buffer.base_address + buffer.GetSize());
-            }
-        }
-    }
-
-    // Merge connecting ranges together
-    if (!ranges.empty()) {
-        std::ranges::sort(ranges, [](const BufferRange& lhv, const BufferRange& rhv) {
-            return lhv.base_address < rhv.base_address;
-        });
-        ranges_merged.emplace_back(ranges[0]);
-        for (auto range : ranges) {
-            auto& prev_range = ranges_merged.back();
-            if (prev_range.end_address < range.base_address) {
-                ranges_merged.emplace_back(range);
-            } else {
-                prev_range.end_address = std::max(prev_range.end_address, range.end_address);
-            }
-        }
+        streams217.merge(guest_buffers,ranges_merged);
     }
 
     // Map buffers for merged ranges
@@ -2464,12 +2483,9 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     u32 stream_with_memory = 0;
     for (const auto& buffer : guest_buffers) {
         if (buffer.base_address != 0 && buffer.GetSize() > 0) {
-            const auto host_buffer_info =
-                ready ? ranges_merged.begin() + ready->range_index[stream_with_memory++]
-                      : std::ranges::find_if(ranges_merged, [&](const BufferRange& range) {
-                            return buffer.base_address >= range.base_address &&
-                                   buffer.base_address < range.end_address;
-                        });
+            const auto slot=stream_with_memory++;
+            const auto host_buffer_info=ranges_merged.begin() +
+                (ready ? ready->range_index[slot] : streams217.index[slot]);
             ASSERT(host_buffer_info != ranges_merged.cend());
             const auto& range = *host_buffer_info;
             const u64 delta = buffer.base_address - range.base_address;

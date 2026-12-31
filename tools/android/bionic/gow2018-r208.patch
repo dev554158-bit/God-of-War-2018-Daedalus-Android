@@ -650,16 +650,6 @@ index 01279d9..96e2c16 100644
      const auto strides = scheduler.RecordData(std::span<const vk::DeviceSize>{v.host_strides.data(), num_buffers});
      scheduler.Record([num_buffers, buffers, offsets, sizes, strides](vk::CommandBuffer cmdbuf) {
          cmdbuf.bindVertexBuffers2(0, num_buffers, buffers.data(), offsets.data(), sizes.data(),
-@@ -2852,6 +2904,9 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
-     VertexInputs<AmdGpu::Buffer> guest_buffers;
-     // Inputs a draw-preparation worker read from the same registers and (verified) user data.
-     const auto& fetch = pipeline->GetFetchShader();
-+    // Buffer-pulling shaders have no vertex input streams. Still emit the
-+    // empty layout on transitions from a draw with hardware vertex input.
-+    if (!fetch || fetch->attributes.empty()) return;
-     const PreparedVertexInputs* ready =
-         prepared && prepared->vertex.valid && instance.IsVertexInputDynamicState() && fetch &&
-                 fetch->attributes.size() == prepared->vertex.count && !FrameCapture::Active() &&
 @@ -3219,10 +3274,24 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
          stat.slots += stage.buffers.size();
          stat.uniform += std::popcount(uniform_mask);

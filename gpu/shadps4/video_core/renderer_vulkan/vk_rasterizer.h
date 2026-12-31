@@ -20,6 +20,7 @@
 #include "video_core/renderer_vulkan/vk_predication.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "gow217_vertex.h"
 
 namespace AmdGpu {
 struct Liverpool;
@@ -450,6 +451,9 @@ private:
         return CachedImageDescEntry(sharp, res).desc;
     }
     boost::container::static_vector<ImageBindingInfo, Shader::NUM_IMAGES * 6> image_bindings;
+    Gow217::Layout<MaxVertexBufferCount> layout217;
+    Gow217::StreamMap<MaxVertexBufferCount> streams217;
+    u32 checked217{}, reused217{};
     struct VertexBinds {
         VertexInputs<vk::VertexInputAttributeDescription2EXT> attributes;
         VertexInputs<vk::VertexInputBindingDescription2EXT> bindings;
