@@ -85,7 +85,7 @@ index 84f923b..0abb872 100644
                          ++flow142.blocked;
                      }
                      rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
-@@ -2233,7 +2275,15 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+@@ -2233,7 +2275,25 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                  YIELD_ASC(vqid);
                  if (passed139) break;
                  if (rasterizer && !rasterizer->DrawPipeIdle()) {
@@ -96,7 +96,17 @@ index 84f923b..0abb872 100644
 +                            ++w151.skipped;
 +                            break;
 +                        }
-+                        // A failed comparison must not create an unbounded retry loop.
++                        // A resumed, independent GE wait may still need its peer to
++                        // publish the word. Re-enter the existing guarded turn once.
++                        // That path rechecks all hazards after the yield and drains
++                        // on a failed comparison. Never reuse a sampled value.
++                        static const bool retry225 = !std::getenv("GOW225_NO_RETRY");
++                        if (retry225 && turn151 && !turned142 &&
++                            wait_reg_mem->function.Value()==Wait142::Function::GreaterThanEqual &&
++                            flow143.CanLend(poll138,ready_queues.Mask(),curr_qid)) {
++                            continue;
++                        }
++                        // No eligible peer or the one permitted turn was used.
 +                        rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
 +                    } else if (!independent142()) {
                          rasterizer->DrainDrawPipe(static_cast<u32>(opcode));

@@ -62,13 +62,22 @@ struct Replay:Schedule{
     bool labels=true,finished=false,requested=false,busy=false,dependent=false;
     unsigned vqid=1,mode{},answer{},cases{},scenario{};
     bool DrawPipeIdle(){
+#ifdef TEST_RETRY225
+        if(forceTail)return false;
+#endif
         bool idle=pipe.Idle();
         if(idle)cmd.forbidden=false;
         return idle;
     }
     u64 DrawPipeHead(){return pipe.Head();}
     bool DrawPipeReached(u64 p){return pipe.Reached(p);}
-    void DrainDrawPipe(u32 why){pipe.Drain(why,false,6);cmd.forbidden=false;}
+    void DrainDrawPipe(u32 why){
+#ifdef TEST_RETRY225
+        if(forceTail)++forcedDrains;
+        forceTail=false;
+#endif
+        pipe.Drain(why,false,6);cmd.forbidden=false;
+    }
     bool OwnsLabel160(u64,u64,u64)const{return false;}
     bool WaitPrefix160(u64,u64)const{return false;}
     bool IndependentPoll142(u64 addr){return !dependent && addr==16384;}
@@ -80,11 +89,22 @@ struct Replay:Schedule{
     void push(){
         ++seq;memcpy(pipe.Begin(sizeof seq),&seq,sizeof seq);pipe.Commit(sizeof seq);
     }
+#ifdef TEST_RETRY225
+    bool forceTail{};
+    unsigned forcedDrains{};
+#endif
     Task peer(){
         while(!finished){
             if(requested){
                 requested=false;
                 if(!busy)push();
+#ifdef TEST_RETRY225
+                if(scenario>=6) {
+                    forceTail=true;
+                    co_await suspend_always{};
+                    if(scenario==7)dependent=true;
+                }
+#endif
                 producer^=mix(seq,4500);
                 if(scenario==1)dependent=true; // the peer has queued an overlapping write
                 cmd.word=answer;
@@ -130,6 +150,9 @@ struct Replay:Schedule{
 #ifdef TEST_STREAM153
             if (!scenario) stream153.consume(i);
 #endif
+#ifdef TEST_RETRY225
+            forceTail=false;
+#endif
             DrainDrawPipe(2); // next actual dependency and completion of all work
         }
         assert(seq==done);
@@ -150,6 +173,22 @@ int main(int argc,char**argv){
         assert(!w151.skipped);
         if(r.scenario>1)assert(!w151.turn&&!w151.resume);
     }
+#ifdef TEST_RETRY225
+    // A peer needs two turns to answer. A newly overlapping write on
+    // the second turn must restore the drain before the next real Test.
+    for(unsigned scenario:{6u,7u}){
+        r.scenario=scenario;
+        r.finished=false;
+        r.forcedDrains=0;
+        w151={};
+        r.add(1,r.frame(10,10,0));r.add(2,r.peer());
+        r.run(true);
+        assert(w151.turn==2);
+        assert(w151.passed==(scenario==6?2u:0u));
+        std::cerr<<"case "<<scenario<<" drains "<<r.forcedDrains<<" passed "<<w151.passed<<"\n";
+        assert(r.forcedDrains==(scenario==6?8u:10u));
+    }
+#endif
     r.scenario=0;
     mt19937 rng(151);
 #ifdef TEST_RELEASE152

@@ -3,7 +3,7 @@ For ReleaseMem, pass the --r150 and latest applied trees, followed by --release.
 The synthetic mix exercises dependency policies, not Android frame timings.
 """
 from pathlib import Path
-import subprocess as sp,sys,tempfile
+import subprocess as sp,sys,tempfile,os
 here=Path(__file__).resolve().parent
 roots=[Path(x).resolve()/'candidate/gpu/shadps4/video_core' for x in sys.argv[1:3]]
 def cut(s,a,b):
@@ -45,14 +45,19 @@ struct Schedule {
  pipe=(root/'renderer_vulkan/vk_draw_pipe.h').read_text()
  assert pipe==(roots[0]/'renderer_vulkan/vk_draw_pipe.h').read_text()
  (out/'candidate.inc').write_text(pipe[pipe.index('namespace Vulkan {'):])
- (out/'host.h').write_text((here.parent/'r138/pipe.cpp').read_text().split('#include "baseline.inc"')[0])
+ host=(here.parent/'r138/pipe.cpp').read_text().split('#include "baseline.inc"')[0]
+ # The host-only replay can run inside a smaller Linux cpuset.
+ cpus=sorted(os.sched_getaffinity(0))
+ if not {6,7}.issubset(cpus):
+    host=host.replace('CPU_SET(n,&s);',f'CPU_SET((n==6?{cpus[0]}:{cpus[-1]}),&s);')
+ (out/'host.h').write_text(host)
  pm=(here.parents[1]/'gpu/shadps4/video_core/amdgpu/pm4_cmds.h').read_text().split('struct PM4CmdWaitRegMem {')[1]
  (out/'op.inc').write_text(cut(pm,'    enum class Engine','    PM4Type3Header'))
  (out/'test.inc').write_text(cut(pm,'    bool TestValue','\n};'))
- extra=[]
+ extra=['-DTEST_RETRY225'] if '--retry225' in sys.argv else []
  if stream:
     sys.path.insert(0,str(here.parent/'r153'))
     from prepare import prepare
     extra=prepare(roots,out,cut)
  sp.run(['g++',*extra,'-std=c++20','-pthread','-O3',*(['-DTEST_RELEASE152'] if release else []),'-I',out,'-I',amd,'-I',root,here/'flow.cpp','-o',out/'flow'],check=True)
- sp.run([out/'flow',*[arg for arg in sys.argv[3:] if arg not in ('--release','--stream')]],check=True,timeout=100)
+ sp.run([out/'flow',*[arg for arg in sys.argv[3:] if arg not in ('--release','--stream','--retry225')]],check=True,timeout=100)
