@@ -188,9 +188,9 @@
     <string name="nav_mods">图形</string>
     <string name="nav_settings">设置</string>
     <string name="param_render_resolution">输出分辨率</string>
-    <string name="gow_gsr720u">超高质量 (540p)</string>
-    <string name="gow_gsr720q">质量 (480p)</string>
-    <string name="gow_gsr720p">性能 (360p)</string>
+    <string name="gow_gsr720u">超高质量</string>
+    <string name="gow_gsr720q">质量</string>
+    <string name="gow_gsr720p">性能</string>
     <string name="gow_gsr1080q">质量</string>
     <string name="gow_gsr1080p">性能</string>
     <string name="display_mode">显示模式</string>

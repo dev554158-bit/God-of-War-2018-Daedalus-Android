@@ -10,7 +10,7 @@ from scripts import gow2018 as game
 src=Path('android-launcher/app/src/main')
 for lang in (src/'res').glob('values*/strings.xml'):
     labels=[e.text for e in ET.parse(lang).getroot() if e.get('name','').startswith('gow_gsr')]
-    if labels: assert len(labels)==5 and all(sum(t.endswith('('+h+'p)') for t in labels)==1 for h in ('540','480','360'))
+    if labels: assert len(labels)==5 and not any(re.search(r'[0-9]p',t) for t in labels)
 for rel in ('feature/mods/ModsScreen.kt','feature/settings/SettingsScreen.kt'):
     s=(src/'java/com/gow3/android'/rel).read_text()
     assert '✓ ' not in s and 'NordicOptions(' in s

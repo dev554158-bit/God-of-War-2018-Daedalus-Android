@@ -1,9 +1,9 @@
 <resources>
     <string name="param_render_resolution">Resolución de salida</string>
     <string name="gsr_title">GSR2</string>
-    <string name="gow_gsr720u">Calidad ultra (540p)</string>
-    <string name="gow_gsr720q">Calidad (480p)</string>
-    <string name="gow_gsr720p">Rendimiento (360p)</string>
+    <string name="gow_gsr720u">Calidad ultra</string>
+    <string name="gow_gsr720q">Calidad</string>
+    <string name="gow_gsr720p">Rendimiento</string>
     <string name="gow_gsr1080q">Calidad</string>
     <string name="gow_gsr1080p">Rendimiento</string>
     <string name="nav_files">ARCHIVOS</string>

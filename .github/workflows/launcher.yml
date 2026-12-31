@@ -59,7 +59,14 @@ jobs:
           path: staging/unsigned.bin
           if-no-files-found: error
 
-  # Emulator checks run separately via recheck.yml.
+  launcher-check:
+    needs: build
+    uses: ./.github/workflows/recheck.yml
+    with:
+      artifact: Launcher-for-offline-signing
+      run: ${{ format('{0}', github.run_id) }}
+      advisory: true
+
   signed-apk:
     needs: build
     if: github.ref == 'refs/heads/main' && needs.build.result == 'success'

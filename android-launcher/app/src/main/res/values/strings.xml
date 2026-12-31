@@ -265,9 +265,9 @@
     <string name="gow_ubo_desc">Use uniform buffers for compatible shaders. Restart to switch caches.</string>
     <string name="param_render_resolution">Output resolution</string>
     <string name="gsr_title">GSR2</string>
-    <string name="gow_gsr720u">Ultra Quality (540p)</string>
-    <string name="gow_gsr720q">Quality (480p)</string>
-    <string name="gow_gsr720p">Performance (360p)</string>
+    <string name="gow_gsr720u">Ultra Quality</string>
+    <string name="gow_gsr720q">Quality</string>
+    <string name="gow_gsr720p">Performance</string>
     <string name="gow_gsr1080q">Quality</string>
     <string name="gow_gsr1080p">Performance</string>
     <string name="nav_files">FILES</string>

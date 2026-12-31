@@ -39,7 +39,7 @@ class Temporal129(unittest.TestCase):
                 if backend=='fsr' or code in ('b','e'):
                     self.assertNotIn('gow_'+name,strings)
                     continue
-                self.assertEqual(strings['gow_'+name], {'q':'Quality (480p)','p':'Performance (360p)'}[code])
+                self.assertEqual(strings['gow_'+name], {'q':'Quality','p':'Performance'}[code])
                 for path in ('com/gow3/android/feature/home/LaunchParameters.kt','ro/cobrabm/fexdroid/SettingsDialog.java'):
                     screen=(ANDROID/'java'/path).read_text()
                     self.assertIn('Resolution2018.presets(',screen)
