@@ -1,0 +1,149 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -7,6 +7,7 @@
+ #include "shader_recompiler/backend/spirv/emit_spirv.h"
+ #include "gow123_feedback.h"
+ #include "gow196_resume.h"
++#include "gow223_batch.h"
+ #include "gow109_recipes.h"
+ #include "gow166_plan.h"
+ #include "common/elf_info.h"
+@@ -478,6 +479,7 @@
+ // only the pipeline objects, the slow part, are built here. The runtime compiler builds
+ // pipelines on worker threads the same way (vk_pipeline_cache.cpp).
+ struct PipelineCache::WarmupPool {
++    Gow223::Batch* batch223{};
+     explicit WarmupPool(u32 count, bool low_priority = false) {
+         // The background reader can itself be a worker. Never stall it on its own queue.
+         limit138 = low_priority || !count ? 0 : std::max(64u, count * 16u);
+@@ -877,7 +879,20 @@
+     const auto [it, is_new] = graphics_pipelines.try_emplace(sel.graphics_key);
+     if (!is_new) return false;
+ 
+-    if (warmup_pool) {
++    if (warmup_pool && warmup_pool->batch223) {
++        // No temporary shader or guest pointer enters this queue.
++        warmup_pool->batch223->Submit(*warmup_pool,
++            [this, key=sel.graphics_key, infos=sel.infos, runtime_infos=sel.runtime_infos,
++             fetch=sel.fetch_shader, modules=sel.modules, sdata=std::move(sdata),
++             optional=Gow180::optional]() mutable {
++                Gow180::optional=optional;
++                Gow180::rejected=false;
++                SCOPE_EXIT { Gow180::optional=false; };
++                GraphicsPipeline pipeline(instance,scheduler,desc_heap,profile,key,
++                    *pipeline_cache,infos,runtime_infos,fetch,modules,sdata,true);
++                return !Gow180::rejected;
++            });
++    } else if (warmup_pool) {
+         warmup_pool->Push([this, key = sel.graphics_key, infos = sel.infos,
+                            runtime_infos = sel.runtime_infos, fetch = sel.fetch_shader,
+                            modules = sel.modules, sdata]() mutable {
+@@ -1112,6 +1127,35 @@
+         sizeof(GraphicsPipelineKey)==352 ? std::getenv("GOW180_PLAN") : nullptr;
+     const auto hash180=[](const Gow180::Bytes& b){return XXH3_64bits(b.data()+8,352);};
+     Gow180::Sources sources180;
++    // Only the verified cold R73-135 path uses two driver workers. Keep
++    // restores, replay, low-memory devices and PS202 scratch modules serial.
++    Gow223::Batch batch223;
++    std::unique_ptr<WarmupPool> workers223;
++    if (path180 && !pool && !plan166.keys && !Gow196::snapshot && Gow123::Root() &&
++        std::getenv("GOW223_COLD") && !std::getenv("GOW223_SERIAL") &&
++        !EmulatorSettings.IsDumpShaders() && !EmulatorSettings.IsPatchShaders()) {
++        const auto mem=Gow197::Sample();
++        if (mem.known && mem.available>=2048*Gow197::MiB) {
++            workers223=std::make_unique<WarmupPool>(2);
++            workers223->batch223=&batch223;
++        }
++    }
++    auto flush223=[&](u32& completed) {
++        if (!workers223 || !batch223.count) return;
++        batch223.Flush(*workers223,[&](u64 tag,bool ok) {
++            if (ok && Gow196::progress.enabled) Gow196::progress.done.insert(tag);
++            if (!ok) --completed;
++        });
++        if (Gow197::Sample().defer(0)) workers223.reset();
++    };
++    auto load223=[&](Serialization::Archive& ar,u64 tag) {
++        batch223.tag=tag;
++        auto* previous=warmup_pool;
++        if (workers223) warmup_pool=workers223.get();
++        SCOPE_EXIT { warmup_pool=previous; };
++        return LoadGraphicsPipeline(ar);
++    };
++    const auto started223=std::chrono::steady_clock::now();
+     u32 reused201{};
+     const auto load166 = [&](std::vector<u8>&& data) {
+             ++num_total_pipelines;
+@@ -1140,19 +1184,25 @@
+ 
+             bool result{};
+             if (is_compute) {
++                flush223(num_pipelines);
+                 result = LoadComputePipeline(ar);
+             } else {
+-                result = LoadGraphicsPipeline(ar);
++                result = load223(ar,tag196);
+             }
+ 
+             if (result) {
+-                if (offline165 && Gow196::progress.enabled) Gow196::progress.done.insert(tag196);
++                if (offline165 && !workers223 && Gow196::progress.enabled) Gow196::progress.done.insert(tag196);
+                 if (!original180.empty()) sources180.Add(hash180(original180),original180);
+                 ++num_pipelines;
++                if (batch223.count==Gow223::Batch::Capacity) flush223(num_pipelines);
+             }
+     };
+     if (local166)
+         store166.ForEachBlob(Storage::BlobType::PipelineKey,load166);
++    flush223(num_pipelines);
++    if (offline165) std::fprintf(stderr,"GOW223 mandatory queued=%u failed=%u ms=%lld\n",
++        batch223.queued,batch223.failed,(long long)std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::steady_clock::now()-started223).count());
+     if (offline165)
+         std::fprintf(stderr,"GOW196 mandatory visited=%u reused=%u created=%u failed=%u\n",
+             num_total_pipelines,reused201,num_pipelines-reused201,num_total_pipelines-num_pipelines);
+@@ -1197,6 +1247,8 @@
+         u32 attempted{}, accepted{}, reusedOptional{}, skipped202{};
+         for (const auto& pair:candidates) {
+             if (stopped201()) break;
++            if (pair.fragment || batch223.count==Gow223::Batch::Capacity)
++                flush223(accepted);
+             auto bytes=pair.build();
+             auto advance202=[&] {
+                 if (progress) progress(localKeys166+attempted+reusedOptional+skipped202,
+@@ -1220,6 +1272,7 @@
+                 continue;
+             }
+             if (!(attempted%32)) {
++                flush223(accepted);
+                 size_t size181=0;
+                 const auto result181=VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPipelineCacheData(
+                     instance.GetDevice(),*pipeline_cache,&size181,nullptr);
+@@ -1258,21 +1311,24 @@
+             };
+             Gow180::optional=true;
+             Gow180::rejected=false;
+-            const bool loaded=LoadGraphicsPipeline(ar);
++            const bool loaded=pair.fragment ? LoadGraphicsPipeline(ar) : load223(ar,optional196);
+             Gow180::optional=false;
+             if (loaded && !Gow180::rejected) {
+                 if (pair.fragment) ++stats202.built;
+                 ++accepted;
+-                if (Gow196::progress.enabled) Gow196::progress.done.insert(optional196);
++                if ((!workers223 || pair.fragment) && Gow196::progress.enabled) Gow196::progress.done.insert(optional196);
+             }
+             ++attempted;
+             advance202();
+         }
++        flush223(accepted);
++        std::fprintf(stderr,"GOW223 total queued=%u failed=%u\n",batch223.queued,batch223.failed);
+         const auto ms180=std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now()-start180).count();
+         std::fprintf(stderr,"GOW180 broad sources=%zu planned=%zu attempted=%u built=%u reused=%u skipped=%u ms=%lld\n",
+             sources180.rows.size(),candidates.size(),attempted,accepted,reusedOptional,skipped202,(long long)ms180);
+     }
++    workers223.reset();
+     path180=nullptr;
+     sources180.rows.clear();
+     if (plan166.keys && num_pipelines == localKeys166 && num_total_pipelines == localKeys166) {

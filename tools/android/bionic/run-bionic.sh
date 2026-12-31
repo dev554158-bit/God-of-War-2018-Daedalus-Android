@@ -248,7 +248,7 @@ export GOW3_PRESENT_SOCKET="$base/present.sock"
 export GOW3_BACKGROUND_WARMUP=0
 # The companion Turnip compiler checks presence, not the value. Keep
 # a conservative default through the Vulkan probe. Select R73 only for the real process.
-unset GOW2018_IR3_83 GOW137_ORDERED GOW137_INCREMENTAL GOW181_PLAYED
+unset GOW223_COLD GOW2018_IR3_83 GOW137_ORDERED GOW137_INCREMENTAL GOW181_PLAYED
 unset GOW60_DISABLE_PORTABLE GOW61_DISABLE_SEARCH GOW62_DISABLE_WORK
 # A first-use draw must be submitted even when the profile is cold. Preserve
 # cached pipelines and parallel pre-launch warmup. Never replay a lost draw.
@@ -559,10 +559,12 @@ if [ -n "$generation" ]; then
             if [ -f "$generation/seed137" ]; then
                 export GOW3_DRIVER_CACHE_LOAD=1
                 echo "GOW137 verified primary reused for incremental precompile"
+            elif [ -f "$generation/cold175" ]; then
+                export GOW223_COLD=1
             fi
             # Match gameplay on R73-135. The IR3_83 override enables repeated
             # trial compilation on 8 Elite even for speculative pipelines.
-            echo "GOW219 R73-135 offline search=off serial=1 generation=${generation##*/}"
+            echo "GOW219 R73-135 offline search=off coldBatch=${GOW223_COLD:-0} generation=${generation##*/}"
         else
             unset GOW60_DISABLE_PORTABLE GOW61_DISABLE_SEARCH GOW62_DISABLE_WORK
             echo "GOW123 R73 offline search=enabled serial=1 generation=${generation##*/}"
@@ -621,7 +623,7 @@ while :; do
        grep -qx 'status=empty-or-incompatible' "$GOW3_PRECOMPILE_RESULT" &&
        [ ! -f "${GOW111_CANCEL:-}" ]; then
         echo "GOW175 no compatible guest recipes, retaining standard offline preparation" >&2
-        unset GOW180_PLAN GOW175_MODEL GOW123_ROOT GOW2018_IR3_83 GOW174_PLAN
+        unset GOW223_COLD GOW180_PLAN GOW175_MODEL GOW123_ROOT GOW2018_IR3_83 GOW174_PLAN
         export GOW3_GPU_USER_DIR="$root106/runtime" MESA_SHADER_CACHE_DIR="$root106/mesa"
         export GOW60_DISABLE_PORTABLE=1 GOW61_DISABLE_SEARCH=1 GOW62_DISABLE_WORK=1
         export GOW109_CACHE=1
