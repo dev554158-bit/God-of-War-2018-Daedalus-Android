@@ -436,7 +436,9 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst) 
                                    footprint(dst->info.pixel_format));
     const u64 alignment = std::max<u64>(256, instance.StorageMinAlignment());
     const auto bytes = (copy_size + alignment - 1) & ~(alignment - 1);
-    const auto ref = staging_pool.Request(bytes, VideoCore::MemoryType::DeviceLocal, alignment);
+    const bool sameFootprint198=footprint(src->info.pixel_format)==footprint(dst->info.pixel_format);
+    const auto ref = sameFootprint198 ? staging_pool.TextureScratch198(bytes,alignment)
+        : staging_pool.Request(bytes, VideoCore::MemoryType::DeviceLocal, alignment);
     if (Gow197::Compact()) {
         static thread_local u64 copies{};
         if ((++copies & 1023u) == 1)
@@ -466,7 +468,7 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst) 
                 vk::AccessFlagBits2::eTransferRead);
     needs_flush |= Transit(dst, vk::ImageLayout::eTransferDstOptimal,
                            vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
-    needs_flush |= IsBufferAccessed(buffer, offset, copy_size);
+    needs_flush |= IsBufferAccessed(buffer, offset, copy_size, true);
     if (needs_flush) {
         FlushBarriers();
     }
@@ -492,6 +494,12 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst) 
         cmdbuf.copyBufferToImage(handle, dst_image, vk::ImageLayout::eTransferDstOptimal,
                                  upload_copy);
     });
+    if (sameFootprint198 && Gow197::Compact()) {
+        // The transfer read must finish before the next compute or copy write.
+        AccessBuffer(buffer,offset,copy_size,vk::PipelineStageFlagBits2::eCopy,
+                     vk::AccessFlagBits2::eTransferRead);
+        staging_pool.FinishTexture198(buffer,offset);
+    }
 
     dst->flags |= (src->flags & VideoCore::ImageFlagBits::GpuModified);
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;

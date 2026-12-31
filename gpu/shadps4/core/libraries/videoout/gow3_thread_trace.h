@@ -206,6 +206,8 @@ private:
     // Sample on the diagnostics worker, outside its mutex. Negative fields
     // indicate counters the OS did not expose. Faults here are process totals,
     // not the renderer's tracked write faults.
+    long minimum198=-1;
+    unsigned samples198=0, below198=0;
     void Memory155() {
         long available=-1, swap_free=-1, rss=-1, swap=-1;
         const auto read = [](const char* path,const char* a,long& x,const char* b,long& y) {
@@ -220,14 +222,20 @@ private:
             std::fclose(file);
         };
         read("/proc/meminfo","MemAvailable:",available,"SwapFree:",swap_free);
+        if (available>=0) {
+            ++samples198;
+            below198+=available<1536L*1024;
+            if (minimum198<0 || available<minimum198) minimum198=available;
+        }
         read("/proc/self/status","VmRSS:",rss,"VmSwap:",swap);
         struct rusage usage{};
         const bool ok=getrusage(RUSAGE_SELF,&usage)==0;
         const auto now=std::chrono::steady_clock::now().time_since_epoch();
         std::fprintf(stderr,"GOW155 memory monoMs=%lld availableKiB=%ld swapFreeKiB=%ld "
-            "rssKiB=%ld swapKiB=%ld minorTotal=%ld majorTotal=%ld\n",
+            "rssKiB=%ld swapKiB=%ld minorTotal=%ld majorTotal=%ld minimumKiB=%ld below1536=%u samples=%u\n",
             (long long)std::chrono::duration_cast<std::chrono::milliseconds>(now).count(),
-            available,swap_free,rss,swap,ok?long(usage.ru_minflt):-1L,ok?long(usage.ru_majflt):-1L);
+            available,swap_free,rss,swap,ok?long(usage.ru_minflt):-1L,ok?long(usage.ru_majflt):-1L,
+            minimum198,below198,samples198);
     }
 
     void SampleTasks() {

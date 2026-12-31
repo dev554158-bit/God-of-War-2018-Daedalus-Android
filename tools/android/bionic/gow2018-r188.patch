@@ -21,3 +21,86 @@
          out.resize(r[3]);
          for(u32 i=0;i<r[3];++i)
              std::memcpy(&out[i],dict+sizeof(Gcn::GcnInst)*ids[i],sizeof(Gcn::GcnInst));
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -1765,7 +1765,7 @@
+     const auto ticket137=pipeline->PendingBind137(scheduler.IsRecordingDeferred() &&
+         !FrameCapture::Active() && !GpuProfiler::Detail() && !probe17.trace &&
+         !(GpuProfiler::Get() && GpuProfiler::Get()->Sampling()));
+-    const vk::Pipeline square = ticket137.valid() ? vk::Pipeline{} : SquarePass(*pipeline);
++    const vk::Pipeline square = (skip92 || ticket137.valid()) ? vk::Pipeline{} : SquarePass(*pipeline);
+     const u32 num_indices = regs.num_indices;
+     const u32 num_instances = regs.num_instances.NumInstances();
+     const u32 first_vertex = vertex_offset;
+@@ -1803,7 +1803,7 @@
+     }
+     const bool candidate59=Gow59V::selected(vs_info.pgm_hash) &&
+         Gow59V::eligible89(vs_info.pgm_hash,num_instances,num_indices,false,bool(square));
+-    const auto alt59 = ticket137.valid() ? vk::Pipeline{} :
++    const auto alt59 = (skip92 || ticket137.valid()) ? vk::Pipeline{} :
+         pipeline->Single59(candidate59 && !skip92);
+     auto* timer59=GpuProfiler::Get();
+     const bool sampled59=timer59 && timer59->Records(&scheduler) && timer59->Sampling();
+@@ -1815,9 +1815,9 @@
+         if (Gow59V::selected(vs_info.pgm_hash)) row.vertexWork+=u64(num_indices)*num_instances;
+     }
+     const vk::Pipeline handle=alt59 && candidate59 && (!sampled59 || timer59->Vertex59()) ?
+-        alt59 : (ticket137.valid() ? vk::Pipeline{} : pipeline->Handle());
++        alt59 : ((skip92 || ticket137.valid()) ? vk::Pipeline{} : pipeline->Handle());
+     if (ticket137.valid()) scheduler.InvalidatePendingBind137();
+-    const bool need_bind = scheduler.NeedGowBind(handle, square);
++    const bool need_bind = !skip92 && scheduler.NeedGowBind(handle, square);
+     auto* detail49 = skip92 ? nullptr : GpuProfiler::Detail();
+     if (detail49) {
+         const auto* frag49=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+@@ -1840,7 +1840,7 @@
+                 cmdbuf.draw(num_indices, num_instances, first_vertex, first_instance);
+             }
+         };
+-        if (ticket137.valid()) {
++        if (!skip92 && ticket137.valid()) {
+             const auto& ready=Gow165::Wait(ticket137, g_gow3_compile_wait_ns);
+             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics,
+                 candidate59 && ready.second ? ready.second : ready.first);
+@@ -2065,9 +2065,13 @@
+ 
+     ASSERT(stride == (is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
+                                  : sizeof(VkDrawIndirectCommand)));
+-    const auto ticket137=pipeline->PendingBind137(scheduler.IsRecordingDeferred() && !filtered && !skip92);
+-    const vk::Pipeline handle = ticket137.valid() ? vk::Pipeline{} : pipeline->Handle();
+-    const vk::Pipeline square = ticket137.valid() ? vk::Pipeline{} : SquarePass(*pipeline);
++    // The visibility decision is final. Preserve predication and queries
++    // below, but do not promote, wait for or bind an unused pipeline.
++    const bool unused200=filtered || skip92;
++    const auto ticket137=unused200 ? GraphicsPipeline::Ticket137{} :
++        pipeline->PendingBind137(scheduler.IsRecordingDeferred());
++    const vk::Pipeline handle = (unused200 || ticket137.valid()) ? vk::Pipeline{} : pipeline->Handle();
++    const vk::Pipeline square = (unused200 || ticket137.valid()) ? vk::Pipeline{} : SquarePass(*pipeline);
+     if (ticket137.valid()) scheduler.InvalidatePendingBind137();
+     const vk::Buffer args = buffer->Handle();
+     const u64 args_offset = base;
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -25,6 +25,7 @@
+ #include "video_core/renderer_vulkan/driver_cache_file.h"
+ #include "gow3_threads.h"
+ #include "gow196_resume.h"
++#include "video_core/gow200_policy.h"
+ 
+ #include "common/hash.h"
+ #include "common/thread.h"
+@@ -539,12 +540,14 @@
+         Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+         std::mutex wait_mutex;
+         std::unique_lock lock{wait_mutex};
++        Gow200::Checkpoints checkpoints200;
+         u64 saved = 0;
+         while (!stop.stop_requested()) {
+             state.wake.wait_for(lock, stop, std::chrono::seconds(12), [] { return false; });
+             if (stop.stop_requested()) break;
+             const auto requested = state.generation.load(std::memory_order_acquire);
+             if (synchronous && requested == saved) continue;
++            if (!checkpoints200.Due(synchronous,saved,requested)) continue;
+             // Changes arriving during vkGetPipelineCacheData remain pending.
+             if (SaveDriverCache()) saved = requested;
+         }

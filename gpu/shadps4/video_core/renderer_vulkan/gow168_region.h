@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "video_core/gow200_policy.h"
 
 #include <cstddef>
 #include <span>
@@ -36,6 +37,7 @@ constexpr bool Safe(Op op, unsigned n, u32 arg) {
     }
 }
 struct Window {
+    unsigned cold200{};
     unsigned epoch{}, remaining{}, budget{}, throttle{};
     bool Open(unsigned signal) {
         if (signal==epoch) return false;
@@ -45,8 +47,9 @@ struct Window {
         throttle=0;
         return true;
     }
-    void EndFrame() { if (remaining) --remaining; }
+    void EndFrame() { if (remaining) --remaining; if (cold200) --cold200; }
     void Miss() {
+        cold200=2;
         // A new batch of misses is also a signal for mapped or packed assets.
         remaining=remaining<4 ? 4 : remaining;
         if (budget<16) budget=16;

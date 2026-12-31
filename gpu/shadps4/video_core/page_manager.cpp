@@ -16,6 +16,9 @@
 #include "core/signals.h"
 #include "video_core/page_manager.h"
 #include "video_core/page_state.h"
+#ifdef __linux__
+#include "video_core/gow200_pages.h"
+#endif
 #include "video_core/gow119_pages.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 
@@ -240,7 +243,11 @@ struct PageManager::Impl {
         release_pending();
     }
 
+#ifdef __linux__
+    Gow200::Pages<PageState, NUM_ADDRESS_PAGES> cached_pages;
+#else
     std::array<PageState, NUM_ADDRESS_PAGES> cached_pages{};
+#endif
 #ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
     using LockType = Common::AdaptiveMutex;
 #else

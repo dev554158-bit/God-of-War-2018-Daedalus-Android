@@ -810,11 +810,11 @@ index 877f9ee..78a5b4a 100644
 -        // Stop as soon as the first real pipeline is ready. Do not hold
 -        // up a cache hit while translating the rest of a material batch.
 -        if (first && (first->Ready168() || steady_clock::now()-begin>=milliseconds(64))) {
-+        // Never delay a leading cache hit. During a cold run the next
-+        // issued draw may still be blocked. Cover that wait only within
-+        // the original budget, packet boundaries and queue limits.
-+        if (first && (steady_clock::now()-begin>=milliseconds(64) ||
-+            (first->Ready168() && (!deferred || limit<8 || !p.pending ||
++        const auto elapsed200=duration_cast<microseconds>(steady_clock::now()-begin).count();
++        const bool probe200=first && ordinal==1 && window168.cold200 && Gow200::Probe(deferred,window168.cold200,ordinal,
++            builds137->Outstanding168()!=0,elapsed200);
++        if (first && (elapsed200>=64000 ||
++            (first->Ready168() && !probe200 && (!deferred || limit<8 || !p.pending ||
 +              p.issued[p.pending-1]->Ready168())))) {
              ++p.cutoff;
              return false;

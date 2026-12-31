@@ -66,11 +66,13 @@ public:
 
     /// Retrieves the device local DBA page table buffer.
     [[nodiscard]] Buffer* GetBdaPageTableBuffer() noexcept {
+        EnsureDma198();
         return bda_pagetable_buffer.get();
     }
 
     /// Retrieves the fault buffer.
     [[nodiscard]] Buffer* GetFaultBuffer() noexcept {
+        EnsureDma198();
         return fault_manager->GetFaultBuffer();
     }
 
@@ -175,6 +177,7 @@ private:
     struct Early;
     std::unique_ptr<Early> early;
 
+    void EnsureDma198();
     std::unique_ptr<FaultManager> fault_manager;
     std::unique_ptr<Buffer> bda_pagetable_buffer;
 

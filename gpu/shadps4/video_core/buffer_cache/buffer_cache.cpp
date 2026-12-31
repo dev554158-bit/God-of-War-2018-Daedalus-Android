@@ -226,15 +226,10 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
                        reqs.memoryTypeBits)
             .value();
 
-    const u64 bda_pagetable_size =
-        (blocks_per_arena_page * num_arena_pages) * sizeof(vk::DeviceAddress);
-    fault_manager = std::make_unique<FaultManager>(instance, scheduler, *this, block_shift,
-                                                   blocks_per_arena_page * num_arena_pages);
-    bda_pagetable_buffer = std::make_unique<Buffer>(
-        instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
-    runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
-    auto* faults = GetFaultBuffer();
-    runtime.FillBuffer(faults, 0u, faults->SizeBytes(), 0u);
+    if (EmulatorSettings.gow_dma) EnsureDma198();
+    else std::fprintf(stderr, "GOW198 DMA inactive tableBytes=%llu faultBytes=%llu\n",
+        (unsigned long long)(blocks_per_arena_page*num_arena_pages*sizeof(vk::DeviceAddress)),
+        (unsigned long long)(blocks_per_arena_page*num_arena_pages/8));
     if (EmulatorSettingsImpl::Flag("GOW2018_PREFETCH", false) &&
         !EmulatorSettingsImpl::Flag("GOW3_DRAW_PIPE", false) &&
         EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed) {
@@ -246,6 +241,42 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
             runtime.SetArenaWriteHook([](void* ctx, VAddr addr, u64 size) {
                 static_cast<Early*>(ctx)->Changed(addr, size, 0, false);
             }, early.get());
+        }
+    }
+}
+
+void BufferCache::EnsureDma198() {
+    if (bda_pagetable_buffer) return;
+    const u64 bda_pagetable_size =
+        (blocks_per_arena_page * num_arena_pages) * sizeof(vk::DeviceAddress);
+    std::fprintf(stderr,"GOW198 DMA allocated tableBytes=%llu late=%d\n",
+        (unsigned long long)bda_pagetable_size,int(!EmulatorSettings.gow_dma));
+    fault_manager = std::make_unique<FaultManager>(instance, scheduler, *this, block_shift,
+                                                   blocks_per_arena_page * num_arena_pages);
+    bda_pagetable_buffer = std::make_unique<Buffer>(
+        instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
+    runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
+    auto* faults = fault_manager->GetFaultBuffer();
+    runtime.FillBuffer(faults, 0u, faults->SizeBytes(), 0u);
+
+    // If a descriptor unexpectedly needs DMA after startup, repopulate
+    // existing pages too. Split at arena boundaries and keep uploads bounded.
+    for (const auto& range : resident_ranges) {
+        for (u64 start=range.start; start<range.end;) {
+            const u64 page=start >> blocks_per_arena_page_shift;
+            const auto* arena=address_space[page];
+            ASSERT(arena);
+            const u64 end=std::min<u64>(range.end, std::min<u64>(start+65536,
+                                              (page+1)<<blocks_per_arena_page_shift));
+            const u64 bytes=(end-start)*sizeof(vk::DeviceAddress);
+            const auto upload=staging_pool.Request(bytes,MemoryType::HostUncached);
+            auto* addresses=reinterpret_cast<vk::DeviceAddress*>(upload.mapped);
+            for (u64 i=start;i<end;++i)
+                addresses[i-start]=arena->BufferDeviceAddress()+((i<<block_shift)-arena->cpu_addr);
+            upload.Flush();
+            const vk::BufferCopy copy{upload.offset,start*sizeof(vk::DeviceAddress),bytes};
+            runtime.CopyBuffer(upload.buffer,bda_pagetable_buffer.get(),{&copy,1});
+            start=end;
         }
     }
 }
@@ -695,7 +726,7 @@ bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
 }
 
 void BufferCache::ProcessFaultBuffer() {
-    fault_manager->ProcessFaultBuffer();
+    if (fault_manager) fault_manager->ProcessFaultBuffer();
 }
 
 void BufferCache::MapMemory(VAddr addr, u64 size) {
@@ -794,8 +825,10 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
 
     boost::container::small_vector<vk::BufferCopy, 8> copies;
-    const auto staging =
-        staging_pool.Request(resident_blocks * sizeof(vk::DeviceAddress), MemoryType::HostUncached);
+    Vulkan::StagingBufferRef staging{};
+    if (bda_pagetable_buffer)
+        staging=staging_pool.Request(u64(resident_blocks)*sizeof(vk::DeviceAddress),
+                                     MemoryType::HostUncached);
 
     u64 memory_offset{};
     ArenaBinds* binds = BindsForArena(arena);
@@ -819,7 +852,8 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         });
         memory_offset += bind.size;
 
-        for (u32 block = 0; block < bind.size; block += block_size) {
+        if (!bda_pagetable_buffer) continue;
+        for (u64 block = 0; block < bind.size; block += block_size) {
             *(bda_addrs++) = arena->BufferDeviceAddress() + bind.resourceOffset + block;
         }
         const u64 copy_size = (backing.end - backing.start) * sizeof(vk::DeviceAddress);
@@ -827,8 +861,10 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         offset += copy_size;
     }
 
-    staging.Flush();
-    runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
+    if (bda_pagetable_buffer) {
+        staging.Flush();
+        runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
+    }
     resident119.remember(first_block, last_block);
 }
 

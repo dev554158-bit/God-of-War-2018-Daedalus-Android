@@ -32,7 +32,7 @@ inline unsigned QueueDepth(unsigned requested) {
 struct Memory {
     Bytes total{}, available{};
     bool known{};
-    Bytes reserve() const { return std::clamp<Bytes>(total/8, 512*MiB, 1536*MiB); }
+    Bytes reserve() const { return 1536*MiB; }
     bool defer(Bytes size) const {
         // The driver's contiguous output and dirty file pages can coexist.
         return known && (available <= reserve() || size > (available-reserve())/2);
@@ -62,12 +62,18 @@ struct Pressure {
     Memory memory{};
     bool active{};
     Bytes next{}, lastLog{}, released{};
+    Bytes samples{}, minimum{}, below{};
     struct Stamp { Bytes time{}, frame{}; };
     Stamp history[12]{};
     unsigned cursor{};
 
     void update(Memory m, Bytes now, Bytes frame) {
         memory=m;
+        if (m.known) {
+            if (!samples || m.available<minimum) minimum=m.available;
+            ++samples;
+            below+=m.available<1536*MiB;
+        }
         const auto reserve=m.reserve();
         active=m.known && m.available < reserve+(active ? reserve/4 : 0);
         history[cursor]={now,frame};
@@ -75,6 +81,21 @@ struct Pressure {
         next=now+250;
     }
     bool urgent() const { return active && memory.available < memory.reserve()/2; }
+    // Only retry a small release if bookkeeping and destruction were cheap.
+    // The time check limits starting more work, not the driver's free latency.
+    template<class Release, class Clock>
+    Bytes trimFrame(Release release, Clock micros) const {
+        if (!active) return 0;
+        if (memory.available>=memory.reserve()) return release();
+        const auto start=micros();
+        const Bytes first=release();
+        if (!first || first>16*MiB || micros()-start>=250) return first;
+        return first+release();
+    }
+    bool collectFrame(Bytes frame) const {
+        return active && frame%16!=0 && frame%4!=2 &&
+               (memory.available<memory.reserve() || frame%2==1);
+    }
     Bytes cutoff(Bytes now, Bytes frame) const {
         Bytes result=0;
         if (!active) return result;
@@ -108,7 +129,8 @@ struct Pressure {
             }
         }
         // These are targets for idle retention, never limits on transfers.
-        if (total <= (urgent()?384:640)*MiB) return 0;
+        const Bytes target = urgent() ? 384 : memory.available < memory.reserve() ? 512 : 640;
+        if (total <= target*MiB) return 0;
         if (largest>=blockSize) {
             auto& cache=caches[chosen];
             cache.erase(cache.begin()+entry);

@@ -9,6 +9,7 @@
 
 #include "common/types.h"
 #include "gow197_memory.h"
+#include "gow198_scratch.h"
 #include "video_core/buffer_cache/buffer.h"
 
 namespace Vulkan {
@@ -44,6 +45,9 @@ public:
     [[nodiscard]] StagingBufferRef Request(u64 size, VideoCore::MemoryType type, u64 alignment = 0,
                                            bool deferred = false);
 
+    StagingBufferRef TextureScratch198(u64 size, u64 alignment);
+    void FinishTexture198(const VideoCore::Buffer* buffer,u64 offset);
+
     /// Releases a deferred allocation. It becomes reusable once the current tick completes.
     void FreeDeferred(const StagingBufferRef& ref);
 
@@ -51,6 +55,7 @@ public:
     void TickFrame();
 
 private:
+    Gow198::Scratch<StagingBufferRef> scratch198;
     Gow197::Pressure pressure197;
     struct Block {
         std::unique_ptr<VideoCore::StreamBuffer> buffer;

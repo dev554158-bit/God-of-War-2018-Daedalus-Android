@@ -542,9 +542,9 @@ diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/
          GowGraphicsLog::earlyIssued.fetch_add(1, std::memory_order_relaxed);
      }
 @@ -234,13 +322,25 @@
-     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
-     auto* faults = GetFaultBuffer();
-     runtime.FillBuffer(faults, 0u, faults->SizeBytes(), 0u);
+     else std::fprintf(stderr, "GOW198 DMA inactive tableBytes=%llu faultBytes=%llu\n",
+         (unsigned long long)(blocks_per_arena_page*num_arena_pages*sizeof(vk::DeviceAddress)),
+         (unsigned long long)(blocks_per_arena_page*num_arena_pages/8));
 -    if (EmulatorSettingsImpl::Flag("GOW2018_PREFETCH", false) &&
 -        !EmulatorSettingsImpl::Flag("GOW3_DRAW_PIPE", false) &&
 -        EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed) {
@@ -2220,8 +2220,8 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp b/gpu/shadps4
                  vk::AccessFlagBits2::eTransferRead);
      needs_flush |= Transit(dst, vk::ImageLayout::eTransferDstOptimal,
                             vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
--    needs_flush |= IsBufferAccessed(buffer, offset, copy_size);
-+    needs_flush = needs_flush || IsBufferAccessed(buffer, offset, copy_size);
+-    needs_flush |= IsBufferAccessed(buffer, offset, copy_size, true);
++    needs_flush = needs_flush || IsBufferAccessed(buffer, offset, copy_size, true);
      if (needs_flush) {
          FlushBarriers();
      }

@@ -251,7 +251,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/
 +    const unsigned limit=builds137->Workers()>=4 ? 8 : 4;
 +    // Do not copy the register file or redo selection for isolated draws.
 +    const auto safe=Gow168::Scan(commands,limit,[](auto,Op){return true;});
-+    if (safe.draws<2 || (deferred && safe.draws<5 && !builds137->Outstanding168()) ||
++    if (safe.draws<2 || (deferred && safe.draws<5 && !window168.cold200 && !builds137->Outstanding168()) ||
 +        !builds137->Room168()) {
 +        window168.Cool(false);
 +        return 0;

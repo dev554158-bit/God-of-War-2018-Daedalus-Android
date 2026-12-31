@@ -1370,6 +1370,7 @@ void TextureCache::RefreshStencil(Image& image) {
                         std::min<u32>(mip.height, info.size.height), 1},
     };
     runtime.UploadImage(&image, buffer, {&copy, 1});
+    if (info.props.is_tiled) runtime.GetStagingPool().FinishTexture198(buffer,offset);
 }
 
 void TextureCache::RefreshImage(Image& image) {
@@ -1459,6 +1460,7 @@ void TextureCache::RefreshImage(Image& image) {
     }
 
     runtime.UploadImage(&image, buffer, image_copies);
+    if (image.info.props.is_tiled) runtime.GetStagingPool().FinishTexture198(buffer,offset);
 }
 
 vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,

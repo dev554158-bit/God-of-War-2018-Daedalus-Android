@@ -162,6 +162,17 @@ void StagingBufferPool::FreeDeferred(const StagingBufferRef& ref) {
     it->last_used_frame = frame;
 }
 
+StagingBufferRef StagingBufferPool::TextureScratch198(u64 size, u64 alignment) {
+    const auto allocate=[&] { return Request(size,MemoryType::DeviceLocal,alignment); };
+    static const bool enabled=!std::getenv("GOW198_NO_SCRATCH");
+    if (!enabled || !Gow197::Compact()) return allocate();
+    return scratch198.acquire(scheduler.CurrentTick(),size,alignment,allocate);
+}
+
+void StagingBufferPool::FinishTexture198(const VideoCore::Buffer* buffer,u64 offset) {
+    scratch198.finish(scheduler.CurrentTick(),buffer,offset);
+}
+
 void StagingBufferPool::TickFrame() {
     ++frame;
     const bool trim = Gow118::enabled() && Gow118::trim.load(std::memory_order_relaxed);
@@ -179,7 +190,8 @@ void StagingBufferPool::TickFrame() {
     // At low FPS a frame-only timeout can retain idle allocations for
     // minutes. Never add destruction to the normal maintenance frame.
     // Pack active uploads toward the start of the ring so the tail can age out.
-    // Skip the normal trim passes and release at most one allocation per frame.
+    // Skip the normal trim passes and bound emergency work to two releases.
+    scratch198.invalidate();
     if (Gow118::enabled()) {
         const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -189,25 +201,35 @@ void StagingBufferPool::TickFrame() {
         }
         if (pressure197.active) {
             if (frame%4==0) for (auto& ring:rings) ring.current=0;
-            if (frame%16!=0 && frame%4!=2 && (pressure197.urgent() || frame%2==1)) {
-                const auto bytes=pressure197.reclaim(rings,large_caches,scheduler,
-                    u32(MemoryType::HostUncached),keep_blocks,BLOCK_SIZE,frame,now);
+            if (pressure197.collectFrame(frame)) {
+                const auto bytes=pressure197.trimFrame([&] {
+                    return pressure197.reclaim(rings,large_caches,scheduler,
+                        u32(MemoryType::HostUncached),keep_blocks,BLOCK_SIZE,frame,now);
+                }, [] {
+                    return std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+                });
                 trimmed+=bytes;
                 pressure197.released+=bytes;
             }
-            if (u64(now)>=pressure197.lastLog+5000) {
-                pressure197.lastLog=now;
-                u64 blocks=0,large=0,held=0;
-                for (const auto& ring:rings) blocks+=ring.blocks.size()*BLOCK_SIZE;
-                for (const auto& cache:large_caches) for (const auto& e:cache) {
-                    large+=e.buffer->SizeBytes();
-                    if (e.held) held+=e.buffer->SizeBytes();
-                }
-                std::fprintf(stderr,"GOW197 availableMiB=%llu ringMiB=%llu largeMiB=%llu heldMiB=%llu releasedMiB=%llu\n",
-                    (unsigned long long)(pressure197.memory.available>>20),
-                    (unsigned long long)(blocks>>20),(unsigned long long)(large>>20),
-                    (unsigned long long)(held>>20),(unsigned long long)(pressure197.released>>20));
+        }
+        if (u64(now)>=pressure197.lastLog+5000) {
+            pressure197.lastLog=now;
+            std::fprintf(stderr,"GOW199 scratch requests=%llu reused=%llu avoidedRequestBytes=%llu minAvailKiB=%llu below1536=%llu samples=%llu\n",
+                (unsigned long long)scratch198.requests,(unsigned long long)scratch198.reused,
+                (unsigned long long)scratch198.saved,
+                (unsigned long long)(pressure197.minimum>>10),
+                (unsigned long long)pressure197.below,(unsigned long long)pressure197.samples);
+            u64 blocks=0,large=0,held=0;
+            for (const auto& ring:rings) blocks+=ring.blocks.size()*BLOCK_SIZE;
+            for (const auto& cache:large_caches) for (const auto& e:cache) {
+                large+=e.buffer->SizeBytes();
+                if (e.held) held+=e.buffer->SizeBytes();
             }
+            std::fprintf(stderr,"GOW197 availableMiB=%llu ringMiB=%llu largeMiB=%llu heldMiB=%llu releasedMiB=%llu\n",
+                (unsigned long long)(pressure197.memory.available>>20),
+                (unsigned long long)(blocks>>20),(unsigned long long)(large>>20),
+                (unsigned long long)(held>>20),(unsigned long long)(pressure197.released>>20));
         }
     }
     static const bool wall155 = [] {

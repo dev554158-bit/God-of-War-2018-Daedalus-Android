@@ -249,10 +249,11 @@ std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* 
         .range = sizeof(params),
     };
 
-    const auto staging = runtime.GetStagingPool().Request(info.guest_size, MemoryType::DeviceLocal);
-
     scheduler.EndRendering();
+    // Includes the previous upload's transfer read before overwriting the slice.
     runtime.FlushBarriers();
+    const auto staging = runtime.GetStagingPool().TextureScratch198(
+        info.guest_size, std::max<u64>(256,instance.StorageMinAlignment()));
 
     const vk::DescriptorBufferInfo tiled_buffer_info{
         .buffer = in_buffer->Handle(),

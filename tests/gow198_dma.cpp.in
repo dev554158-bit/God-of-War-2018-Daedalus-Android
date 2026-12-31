@@ -1,0 +1,76 @@
+// Host doubles. The test inserts the production constructor guard and DMA initializer.
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+#define ASSERT assert
+using u64=std::uint64_t;
+namespace vk { using DeviceAddress=u64; struct BufferCopy {u64 src,dst,size;}; }
+enum class MemoryType {DeviceLocal,HostUncached};
+struct Buffer {
+    u64 cpu_addr{},base{};
+    Buffer(u64 addr,u64 device):cpu_addr(addr),base(device){}
+    Buffer(int,int,u64,MemoryType,const char*){}
+    u64 SizeBytes() const {return 8ull<<20;}
+    u64 BufferDeviceAddress() const {return base;}
+};
+struct FaultManager {
+    Buffer b{0,0};
+    FaultManager(int,int,struct BufferCache&,int,u64 pages){assert(pages==67108864);}
+    Buffer* GetFaultBuffer(){return &b;}
+};
+struct {bool gow_dma{};} EmulatorSettings;
+struct Range {u64 start,end;};
+struct BufferCache {
+    int instance{},scheduler{};
+    u64 block_shift=14,blocks_per_arena_page_shift=17,blocks_per_arena_page=131072,num_arena_pages=512;
+    std::unique_ptr<Buffer> bda_pagetable_buffer;
+    std::unique_ptr<FaultManager> fault_manager;
+    std::vector<Range> resident_ranges;
+    const Buffer* address_space[2]{};
+    struct Pool {
+        std::vector<u64> data;
+        struct Upload {u64* mapped; Buffer* buffer; u64 offset; void Flush()const{}};
+        Upload Request(u64 bytes,MemoryType){
+            assert(bytes<=65536*8);
+            data.resize(bytes/8);
+            return {data.data(),nullptr,0};
+        }
+    } staging_pool;
+    struct Runtime {
+        Pool& pool;
+        u64 filled{},calls{},count{};
+        void FillBuffer(Buffer*,int,u64 n,int){filled+=n;}
+        void CopyBuffer(Buffer*,Buffer*,std::span<const vk::BufferCopy> copies){
+            ++calls;
+            for(auto c:copies) for(u64 j=0;j<c.size/8;++j){
+                u64 i=c.dst/8+j;
+                assert(i==131071+count++);
+                assert(pool.data[j]==(i<131072?500+(i<<14):900+((i-131072)<<14)));
+            }
+        }
+    } runtime{staging_pool};
+    void EnsureDma198();
+    void init(){ @GUARD@ }
+};
+@BODY@
+int main(){
+    BufferCache cache;
+    cache.init();
+    assert(!cache.fault_manager && !cache.bda_pagetable_buffer && !cache.runtime.filled);
+    Buffer a{0,500},b{131072ull<<14,900};
+    cache.address_space[0]=&a;
+    cache.address_space[1]=&b;
+    cache.resident_ranges.push_back({131071,131072+65537});
+    cache.EnsureDma198();
+    cache.EnsureDma198();
+    assert(cache.runtime.filled==(520ull<<20));
+    assert(cache.runtime.calls==3 && cache.runtime.count==65538);
+    EmulatorSettings.gow_dma=true;
+    BufferCache enabled;
+    enabled.init();
+    assert(enabled.runtime.filled==(520ull<<20) && !enabled.runtime.calls);
+}

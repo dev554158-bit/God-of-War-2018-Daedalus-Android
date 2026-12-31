@@ -65,7 +65,7 @@ index 7ed0c88..e374562 100644
                          auto hi = end;
                          // Only trim speculative neighbours of repeated single-page
                          // faults. Never cross a full writable word to dirty a
-@@ -152,9 +155,29 @@ public:
+@@ -152,9 +155,34 @@ public:
                                  if (word <= 1 && !writeable.CountClear122(first + 128, first + 192) &&
                                      writeable.CountClear122(first + 192, end))
                                      hi = first + 128;
@@ -90,6 +90,11 @@ index 7ed0c88..e374562 100644
 +                                // keeps the original 1 MiB predictor.
 +                                fine = repeat && (history & 32) && hi - lo == 128 &&
 +                                       !writeable.CountClear122(first + 64, first + 192);
++                                if (!fine && repeat && (history & 32) && previous<=4) {
++                                    const auto count200 = writeable.CountClear122(first, first+128) +
++                                                          writeable.CountClear122(first+128,end);
++                                    fine = Gow200::Local(history,band,previous,count200);
++                                }
 +                                history = static_cast<u8>(band | (repeat ? 32 : 0) | (fine ? 64 : 0));
 +                            }
 +                            if (lo != first || hi != end)
@@ -97,7 +102,7 @@ index 7ed0c88..e374562 100644
                              // If the next fault moves, fall back to full windows
                              // for sixteen faults. Avoid repeated split faults
                              // when a producer starts writing both islands.
-@@ -166,8 +189,14 @@ public:
+@@ -166,8 +194,14 @@ public:
                                  previous = static_cast<u8>(word + 1);
                              }
                          }
@@ -114,7 +119,7 @@ index 7ed0c88..e374562 100644
                      } else {
                          RegionBits neighbours(~(gpu | writeable), first,
                                                first + window / TRACKER_BYTES_PER_PAGE);
-@@ -361,7 +390,10 @@ private:
+@@ -361,7 +395,10 @@ private:
  
      std::array<u8, NUM_PAGES_PER_REGION> write_faults{};
      Gow57::Stream stream57{};
