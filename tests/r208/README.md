@@ -54,3 +54,26 @@ unmatched layouts and compute modules contribute to the inventory only.
 The model uses SharpFetch from the renderer, synthetic resource words, measured
 aggregate counts and a deterministic input order. Producer CPU includes spin
 waits. The synthetic workload does not run GCN or SPIR-V on a GPU.
+
+## R210 sampler batches and budget sensitivity
+
+Use the inventory format above. The paired model includes uncontended mutex
+acquisition and a synthetic hot sampler lookup using the two stage counts from
+each layout. The texture probe has a separate correctness test. Its hit rate
+and CPU saving are unknown and do not contribute to the timing comparison.
+
+```sh
+g++ -O2 -std=c++20 -I gpu/shadps4/video_core/renderer_vulkan tests/r208/views210.cpp -o /tmp/views210
+/tmp/views210 < /tmp/plan.txt
+R210_INCREMENTAL=1 python tests/r208/compare.py /tmp/plan.txt 3 4 /tmp/inventory.txt
+python tests/r208/compare.py /tmp/plan.txt 3 4 /tmp/inventory.txt > /tmp/times.txt
+python tests/r208/budget.py /path/to/android-game.log /tmp/times.txt
+```
+
+The incremental run compares R209 with sampler batching enabled and disabled.
+Use the full comparison for budget.py. For each original window the script
+multiplies CPU per present by one minus the assumed CPU share times the paired
+relative saving. It then takes the median across matching windows. This assumes
+the same relative speedup on the target CPU and no change in other costs.
+The log cannot establish those assumptions. The output is a sensitivity
+analysis, not an Android measurement or an FPS forecast.

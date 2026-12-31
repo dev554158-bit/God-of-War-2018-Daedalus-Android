@@ -31,7 +31,7 @@ namespace Gow3Threads {int Available(){return 8;}}
 struct Layout {
     std::vector<Binding61> defs;
     u64 joins{};
-    unsigned textures{},vsbuffers{};
+    unsigned textures{},vsbuffers{},samplers[2]{};
 };
 std::vector<Layout> layouts;
 struct Event {unsigned layout,serial;u64 change;unsigned texture{},ring{};bool miss{};};
@@ -39,6 +39,26 @@ struct Event {unsigned layout,serial;u64 change;unsigned texture{},ring{};bool m
 Tx tx[2];
 bool model209=false,incremental=false;
 struct State {
+    // Hot, uncontended sampler lookups only. Synthetic 16-byte S# values.
+    std::mutex samplerMutex;
+    std::array<u64,64> hot{};
+    template<bool batch>
+    void samplers(const Layout& l) {
+        for(unsigned stage=0;stage<2;++stage){
+            if(!l.samplers[stage])continue;
+            std::unique_lock guard(samplerMutex,std::defer_lock);
+            if(batch)guard.lock();
+            for(unsigned i=0;i<l.samplers[stage];++i){
+                if(!batch)guard.lock();
+                u64 words[2]={stage,i};
+                auto hash=XXH3_64bits(words,sizeof words);
+                auto& slot=hot[hash%hot.size()];
+                if(slot!=hash)slot=hash;
+                signature+=slot;
+                if(!batch)guard.unlock();
+            }
+        }
+    }
     bool check{};
     u64 expanded{};
     Scheduler sched;
@@ -47,7 +67,7 @@ struct State {
     vk::Buffer buffers[64]{};
     vk::Image images[64]{};
     u64 calls{},writes{},items{},signature{},begin{},end{};
-    template<bool fast>
+    template<bool fast,bool batch210=fast>
     static void handle(void* ptr,const u8* data,u32 size) {
         State& s=*static_cast<State*>(ptr);
         if(size==1){s.begin=now();return;}
@@ -58,6 +78,7 @@ struct State {
         auto n=l.defs.size();
         assert(e.serial==s.calls++);
         if(!s.check){
+            if(model209)s.samplers<fast && batch210>(l);
             u64 hashes[16];
             if(model209)s.signature+=Model::receive<fast>(e,l,data+sizeof(Event),size>sizeof(Event),hashes);
             if(e.texture)s.signature+=tx[fast].lookup<fast>(e.texture,l.textures,e.miss,model209?hashes:nullptr);
@@ -130,10 +151,10 @@ void validate() {
     }
 }
 struct Sample {double cpu,wait,wall,producer;u64 writes,items,signature;};
-template<class Pipe,bool fast,bool split=fast>
+template<class Pipe,bool fast,bool split=fast,bool batch210=fast>
 Sample measure(const std::vector<Event>& events,int frames) {
     State state{};
-    Pipe p(&State::handle<fast>,&state);
+    Pipe p(&State::handle<fast,batch210>,&state);
     auto stamp=[&](unsigned n){p.Begin(n);p.Commit(n);p.Drain();};
     stamp(1);
     auto clock=[](){return std::chrono::steady_clock::now();};
@@ -170,6 +191,7 @@ int main(int argc,char** argv){
         auto& l=layouts.emplace_back();
         for(unsigned i=0;i<n;i++){
             unsigned t;assert(in>>t);
+            if(t%256==0)++l.samplers[t/256==16];
             if(t/256==1 && t%256>=6)++l.vsbuffers;
             if(t/256==16 && t%256==2)++l.textures;
             l.defs.push_back({i,t%256,1,t/256});
@@ -222,8 +244,8 @@ int main(int argc,char** argv){
         std::vector<double> v[9];
         for(int j=-2;j<17;++j){
             Sample a,b;
-            auto old=[&]{a=incremental?measure<After::DrawPipe,true,false>(events,frames):measure<Before::DrawPipe,false>(events,frames);};
-            auto next=[&]{b=measure<After::DrawPipe,true>(events,frames);};
+            auto old=[&]{a=getenv("R210_INCREMENTAL")?measure<After::DrawPipe,true,true,false>(events,frames):incremental?measure<After::DrawPipe,true,false,false>(events,frames):measure<Before::DrawPipe,false>(events,frames);};
+            auto next=[&]{b=incremental?measure<After::DrawPipe,true,true,false>(events,frames):measure<After::DrawPipe,true>(events,frames);};
             if(j&1){old();next();}else{next();old();}
             assert(a.signature==b.signature && a.items==b.items);
             if(j<0)continue;
