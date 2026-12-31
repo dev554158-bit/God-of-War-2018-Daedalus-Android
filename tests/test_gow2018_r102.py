@@ -47,6 +47,19 @@ int main(){
     auto motion=w;
     motion[6]=4;
     assert(!varyings102(motion,true));
+    // Five material outputs, strict product/subtraction before normal reconstruction.
+    auto material=motion;
+    for(W i=1;i<5;++i)
+        material.insert(material.begin()+9,{4u<<16|71,10+i,30,i,4u<<16|59,2,10+i,3});
+    material[material.size()-8]=5u<<16|131;
+    for(W op:{26,28,30,31,32,69,4}) {
+        auto test=material;
+        test.insert(test.end()-3,{6u<<16|12,2,22,7,op,21});
+        test.back()=22;
+        auto original=test;
+        assert(varyings102(test,true)==(op==4 ? 1u : 0u));
+        if(op!=4) assert(test==original);
+    }
     assert(varyings102(w)==1);
     assert(!varyings102(w));
     Recorder r;

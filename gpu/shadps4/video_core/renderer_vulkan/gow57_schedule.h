@@ -561,7 +561,13 @@ inline unsigned varyings102(std::vector<W>& w, bool fragment=false) {
         const bool math=n>=4 && p[2]<bound &&
             (op==129 || op==131 || op==133 || op==136 || op==127 ||
              op==80 || op==81 || op==148 || op==142 || op==79 || op==12);
-        const bool safe=math && ids[p[2]].live && !ids[p[2]].reject;
+        // R206: keep NoContraction upstream of domain-sensitive operations
+        // in G-buffer materials. Fusing 1 - dot(n,n) near zero can turn a
+        // valid normal into a negative sqrt input and poison lighting.
+        // GLSL.std.450 Pow, Log, Log2, Sqrt, InverseSqrt and Normalize.
+        const bool sensitive=fragment && op==12 && n>=6 &&
+            (p[4]==26 || p[4]==28 || p[4]==30 || p[4]==31 || p[4]==32 || p[4]==69);
+        const bool safe=math && !sensitive && ids[p[2]].live && !ids[p[2]].reject;
         for (W k=math?3:1;k<n;++k) if (p[k]<bound) {
             auto& arg=ids[p[k]];
             ++arg.uses;
