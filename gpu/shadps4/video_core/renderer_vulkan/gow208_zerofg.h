@@ -2,6 +2,8 @@
 // Adapted from erickmendes22/Elden-Ring-Daedalus-Android b3550152, TLOU Android.
 #pragma once
 #include <chrono>
+#include <thread>
+#include "gow211_pacing.h"
 #include <memory>
 #include <cstdio>
 
@@ -22,8 +24,19 @@ struct ZeroFrameGenerator {
     u64 serial{}, start{}, generated{}, real_count{};
     unsigned slot{}, factor{1};
     bool failed{};
+    unsigned phases{1}, panel_hz{120};
+    std::chrono::steady_clock::time_point deadline{};
+    std::chrono::nanoseconds interval{};
+    void Pace() {
+        if (failed || !engine || !start) return;
+        std::this_thread::sleep_until(deadline);
+        deadline=std::chrono::steady_clock::now()+interval;
+    }
 
-    explicit ZeroFrameGenerator(const Instance& instance) : host(instance) {}
+    explicit ZeroFrameGenerator(const Instance& instance) : host(instance) {
+        if (const char* rate=std::getenv("GOW_ZERO_FG_HZ"))
+            panel_hz=std::clamp(std::atoi(rate),60,120);
+    }
     ~ZeroFrameGenerator() { Release(); }
 
     void Release() {
@@ -139,13 +152,17 @@ struct ZeroFrameGenerator {
         current.sequence = ++serial;
         {
             VkCommandBuffer cmd = queue.CommandBuffer();
-            Barrier(cmd, frame.image);
+            // The R157 post pass already transitioned the frame for transfer.
+            // Preserve that layout for the real blit following interpolation.
+            const auto srcLayout = frame.transfer_src157 ?
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            if (!frame.transfer_src157) Barrier(cmd, frame.image);
             Barrier(cmd, current.image, true);
             VkImageBlit region{};
             region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.srcOffsets[1] = {int(frame.width), int(frame.height), 1};
             region.dstOffsets[1] = {int(width), int(height), 1};
-            VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdBlitImage(cmd, frame.image, VK_IMAGE_LAYOUT_GENERAL,
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdBlitImage(cmd, frame.image, srcLayout,
                 current.image, current.layout, 1, &region, VK_FILTER_LINEAR);
             Barrier(cmd, current.image);
         }
@@ -154,11 +171,14 @@ struct ZeroFrameGenerator {
         const u64 elapsed = now - start;
         start = now;
 
+        const auto budget=FrameBudget211::fit(std::chrono::nanoseconds(elapsed),factor,panel_hz);
+        interval=budget.interval;
+        phases=budget.count;
         if (elapsed < 1000000 || elapsed > 100000000 || !history.sequence) {
             current.sequence = ++serial; // invalidate the engine's cached pair after a gap
             return 1;
         }
-        return factor;
+        return phases;
     }
 
     static void Barrier(VkCommandBuffer cmd, VkImage image, bool discard = false) {
@@ -178,7 +198,7 @@ struct ZeroFrameGenerator {
         if (ticks[slot] && !queue.IsFree(ticks[slot])) return false;
         VkCommandBuffer cmd = queue.CommandBuffer();
         Barrier(cmd, output.image, true);
-        if (engine->Interpolate(cmd, slot, history, current, float(phase) / factor, output) !=
+        if (engine->Interpolate(cmd, slot, history, current, float(phase) / phases, output) !=
             zerofg::Status::kSuccess) {
             failed = true;
             std::fprintf(stderr, "ZeroFG interpolation failed, continuing with real frames\n");

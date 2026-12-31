@@ -192,7 +192,7 @@ bool Client::SendBuffer(u32 generation, u32 index, u32 width, u32 height, u32 fo
 }
 
 bool Client::SendFrame(u32 generation, u32 index, u64 frame, u32 width, u32 height,
-                       int acquire_fd) {
+                       int acquire_fd, unsigned generated) {
     if (fd < 0) {
         return false;
     }
@@ -200,6 +200,7 @@ bool Client::SendFrame(u32 generation, u32 index, u64 frame, u32 width, u32 heig
     msg.generation = generation;
     msg.index = index;
     msg.frame = frame;
+    msg.count = generated;
     msg.width = width;
     msg.height = height;
     std::scoped_lock lock{send_mutex};

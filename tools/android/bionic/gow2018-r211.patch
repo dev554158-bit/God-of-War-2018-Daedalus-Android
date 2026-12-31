@@ -1,0 +1,57 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+index bb8a531..559b6dc 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -1056,7 +1056,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+             generated.AddSignal(swapchain.GetPresentReadySemaphore());
+             const auto tick = q.CurrentTick();
+             q.Flush(generated);
+-            const bool sent = swapchain.Present(q,tick);
++            fg.Pace();
++            const bool sent = swapchain.Present(q,tick,count);
+             if (sent) ++fg.generated;
+             if (!sent || !swapchain.AcquireNextImage()) {
+                 fg.history.sequence = fg.start = 0;
+@@ -1260,6 +1261,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+     // stay with the presentation thread until the Android client releases it.
+     static const bool early142 = !std::getenv("GOW142_NO_FRAME");
+     if (early142) free_frame();
++    if (zero208) zero208->Pace();
+     const auto ipc142 = Gow140::Now();
+     if (!swapchain.Present(scheduler, blit_tick) && window.GetWidth() && window.GetHeight())
+         swapchain.Recreate(window.GetWidth(), window.GetHeight());
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.cpp
+index e698ecd..c9b413b 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.cpp
+@@ -485,7 +485,7 @@ int Swapchain::ExportPresentReady(Scheduler& scheduler, u64 tick) {
+     return fd; // -1 is possible too: the semaphore was already signaled
+ }
+ 
+-bool Swapchain::Present(Scheduler& scheduler, u64 tick) {
++bool Swapchain::Present(Scheduler& scheduler, u64 tick, unsigned generated) {
+     if ((consumer141 && consumer141 != &scheduler) || !tick || tick >= scheduler.CurrentTick())
+         Gow140::Stop("AHB owner", -1, tick, 0);
+     consumer141 = &scheduler;
+@@ -494,7 +494,7 @@ bool Swapchain::Present(Scheduler& scheduler, u64 tick) {
+     const int fence_fd = ExportPresentReady(scheduler, tick);
+     ++frame_counter;
+     if (client.Connected()) {
+-        if (!client.SendFrame(generation, image_index, frame_counter, width, height, fence_fd)) {
++        if (!client.SendFrame(generation, image_index, frame_counter, width, height, fence_fd, generated)) {
+             PeerGone();
+         }
+         // The buffer is the app's until its release.
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.h b/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.h
+index 0d0305c..039baf0 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_swapchain_ahb.h
+@@ -51,7 +51,7 @@ public:
+     /// Takes the next free buffer; false when the buffers must be recreated (0x0 size).
+     bool AcquireNextImage();
+     /// Hands the current buffer to the app.
+-    bool Present(Scheduler& scheduler, u64 tick);
++    bool Present(Scheduler& scheduler, u64 tick, unsigned generated = 0);
+     vk::Image Image() const { return buffers[image_index].image; }
+     vk::ImageView ImageView() const { return buffers[image_index].view; }
+     vk::SurfaceFormatKHR GetSurfaceFormat() const {

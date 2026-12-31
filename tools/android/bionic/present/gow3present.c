@@ -115,7 +115,7 @@ static void load_api(void) {
 }
 
 typedef struct {
-    uint32_t generation, index, width, height;
+    uint32_t generation, index, width, height, generated;
     uint64_t frame;
     int fence; /* acquire fence, owned here; -1 none */
 } Queued;
@@ -146,6 +146,7 @@ static struct {
     uint32_t count;
     AHardwareBuffer* bufs[GOW3_PRESENT_MAX_BUFFERS];
     atomic_ullong frames;
+    uint32_t completed, real, multiplier;
 } S = {.lock = PTHREAD_MUTEX_INITIALIZER, .server_fd = -1, .conn_fd = -1, .last_set = -1, .wake_fd = -1};
 
 /* ---- lock held for everything below unless noted ---- */
@@ -212,6 +213,7 @@ typedef struct {
     uint32_t session, generation, index; /* the buffer the transaction replaced; index == ~0: none */
     uint64_t frame;
     uint64_t seq; /* the transaction's id (S.txn_seq), compared with S.inflight */
+    unsigned generated;
     int gates;    /* FIFO without a commit callback: this on_complete ends the outstanding state */
 } DoneCtx;
 
@@ -235,6 +237,11 @@ static void on_complete(void* ctx_, ASurfaceTransactionStats* stats) {
     if (n > 0) fence = api.prev_release_fence(stats, controls[0]);
     if (controls) api.release_controls(controls);
     pthread_mutex_lock(&S.lock);
+    if (ctx->session == S.session && ctx->generation == S.generation && S.sc && n > 0) {
+        ++S.completed;
+        if (!ctx->generated) ++S.real;
+        else S.multiplier = ctx->generated;
+    }
     if (ctx->index != ~0u && ctx->session == S.session && S.conn_fd >= 0) {
         send_release(ctx->generation, ctx->index, ctx->frame, fence);
     } else if (fence >= 0) {
@@ -266,7 +273,7 @@ static void on_commit(void* ctx_, ASurfaceTransactionStats* stats) {
 /* Hands one frame to SurfaceFlinger: a transaction with the buffer, the fit-to-window geometry and
  * the acquire fence (taken). Needs S.sc and the API; the frame's buffer is checked by the callers. */
 static void show_frame(uint32_t generation, uint32_t index, uint64_t frame, uint32_t width, uint32_t height,
-                       int acquire_fd) {
+                       int acquire_fd, unsigned generated) {
     int w = ANativeWindow_getWidth(S.window), h = ANativeWindow_getHeight(S.window);
     if (w <= 0 || h <= 0) { w = (int)width; h = (int)height; }
     int dw, dh;
@@ -279,6 +286,7 @@ static void show_frame(uint32_t generation, uint32_t index, uint64_t frame, uint
     ctx->generation = S.generation;
     ctx->index = S.last_set >= 0 ? (uint32_t)S.last_set : ~0u; /* replaced by this transaction */
     ctx->frame = 0;
+    ctx->generated = generated;
     ctx->seq = ++S.txn_seq;
     ctx->gates = 0;
     CommitCtx* commit = NULL;
@@ -314,7 +322,7 @@ static void pump_queue(void) {
             send_release(q.generation, q.index, q.frame, q.fence); /* cannot be shown: give it back */
             continue;
         }
-        show_frame(q.generation, q.index, q.frame, q.width, q.height, q.fence); /* sets S.inflight: the loop ends */
+        show_frame(q.generation, q.index, q.frame, q.width, q.height, q.fence, q.generated); /* sets S.inflight: the loop ends */
     }
 }
 
@@ -357,7 +365,7 @@ static void set_fifo(int fifo) {
                 !S.bufs[newest.index])
                 send_release(newest.generation, newest.index, newest.frame, newest.fence);
             else
-                show_frame(newest.generation, newest.index, newest.frame, newest.width, newest.height, newest.fence);
+                show_frame(newest.generation, newest.index, newest.frame, newest.width, newest.height, newest.fence, newest.generated);
         }
     } else {
         warn_fifo_without_commit();
@@ -370,7 +378,7 @@ static void present_frame(const gow3_present_msg* m, int acquire_fd) {
         if (acquire_fd >= 0) close(acquire_fd);
         return; /* a frame of a set we do not have: nothing to show, nothing to release */
     }
-    atomic_fetch_add(&S.frames, 1);
+    if (!m->count) atomic_fetch_add(&S.frames, 1);
     if (!S.sc || !api.ok) {
         /* No display now (surface lost, app paused): the frame is dropped; its own acquire fence
          * is the release (the game's writes are what the buffer still waits for). */
@@ -378,7 +386,7 @@ static void present_frame(const gow3_present_msg* m, int acquire_fd) {
         return;
     }
     if (!S.fifo) {
-        show_frame(m->generation, m->index, m->frame, m->width, m->height, acquire_fd);
+        show_frame(m->generation, m->index, m->frame, m->width, m->height, acquire_fd, m->count);
         return;
     }
     if (S.queue_len == GOW3_PRESENT_MAX_BUFFERS) {
@@ -396,6 +404,7 @@ static void present_frame(const gow3_present_msg* m, int acquire_fd) {
     S.queue[tail].width = m->width;
     S.queue[tail].height = m->height;
     S.queue[tail].frame = m->frame;
+    S.queue[tail].generated = m->count;
     S.queue[tail].fence = acquire_fd;
     S.queue_len++;
     pump_queue();
@@ -589,6 +598,16 @@ JNIEXPORT void JNICALL Java_ro_cobrabm_fexdroid_Gow3Present_nativeSetSurface(JNI
         make_surface_control();
     }
     pthread_mutex_unlock(&S.lock);
+}
+
+/* Take one coherent snapshot. Leave the original real-frame counter available
+ * to startup and stall detection, independent of HUD visibility. */
+JNIEXPORT void JNICALL Java_ro_cobrabm_fexdroid_Gow3Present_nativeRates(JNIEnv* env, jclass cls, jlongArray out) {
+    (void)cls;
+    pthread_mutex_lock(&S.lock);
+    const jlong snapshot[] = {S.real, S.completed, S.multiplier};
+    pthread_mutex_unlock(&S.lock);
+    (*env)->SetLongArrayRegion(env, out, 0, 3, snapshot);
 }
 
 JNIEXPORT jlong JNICALL Java_ro_cobrabm_fexdroid_Gow3Present_nativeFrames(JNIEnv* env, jclass cls) {

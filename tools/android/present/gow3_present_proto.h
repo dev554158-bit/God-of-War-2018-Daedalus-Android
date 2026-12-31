@@ -101,7 +101,7 @@ typedef struct gow3_present_msg {
     uint32_t width;      /* pixels */
     uint32_t height;
     uint32_t format;     /* AHARDWAREBUFFER_FORMAT_* */
-    uint32_t count;      /* buffers in the set (HELLO, RESET) */
+    uint32_t count;      /* buffers (HELLO, RESET), FRAME: 0 real or 2..4 generated multiplier */
     uint64_t frame;      /* frame counter, from 1 */
 } gow3_present_msg;
 

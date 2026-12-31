@@ -15,6 +15,11 @@ public final class Gow3Present {
     private static native String nativeStart(String socketPath);
     private static native void nativeSetSurface(Surface surface);
     private static native long nativeFrames();
+    private static native void nativeRates(long[] counts);
+    static void rates(long[] counts) {
+        if (used) nativeRates(counts);
+        else java.util.Arrays.fill(counts, 0);
+    }
     private static native void nativeSetFullscreen(boolean enabled);
     private static native void nativeShutdown();
 

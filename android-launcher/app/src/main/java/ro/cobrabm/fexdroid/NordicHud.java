@@ -18,6 +18,7 @@ final class NordicHud extends View {
     private float customX,customY,offsetX,offsetY;
     private ScheduledExecutorService sampler;
     private int fps=-1,cpu=-1,gpu=-1,ram=-1;
+    private String generated;
     private String battery="—";
     private static final int ICE=0xff9ce6fb,GOLD=0xffedcd91,WHITE=0xfffbf6e6;
     NordicHud(Context c){
@@ -46,7 +47,8 @@ final class NordicHud extends View {
         final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor();
         sampler=worker;
         worker.scheduleWithFixedDelay(new Runnable(){
-            long last=-1,stamp,previousTicks=-1,previousTime;
+            final long[] rates=new long[3];
+            long last=-1,lastOutput=-1,stamp,previousTicks=-1,previousTime;
             long[] prior;
             String[] paths;
             String processFile;
@@ -78,9 +80,14 @@ final class NordicHud extends View {
                 return value;
             }
             @Override public void run(){
-                long frames="com.daedalus.gow2018".equals(getContext().getPackageName())?Gow3Present.framesIfLoaded():DisplayBridge.directFrames(),now=SystemClock.elapsedRealtime();
+                boolean gow18="com.daedalus.gow2018".equals(getContext().getPackageName());
+                if(gow18) Gow3Present.rates(rates);
+                long frames=gow18?rates[0]:DisplayBridge.directFrames(),now=SystemClock.elapsedRealtime();
                 final int f=last<0||last>frames||now<=stamp?-1:Math.round(1000f*(frames-last)/(now-stamp));
-                last=frames;stamp=now;
+                int output=lastOutput<0||now<=stamp?-1:Math.round(1000f*(rates[1]-lastOutput)/(now-stamp));
+                final String segment=gow18 && f>=0 && output>f && rates[2]>=2
+                    ? PerfHudMetrics.fpsSegment(f,output,(int)rates[2]) : null;
+                lastOutput=rates[1];last=frames;stamp=now;
                 int c=-1,g=-1,r=-1;String t="—";
                 if(format!=2)try{
                     long[] next=PerfHudMetrics.cpuTotals(PerfHudMetrics.readFirstLine("/proc/stat"));
@@ -102,7 +109,7 @@ final class NordicHud extends View {
                         t=Math.round(info.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,0)/10f)+" °C";
                 }catch(RuntimeException ignored){}
                 final int cp=c,gp=g,rp=r;final String temp=t;
-                post(()->{if(worker==sampler){fps=f;cpu=cp;gpu=gp;ram=rp;battery=temp;invalidate();}});
+                post(()->{if(worker==sampler){fps=f;generated=segment;cpu=cp;gpu=gp;ram=rp;battery=temp;invalidate();}});
             }
         },0,1000,TimeUnit.MILLISECONDS);
     }
@@ -118,13 +125,15 @@ final class NordicHud extends View {
     @Override protected void onDraw(Canvas canvas){
         if(mode==3)return;
         c=canvas;
-        int width=mode==1?365:mode==0?220:84;
+        int baseWidth=mode==1?365:mode==0?220:84;
+        int width=generated==null?baseWidth:Math.max(baseWidth,250);
+        int height=generated==null?84:120;
         float s=Math.min(getWidth()/1280f,getHeight()/576f)*percent/100;
-        s=Math.min(s,Math.min(getWidth()/(width+32f),getHeight()/96f));
-        float free=getWidth()-width*s,vert=getHeight()-84*s;
+        s=Math.min(s,Math.min(getWidth()/(width+32f),getHeight()/(height+12f)));
+        float free=getWidth()-width*s,vert=getHeight()-height*s;
         float x=customX>=0?customX*free:corner==0?16*s:corner==4?free/2:free-16*s;
         float y=customX>=0?customY*vert:6*s;
-        bounds.set(x,y,x+width*s,y+84*s);p.setAlpha(255);
+        bounds.set(x,y,x+baseWidth*s,y+84*s);p.setAlpha(255);
         canvas.drawBitmap(art,null,bounds,p);
         canvas.save();canvas.translate(x,y);canvas.scale(s,s);
         p.setTypeface(Typeface.create(Typeface.SERIF,Typeface.BOLD));
@@ -143,6 +152,12 @@ final class NordicHud extends View {
                 label(UiText.get(getContext(),"Battery").toUpperCase(java.util.Locale.ROOT),211,59,GOLD,11,Paint.Align.LEFT);
                 label(battery,330,59,WHITE,14,Paint.Align.RIGHT);
             }
+        }
+        if(generated!=null){
+            bounds.set(x,y,x+width*s,y+height*s);
+            p.setColor(0xe3101c28);
+            canvas.drawRoundRect(0,84,250,120,6,6,p);
+            label(generated,125,108,ICE,15,Paint.Align.CENTER);
         }
         canvas.restore();c=null;
     }

@@ -223,10 +223,34 @@ public final class GameActivity extends Activity {
         });
     }
 
+    // Keep the physical resolution. Android can decline this refresh-rate hint.
+    private int zeroFgRefresh() {
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        android.view.Display.Mode current = display.getMode();
+        float best = current.getRefreshRate();
+        for (android.view.Display.Mode candidate : display.getSupportedModes()) {
+            if (candidate.getPhysicalWidth() == current.getPhysicalWidth() &&
+                candidate.getPhysicalHeight() == current.getPhysicalHeight() &&
+                candidate.getRefreshRate() <= 120.5f)
+                best = Math.max(best, candidate.getRefreshRate());
+        }
+        return Math.min(120, Math.round(best));
+    }
+
+    private boolean isZeroFgEnabled() {
+        String fg = setting("gow2018_zerofg");
+        return "2".equals(fg) || "3".equals(fg) || "4".equals(fg);
+    }
+
     private void startBionic(SurfaceHolder holder) {
         if (destroyed || !holder.getSurface().isValid()) return;
         try {
             if (Build.VERSION.SDK_INT < 30) throw new java.io.IOException("Bionic runtime requires Android 11 or newer");
+            if (!precompileOnly && isZeroFgEnabled()) {
+                WindowManager.LayoutParams attrs = getWindow().getAttributes();
+                attrs.preferredRefreshRate = zeroFgRefresh();
+                getWindow().setAttributes(attrs);
+            }
             Diagnostics.record(this,"Opening display bridge");
             String result=Gow3Present.start(holder,BASE+"/present.sock","1".equals(setting("android_fullscreen")));
             Diagnostics.record(this,result);
@@ -652,6 +676,7 @@ public final class GameActivity extends Activity {
             env.put("PATH","/system/bin"); env.put("TMPDIR",BASE+"/tmp"); env.put("XDG_RUNTIME_DIR",BASE+"/tmp");
             env.put("LD_LIBRARY_PATH",BASE+"/arm64/lib:"+BASE+"/arm64/python/lib");
             env.put("GOW3_PRESENT_SOCKET",BASE+"/present.sock");
+            if (isZeroFgEnabled()) env.put("GOW_ZERO_FG_HZ",String.valueOf(zeroFgRefresh()));
             env.put("GOW3_DISPLAY_HZ",String.valueOf(Math.round(getWindowManager().getDefaultDisplay().getRefreshRate())));
             return b.start();
         }
