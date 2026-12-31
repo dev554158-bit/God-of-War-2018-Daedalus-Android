@@ -259,8 +259,7 @@ class MainActivity : ComponentActivity() {
                 precompileProcess = process
                 check(!closing)
                 val failure196 = ro.cobrabm.fexdroid.RuntimeFailure()
-                var pending181 = false
-                var optional195 = 0
+                val predictions = PredictionProgress()
                 var added195 = 0
                 logFile.bufferedWriter(Charsets.UTF_8).use { output ->
                     process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
@@ -277,23 +276,14 @@ class MainActivity : ComponentActivity() {
                             if (line.startsWith("GOW176 WAD=")) {
                                 added195 = line.substringAfter("newKeys=", "").substringBefore('/').toIntOrNull() ?: 0
                             }
-                            if (line.startsWith("GOW180 broad ")) {
-                                val counts = Regex("(planned|attempted|built|reused)=([0-9]+)").findAll(line)
-                                    .associate { it.groupValues[1] to it.groupValues[2] }
-                                optional195 = counts["built"]?.toIntOrNull() ?: 0
-                                val reused = counts["reused"]?.toIntOrNull() ?: 0
-                                if (counts["planned"]?.toIntOrNull() != optional195 + reused) pending181 = true
-                            }
-                            if (line.startsWith("GOW181 optional save failed") ||
-                                line.startsWith("GOW181 optional stop") ||
-                                line.startsWith("GOW181 mandatory checkpoint=0")) pending181 = true
+                            predictions.accept(line)
                             output.write(line)
                             output.newLine()
                             if (line.startsWith("GOW111 offline ")) {
                                 output.flush()
                                 val count=line.substringAfterLast(' ')
                                 val text=when {
-                                    line.contains(" progress ") -> if (portuguese) "Preparando pipelines · $count" else "Preparing pipelines · $count"
+                                    line.contains(" progress ") -> predictions.progress(count, portuguese)
                                     line.contains(" finishing ") -> if (portuguese) "Finalizando cache · $count" else "Finishing cache · $count"
                                     else -> if (portuguese) "Preparando o renderizador…" else "Preparing the renderer…"
                                 }
@@ -305,19 +295,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val exit = process.waitFor()
-                trace194("exit=$exit optional_pending=$pending181 cancelled=${signal.exists()}")
+                trace194("exit=$exit optional_pending=${predictions.pending} cancelled=${signal.exists()}")
                 precompileProcess = null
                 val pt = resources.configuration.locales[0].language == "pt"
                 val detail196 = failure196.cacheDetail(pt)
                 val message = if (exit != 0 && exit != 80 && detail196.isNotEmpty()) detail196 else when (exit) {
                     0, 5 -> readPipelinePrecompileResult(resultFile, exit).let { report ->
                         if (exit == 0 && report.isNotEmpty() && (report.startsWith("Progresso salvo") || report.startsWith("Progress saved"))) report
-                        else if (exit == 0 && pending181 && report.isNotEmpty()) {
-                            if (pt) "Cache principal salvo. Parte das previsões ficou pendente."
-                            else "Main cache saved. Some predictions are still pending."
-                        } else if (exit == 0 && report.isNotEmpty() && (added195 > 0 || optional195 > 0)) {
-                            if (pt) "$report Receitas novas já incluídas: $added195. Pipelines opcionais criadas no driver: $optional195."
-                            else "$report New recipes included: $added195. Optional pipelines created by the driver: $optional195."
+                        else if (exit == 0 && report.isNotEmpty()) {
+                            val added = if (added195 == 0) "" else if (pt) " Receitas novas incluídas: $added195."
+                                else " New recipes included: $added195."
+                            "$report$added ${predictions.summary(pt)}".trimEnd()
                         } else report
                     }.ifEmpty {
                         if (pt) "Sem relatório válido. Verifique o log de cache."

@@ -208,8 +208,8 @@
              std::chrono::steady_clock::now()-start180).count();
 -        std::fprintf(stderr,"GOW180 broad sources=%zu planned=%zu attempted=%u built=%u ms=%lld\n",
 -            sources180.rows.size(),candidates.size(),attempted,accepted,(long long)ms180);
-+        std::fprintf(stderr,"GOW180 broad sources=%zu planned=%zu attempted=%u built=%u reused=%u ms=%lld\n",
-+            sources180.rows.size(),candidates.size(),attempted,accepted,reusedOptional,(long long)ms180);
++        std::fprintf(stderr,"GOW180 broad sources=%zu planned=%zu attempted=%u built=%u reused=%u skipped=%u ms=%lld\n",
++            sources180.rows.size(),candidates.size(),attempted,accepted,reusedOptional,skipped202,(long long)ms180);
      }
      path180=nullptr;
      sources180.rows.clear();

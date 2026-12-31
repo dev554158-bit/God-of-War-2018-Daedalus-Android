@@ -22,6 +22,38 @@ inline Id Read(const Bytes& b, unsigned offset) {
     std::memcpy(&id,b.data()+offset,sizeof(id));
     return id;
 }
+// v12 LP64 fragment metadata. Compare the same active buffer and sampler
+// fields as live specialization. Raw object bytes include padding and unused
+// bitfields. Keep resource presence, image formats and array lengths exact.
+template<class Spec>
+bool Matches214(const Spec& spec,const Bytes& data,const Bytes& prior) {
+    using Buffer=typename std::remove_cvref_t<decltype(spec.buffers)>::value_type;
+    using Sampler=typename std::remove_cvref_t<decltype(spec.samplers)>::value_type;
+    static_assert(sizeof(Buffer)==16 && sizeof(Sampler)==1);
+    static_assert(std::is_trivially_copyable_v<Buffer> && std::is_trivially_copyable_v<Sampler>);
+    constexpr std::size_t first=476; // first buffer after count and empty VS attributes
+    const auto end=data.size()+24;
+    if (prior.size()<end || end<first || spec.buffers.size()>(end-first)/16 ||
+        spec.samplers.size()>end-first-16*spec.buffers.size() ||
+        std::memcmp(data.data()+292,prior.data()+316,first-316)) return false;
+    std::size_t pos=first;
+    for (const auto& current:spec.buffers) {
+        Buffer saved{};
+        std::memcpy(&saved,prior.data()+pos,sizeof(saved));
+        if (!(current==saved)) return false;
+        pos+=sizeof(saved);
+    }
+    const auto samplerStart=end-spec.samplers.size();
+    if (std::memcmp(data.data()+pos-24,prior.data()+pos,samplerStart-pos)) return false;
+    pos=samplerStart;
+    for (const auto& current:spec.samplers) {
+        Sampler saved{};
+        std::memcpy(&saved,prior.data()+pos++,sizeof(saved));
+        if (!(current==saved)) return false;
+    }
+    return true;
+}
+
 // v13, LP64. Each fixed-capacity vector ends with its uint64_t size.
 // Compare the used prefix only. Never modify the serialized driver input.
 inline bool Same181(const Bytes& a,const Bytes& b) {

@@ -1,7 +1,34 @@
 #include "gow180_plan.h"
 #include <cassert>
 using namespace Gow180;
+struct Buffer {
+    unsigned active{};
+    unsigned unused[3]{};
+    bool operator==(const Buffer& b) const { return active==b.active; }
+};
+struct Sampler {
+    unsigned char flags{};
+    bool operator==(const Sampler& b) const { return (flags&3)==(b.flags&3); }
+};
+struct Spec { std::vector<Buffer> buffers; std::vector<Sampler> samplers; };
+
 int main() {
+    Spec spec{{Buffer{1}},{Sampler{2}}};
+    Bytes prior(500+16+24+1);
+    prior[476]=1;
+    prior.back()=2;
+    Bytes data(prior.begin()+24,prior.end());
+    prior[481]=255;
+    prior.back()|=128;
+    assert(Matches214(spec,data,prior));
+    for (auto index:{316,468,476,500,540}) {
+        prior[index]^=1;
+        assert(!Matches214(spec,data,prior));
+        prior[index]^=1;
+    }
+    prior.pop_back();
+    assert(!Matches214(spec,data,prior));
+    assert(!Matches214(spec,{},{}));
     Bytes a(1612),b(1612),c(1612);
     b[32]=7;
     c[192]=1;

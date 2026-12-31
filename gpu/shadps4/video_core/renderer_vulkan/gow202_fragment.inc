@@ -82,8 +82,7 @@ struct Fragment {
         Serialization::Archive ar;
         spec.Serialize(ar);
         auto data=ar.TakeOff();
-        if (data.size()+24!=offset || prior.size()<24+data.size() ||
-            std::memcmp(data.data()+292,prior.data()+316,data.size()-292)) {
+        if (data.size()+24!=offset || !Gow180::Matches214(spec,data,prior)) {
             ++stats.specialization;
             return false;
         }
