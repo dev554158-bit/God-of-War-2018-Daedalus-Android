@@ -86,6 +86,52 @@ def current(home, title=TITLE, repair=True, refs=('active', 'previous')):
     return None
 
 
+def recover_checkpoint(home, legacy, path, title):
+    """Recover a cold offline snapshot only. Native restore verifies payload and hardware."""
+    from pipelines174 import profile, check_cancel
+    if not re.fullmatch(r'gen-[a-z0-9_]+', path.name) or path.is_symlink():
+        return False
+    if any((path/name).exists() for name in ('failed','booting','manifest')):
+        return False
+    if not all((path/name).is_file() and not (path/name).is_symlink()
+               for name in ('building','saved','title')):
+        return False
+    folder = recipes(path,title)
+    if ((path/'title').read_text()!=title or folder.resolve()!=recipes(path.resolve(),title)
+            or (folder/'profile.bin').is_symlink() or profile(folder)!=legacy.name):
+        return False
+    binary, = (folder/'driver-v1').glob('*/0.bin')
+    side = binary.with_name('completed196')
+    if (binary.resolve() != path.resolve() / binary.relative_to(path) or side.is_symlink() or
+            not side.is_file() or side.stat().st_size > 16 << 20):
+        return False
+    snapshot, signature, count, *tags, check = map(int,side.read_bytes().split())
+    with binary.open('rb') as stream:
+        stream.seek(40)
+        if not snapshot or struct.unpack('<Q',stream.read(8))[0]!=snapshot:
+            return False
+    if not count or count!=len(tags) or len(set(tags))!=count:
+        return False
+    # Same checksum as Gow196::Progress::Restore. Native code additionally
+    # compares the signature with the active profile before skipping any key.
+    total = snapshot
+    for tag in [signature, *tags]:
+        if not 0 <= tag < 1 << 64:
+            return False
+        total = ((total ^ tag)*1099511628211) & ((1 << 64)-1)
+    keys = sum(1 for _ in folder.glob('*.key'))
+    if check!=total or not keys or count<keys:
+        return False
+    verify_recipes194(folder,keys)
+    manifest = dict(profile_id=home.name,count=keys,slot=slot(path,title),loaded=keys,total=keys)
+    check_cancel()
+    atomic(path/'manifest',json.dumps(manifest))
+    atomic(home/'resume196',path.name)
+    (path/'building').unlink(missing_ok=True)
+    print('GOW222 recovered offline checkpoint keys=%d' % count,file=sys.stderr)
+    return True
+
+
 def begin(home, legacy, action, title=TITLE):
     prior = current(home, title)
     if action == 'game':
@@ -98,6 +144,19 @@ def begin(home, legacy, action, title=TITLE):
         prior = resume
     for stale in home.glob('gen-*'):
         if (stale/'building').is_file() and not stale.is_symlink():
+            if stale == prior:
+                continue
+            if not prior and action == 'precompile' and (stale/'saved').is_file():
+                try:
+                    if recover_checkpoint(home,legacy,stale,title):
+                        prior = resume = stale
+                        continue
+                except (ValueError,struct.error,FileNotFoundError) as exc:
+                    print('GOW222 invalid checkpoint',exc,file=sys.stderr)
+                except OSError as exc:
+                    # Leave a potentially recoverable snapshot intact on transient I/O failure.
+                    print('GOW222 checkpoint deferred',exc,file=sys.stderr)
+                    continue
             shutil.rmtree(stale)
     donor = recipes(prior or legacy, title)
     incoming = os.getenv('GOW174_INCOMING')
